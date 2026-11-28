@@ -17,6 +17,7 @@ import numpy as np
 
 from xpcsjax.io.json_utils import json_safe as _json_safe
 from xpcsjax.io.json_utils import json_serializer
+from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
 from xpcsjax.utils.path_validation import get_safe_output_dir
 
@@ -82,10 +83,13 @@ def _extract_parameters(
         if unc_flat.size == n:
             uncertainties = unc_flat
 
+    unidentified = unidentified_parameter_names(result.nlsq_diagnostics)
     out: dict[str, dict[str, float | None]] = {}
     for i, name in enumerate(names):
         unc = float(uncertainties[i]) if uncertainties is not None else None
         out[name] = {"value": float(params[i]), "uncertainty": unc}
+        if name in unidentified:
+            out[name]["uncertainty_identifiable"] = False
     return out
 
 

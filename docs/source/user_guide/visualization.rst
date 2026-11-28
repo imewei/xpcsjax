@@ -45,6 +45,11 @@ Plus, under ``simulated_data/``:
   ``compression="none"`` for faster encoding at the cost of file size.
 - ``simulation_config_fitted.json`` — fit parameters, uncertainties,
   reduced chi-squared, convergence status, q value, and per-angle metadata.
+  When some uncertainties are not identifiable on their own (``f0`` and ``f2``
+  of ``two_component``, both free), ``fit.parameters`` also lists those names
+  under ``unidentifiable_uncertainties``; ``parameters.json`` and
+  ``nlsq_result.json`` set ``"uncertainty_identifiable": false`` on the
+  matching entries.
 
 NPZ schema
 ----------

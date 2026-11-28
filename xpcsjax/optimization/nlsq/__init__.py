@@ -665,6 +665,12 @@ def _safe_log_heterodyne_completion(result: Any, model: Any, n_phi: int) -> None
     """
     try:
         from xpcsjax.optimization.nlsq.heterodyne_core import log_heterodyne_completion
+        from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
+            label_unidentified_fraction_parameters,
+        )
+
+        # Label first, so the block below can mark the uncertainties it prints.
+        label_unidentified_fraction_parameters(result)
 
         param_manager = getattr(model, "param_manager", None)
         if param_manager is None:
