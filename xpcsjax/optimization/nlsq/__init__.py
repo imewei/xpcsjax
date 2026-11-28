@@ -657,6 +657,9 @@ def _safe_log_heterodyne_initial_params(yaml_dict: Any) -> None:
 def _safe_log_heterodyne_completion(result: Any, model: Any, n_phi: int) -> None:
     """Best-effort homodyne-parity completion logging for the heterodyne path.
 
+    Labels unidentifiable uncertainties on ``result`` first, so the block can mark
+    them; ``fit_nlsq`` applies the same label again in case this step fails.
+
     Logging must never break a fit: the call is guarded so that dispatch unit
     tests using lightweight stubs (a fake model without ``param_manager``, a
     sentinel result, or a replaced ``heterodyne_core`` module) skip the block

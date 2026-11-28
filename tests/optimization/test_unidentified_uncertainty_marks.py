@@ -30,7 +30,7 @@ def _read(path: Path) -> dict:
 
 def _outputs(result, cfg, data, directory: Path):
     """Write every saved form of ``result`` and return the parsed files."""
-    save_results(result, directory / "service", "json", cfg, None)
+    save_results(result, directory / "service", "both", cfg, None)
     _save_results(result, cfg, data, directory / "cli")
     assert generate_plots(result, data, cfg, directory / "plots") is not None
     [plot_meta] = (directory / "plots").rglob("simulation_config_fitted.json")
@@ -63,7 +63,9 @@ def test_a_fit_with_f0_and_f2_free_marks_them_in_every_output(tmp_path, caplog):
     assert lines["f0"].endswith("(not identifiable)")
     assert lines["f2"].endswith("(not identifiable)")
     assert not lines["D0_ref"].endswith("(not identifiable)")
-    assert sum("not separately identifiable" in m for m in messages) == 1
+    # Distinct records: after other logging tests caplog can capture one twice.
+    warned = {id(r) for r in caplog.records if "not separately identifiable" in r.getMessage()}
+    assert len(warned) == 1
 
     service, cli, plot = _outputs(result, cfg, data, tmp_path / "marked")
     for parameters in (service, cli):
@@ -74,6 +76,9 @@ def test_a_fit_with_f0_and_f2_free_marks_them_in_every_output(tmp_path, caplog):
     assert plot["unidentifiable_uncertainties"] == ["f0", "f2"]
     summary = load_result_summary(str(tmp_path / "marked" / "service"))
     assert summary.diagnostics[_KEY] == ["f0", "f2"]
+    with np.load(tmp_path / "marked" / "service" / "nlsq_result.npz") as npz:
+        saved = json.loads(str(npz["metadata_json"]))
+    assert saved["nlsq_diagnostics"][_KEY] == ["f0", "f2"]
 
     del result.nlsq_diagnostics[_KEY]
     service, cli, plot = _outputs(result, cfg, data, tmp_path / "plain")

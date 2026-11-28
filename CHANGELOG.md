@@ -20,7 +20,7 @@ the rendered documentation.
   `fit.parameters.unidentifiable_uncertainties`, and the GUI inspector and the
   completion log append `(not identifiable)`. The numbers are unchanged, as are
   all other fits. A reader that rejects unknown fields in `parameters.json`
-  needs to accept the new one.
+  or `nlsq_result.json` needs to accept the new one.
 
 - **Single-angle `two_component` in-memory fits that the engine route accepts run
   two solvers** (the engine route and `fit_nlsq_multi_phi`) and keep the lower

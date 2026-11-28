@@ -49,8 +49,11 @@ logger = get_logger(__name__)
 def _extract_parameters(
     result: OptimizationResult,
     parameter_names: list[str] | None,
-) -> dict[str, dict[str, float | None]]:
+) -> dict[str, dict[str, float | bool | None]]:
     """Map each parameter name to its value and (optional) uncertainty.
+
+    Names listed in ``covariance_unidentified_parameters`` also get
+    ``"uncertainty_identifiable": False``.
 
     If ``parameter_names`` is missing or its length does not match the
     parameter vector, falls back to ``param_0, param_1, ...`` indexing so
@@ -84,7 +87,7 @@ def _extract_parameters(
             uncertainties = unc_flat
 
     unidentified = unidentified_parameter_names(result.nlsq_diagnostics)
-    out: dict[str, dict[str, float | None]] = {}
+    out: dict[str, dict[str, float | bool | None]] = {}
     for i, name in enumerate(names):
         unc = float(uncertainties[i]) if uncertainties is not None else None
         out[name] = {"value": float(params[i]), "uncertainty": unc}
