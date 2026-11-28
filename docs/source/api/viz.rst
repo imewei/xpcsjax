@@ -110,9 +110,11 @@ fit under ``output_dir/simulated_data/``:
 ``simulation_config_fitted.json``
    Human-readable metadata. Top-level keys:
 
-   * ``fit`` — ``parameters`` (values / uncertainties / names),
-     ``contrast``, ``offset``, ``reduced_chi_squared``,
-     ``convergence_status``, ``iterations``, ``execution_time``.
+   * ``fit`` — ``parameters`` (values / uncertainties / names, plus
+     ``unidentifiable_uncertainties`` when some of those uncertainties are not
+     identifiable on their own), ``contrast``, ``offset``,
+     ``reduced_chi_squared``, ``convergence_status``, ``iterations``,
+     ``execution_time``.
    * ``physics`` — ``q_value_angstrom_inv``, ``stator_rotor_gap_angstrom``,
      ``dt``, ``analysis_mode``.
    * ``data`` — ``n_phi``, ``n_t1``, ``n_t2``, ``phi_angles_deg``.
