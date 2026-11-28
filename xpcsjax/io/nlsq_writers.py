@@ -53,7 +53,9 @@ def save_nlsq_json_files(
     Parameters
     ----------
     param_dict : dict[str, Any]
-        Parameter dictionary with {name: {value, uncertainty}}
+        Parameter dictionary with {name: {value, uncertainty}}; an entry also has
+        ``uncertainty_identifiable: False`` when its uncertainty is not
+        identifiable on its own
     analysis_dict : dict[str, Any]
         Analysis results with method, fit_quality, dataset_info, etc.
     convergence_dict : dict[str, Any]

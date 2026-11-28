@@ -657,6 +657,9 @@ def _safe_log_heterodyne_initial_params(yaml_dict: Any) -> None:
 def _safe_log_heterodyne_completion(result: Any, model: Any, n_phi: int) -> None:
     """Best-effort homodyne-parity completion logging for the heterodyne path.
 
+    Labels unidentifiable uncertainties on ``result`` first, so the block can mark
+    them; ``fit_nlsq`` applies the same label again in case this step fails.
+
     Logging must never break a fit: the call is guarded so that dispatch unit
     tests using lightweight stubs (a fake model without ``param_manager``, a
     sentinel result, or a replaced ``heterodyne_core`` module) skip the block
@@ -665,6 +668,12 @@ def _safe_log_heterodyne_completion(result: Any, model: Any, n_phi: int) -> None
     """
     try:
         from xpcsjax.optimization.nlsq.heterodyne_core import log_heterodyne_completion
+        from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
+            label_unidentified_fraction_parameters,
+        )
+
+        # Label first, so the block below can mark the uncertainties it prints.
+        label_unidentified_fraction_parameters(result)
 
         param_manager = getattr(model, "param_manager", None)
         if param_manager is None:

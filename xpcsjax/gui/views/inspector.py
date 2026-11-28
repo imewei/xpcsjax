@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from xpcsjax.utils.diagnostics import unidentified_parameter_names
+
 if TYPE_CHECKING:
     from xpcsjax.gui.result_loader import ResultSummary
 
@@ -91,6 +93,7 @@ class InspectorDock(QWidget):
 
     def _populate_params(self, summary: ResultSummary) -> None:
         rows = list(summary.parameters.items())
+        unidentified = unidentified_parameter_names(summary.diagnostics)
         self._param_table.setRowCount(len(rows))
         for row, (name, value) in enumerate(rows):
             unc = summary.uncertainties.get(name)
@@ -98,7 +101,14 @@ class InspectorDock(QWidget):
             value_text = f"{value:.6g}" if value is not None else "NaN"
             self._param_table.setItem(row, 1, QTableWidgetItem(value_text))
             unc_text = f"{unc:.4g}" if unc is not None else "—"
-            self._param_table.setItem(row, 2, QTableWidgetItem(unc_text))
+            unc_item = QTableWidgetItem(unc_text)
+            if unc is not None and name in unidentified:
+                unc_item.setText(f"{unc_text} (not identifiable)")
+                unc_item.setToolTip(
+                    "Only a combination of these parameters is determined, so this "
+                    "uncertainty is not meaningful on its own."
+                )
+            self._param_table.setItem(row, 2, unc_item)
 
     def _populate_diagnostics(self, diag: object) -> None:
         """Recursively walk *diag* and build a QTreeWidget."""

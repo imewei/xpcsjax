@@ -56,6 +56,7 @@ import numpy as np
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.io.json_utils import json_safe, json_serializer
 from xpcsjax.utils.color_limits import symmetric_residual_limit
+from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
 from xpcsjax.utils.path_validation import validate_plot_save_path
 
@@ -1263,6 +1264,7 @@ def _save_fit_artifacts(
     params: np.ndarray,
     uncertainties: np.ndarray,
     parameter_names: list[str],
+    unidentified: frozenset[str] = frozenset(),
     contrast: float,
     offset: float,
     reduced_chi_squared: float,
@@ -1307,13 +1309,18 @@ def _save_fit_artifacts(
         else:
             raise
 
+    fit_parameters: dict[str, Any] = {
+        "values": [float(v) for v in np.asarray(params).ravel()],
+        "uncertainties": [float(v) for v in np.asarray(uncertainties).ravel()],
+        "names": list(parameter_names),
+    }
+    marked = [name for name in parameter_names if name in unidentified]
+    if marked:
+        fit_parameters["unidentifiable_uncertainties"] = marked
+
     meta = {
         "fit": {
-            "parameters": {
-                "values": [float(v) for v in np.asarray(params).ravel()],
-                "uncertainties": [float(v) for v in np.asarray(uncertainties).ravel()],
-                "names": list(parameter_names),
-            },
+            "parameters": fit_parameters,
             "contrast": float(contrast),
             "offset": float(offset),
             "reduced_chi_squared": float(reduced_chi_squared),
@@ -1964,6 +1971,7 @@ def generate_nlsq_plots(
         params=np.asarray(physical_params, dtype=float),
         uncertainties=phys_unc,
         parameter_names=list(parameter_names),
+        unidentified=unidentified_parameter_names(getattr(result, "nlsq_diagnostics", None)),
         contrast=float(contrast),
         offset=float(offset),
         reduced_chi_squared=chi2_red,

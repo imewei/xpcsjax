@@ -29,6 +29,7 @@ from xpcsjax import OptimizationResult
 from xpcsjax.cli.config_handling import resolve_output_dir
 from xpcsjax.io.nlsq_writers import save_nlsq_json_files
 from xpcsjax.service.fit import FitOverrides, run_fit
+from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -165,15 +166,18 @@ def _build_param_dict(result: OptimizationResult) -> dict[str, Any]:
     if len(names) != values.size:
         names = [f"param_{i}" for i in range(values.size)]
 
-    return {
-        name: {
+    unidentified = unidentified_parameter_names(diagnostics)
+    out: dict[str, Any] = {}
+    for i, name in enumerate(names):
+        out[name] = {
             "value": float(values[i]),
             "uncertainty": (
                 float(uncerts[i]) if i < uncerts.size and np.isfinite(uncerts[i]) else None
             ),
         }
-        for i, name in enumerate(names)
-    }
+        if name in unidentified:
+            out[name]["uncertainty_identifiable"] = False
+    return out
 
 
 def _build_analysis_dict(

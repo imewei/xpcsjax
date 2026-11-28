@@ -17,6 +17,7 @@ import numpy as np
 
 from xpcsjax.io.json_utils import json_safe as _json_safe
 from xpcsjax.io.json_utils import json_serializer
+from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
 from xpcsjax.utils.path_validation import get_safe_output_dir
 
@@ -48,8 +49,11 @@ logger = get_logger(__name__)
 def _extract_parameters(
     result: OptimizationResult,
     parameter_names: list[str] | None,
-) -> dict[str, dict[str, float | None]]:
+) -> dict[str, dict[str, float | bool | None]]:
     """Map each parameter name to its value and (optional) uncertainty.
+
+    Names listed in ``covariance_unidentified_parameters`` also get
+    ``"uncertainty_identifiable": False``.
 
     If ``parameter_names`` is missing or its length does not match the
     parameter vector, falls back to ``param_0, param_1, ...`` indexing so
@@ -82,10 +86,13 @@ def _extract_parameters(
         if unc_flat.size == n:
             uncertainties = unc_flat
 
-    out: dict[str, dict[str, float | None]] = {}
+    unidentified = unidentified_parameter_names(result.nlsq_diagnostics)
+    out: dict[str, dict[str, float | bool | None]] = {}
     for i, name in enumerate(names):
         unc = float(uncertainties[i]) if uncertainties is not None else None
         out[name] = {"value": float(params[i]), "uncertainty": unc}
+        if name in unidentified:
+            out[name]["uncertainty_identifiable"] = False
     return out
 
 

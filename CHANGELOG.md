@@ -13,6 +13,15 @@ the rendered documentation.
 
 ### Changed
 
+- **The unidentifiable `f0` / `f2` uncertainties are now marked wherever they
+  appear** (#85). When both are free, `parameters.json` and `nlsq_result.json`
+  add `"uncertainty_identifiable": false` to those two entries,
+  `simulation_config_fitted.json` lists them under
+  `fit.parameters.unidentifiable_uncertainties`, and the GUI inspector and the
+  completion log append `(not identifiable)`. The numbers are unchanged, as are
+  all other fits. A reader that rejects unknown fields in `parameters.json`
+  or `nlsq_result.json` needs to accept the new one.
+
 - **Single-angle `two_component` in-memory fits that the engine route accepts run
   two solvers** (the engine route and `fit_nlsq_multi_phi`) and keep the lower
   chi-squared (a difference within a relative 1e-12 counts as a tie). On

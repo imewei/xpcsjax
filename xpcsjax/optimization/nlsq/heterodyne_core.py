@@ -32,6 +32,7 @@ from xpcsjax.optimization.nlsq.heterodyne_constant_mode import _decompose_chi2_p
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
+from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -5042,9 +5043,11 @@ def log_heterodyne_completion(
 
         logger.info("Fitted parameters (%d physical, %d angles):", n_physics, n_phi)
         logger.info("  Physical parameters:")
+        unidentified = unidentified_parameter_names(diag)
         for i, name in enumerate(phys_names):
             unc_val = float(phys_unc[i]) if phys_unc is not None else 0.0
-            logger.info("    %s: %.6g +/- %.6g", name, float(phys_vals[i]), unc_val)
+            note = " (not identifiable)" if name in unidentified else ""
+            logger.info("    %s: %.6g +/- %.6g%s", name, float(phys_vals[i]), unc_val, note)
 
     mean_contrast, mean_offset = _mean_scaling_from_diagnostics(diag)
     if mean_contrast is not None and mean_offset is not None:

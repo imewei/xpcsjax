@@ -286,7 +286,7 @@ def label_unidentified_fraction_parameters(result: Any) -> Any:
     ``nlsq_diagnostics["covariance_unidentified_parameters"]`` names them.
     """
     diag = getattr(result, "nlsq_diagnostics", None)
-    if not isinstance(diag, dict):
+    if not isinstance(diag, dict) or "covariance_unidentified_parameters" in diag:
         return result
     names = list(diag.get("parameter_names", ()))
     if not {"f0", "f2"} <= set(names):
