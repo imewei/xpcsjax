@@ -1050,9 +1050,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/__init__.py": {
-    "mtime": 1795890063.332913,
-    "seen": 1795890184.8641639,
-    "ast_hash": "68b628bb9484e9fd4c46c3e1721c94e4",
+    "mtime": 1795902865.4776247,
+    "seen": 1795902974.4497488,
+    "ast_hash": "dc33c7e56e829bcff95d206d262074e0",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/cmaes_wrapper.py": {
@@ -1476,9 +1476,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/io/nlsq_writers.py": {
-    "mtime": 1789550825.8141253,
-    "seen": 1789550844.8065853,
-    "ast_hash": "1f3463e133acb2035e9c0cf38cd31248",
+    "mtime": 1795902867.9886212,
+    "seen": 1795902974.4497447,
+    "ast_hash": "8cd034e5744b5010e3f35aec089ae945",
     "semantic_hash": ""
   },
   "xpcsjax/cli/main.py": {
@@ -1914,10 +1914,10 @@
     "semantic_hash": "d66e86ef00ad7228e115a47fd1d6a25a"
   },
   "docs/source/api/viz.rst": {
-    "mtime": 1788019157.5062332,
-    "seen": 1789453660.4954581,
-    "ast_hash": "16005c291dd4945166cbf9eb20b0f38d",
-    "semantic_hash": "16005c291dd4945166cbf9eb20b0f38d"
+    "mtime": 1795891047.5396852,
+    "seen": 1795902974.4498858,
+    "ast_hash": "b70f0cedbbdc5640fa830303b59138a2",
+    "semantic_hash": ""
   },
   "docs/source/api/data.rst": {
     "mtime": 1785988553.3928745,
@@ -2856,9 +2856,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/service/persist.py": {
-    "mtime": 1795890063.3289127,
-    "seen": 1795890184.8642397,
-    "ast_hash": "4919c09eb640238b38893a3b0da0735e",
+    "mtime": 1795902865.4786246,
+    "seen": 1795902974.4498208,
+    "ast_hash": "9116a059ad93ef2a166ecf5dddde61d7",
     "semantic_hash": ""
   },
   "xpcsjax/service/plots.py": {
@@ -4158,9 +4158,9 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_unidentified_uncertainty_marks.py": {
-    "mtime": 1795890200.0759957,
-    "seen": 1795890924.2079608,
-    "ast_hash": "10e67af1db011a702f262582f27f9a36",
+    "mtime": 1795902865.4776247,
+    "seen": 1795902974.4495575,
+    "ast_hash": "3ecf9beaa90f840919d693fe022a2201",
     "semantic_hash": ""
   },
   "xpcsjax/utils/diagnostics.py": {
