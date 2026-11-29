@@ -19,6 +19,10 @@ This change must not trade the fallback's correct results for wrong ones.
 - Out, behaving as today: `individual` mode, per-angle scaling switched off, the
   static modes, the layer 2 (hierarchical) branch, `two_component`, and NLSQ.
 
+The out-of-scope paths keep today's flat `sigma` gather. The hierarchical branch
+weights its loss with it; the others pass it to NLSQ, which refuses it, so they
+fall back and record the same reason as now.
+
 `individual` reaches this branch only when the user switches layer 2 off (and,
 above 3 angles, layer 5 as well). Leaving it out avoids a second starting rule
 and the layer 3 group-variance term, which changes the objective there. In
@@ -43,8 +47,7 @@ its own `group_variance_indices`.
 2. **`sigma`.** Divide data and model by it and pass NLSQ none. The model looks
    up `1/sigma` in the `(n_phi, n_t, n_t)` grid, put into sorted-angle order
    once, with the three indices it already receives, so the input stays three
-   columns. Data is divided chunk by chunk, and the current flat `sigma` gather
-   is removed.
+   columns. Data is divided chunk by chunk, and no flat `sigma` array is built.
 3. **Starting contrast and offset** (`averaged` only; `constant` keeps its frozen
    quantile values). Solve one pair by weighted linear least squares of the data
    on `(g1², 1)` at the starting physics and clip it to bounds. Keep it only if
@@ -56,7 +59,10 @@ its own `group_variance_indices`.
    if the result has a non-finite parameter or cost, or if its weighted data cost
    exceeds the start's by more than a factor `1 + 1e-9`.
 5. **Covariance.** Replace NLSQ's, which counts input rows and returns no normal
-   matrix. One extra pass builds `R` by chunked QR of the weighted data Jacobian.
+   matrix. One extra pass builds `R` by chunked QR of the weighted data Jacobian,
+   taken in the parameter vector the solver receives. The new matrix replaces
+   `result["pcov"]` before the existing finalize, fixed-restore and expansion
+   steps.
    Report unknown (`covariance_is_placeholder`) if the Jacobian or cost is
    non-finite, if rows do not exceed the effective parameter count, or if `R` is
    rank-deficient. Otherwise use `s² (RᵀR)⁻¹`, with `s²` the weighted cost over
@@ -128,9 +134,23 @@ it here.
 
 ## What "matches stratified" means (proposed)
 
-Same data through the public entry point, `averaged` mode, default config (so no
-`execute_layers`): chi-squared within `1e-8` relative, each parameter within 0.01
-stratified standard errors, uncertainties within 1%, fixed parameters exact.
+Same data through the public entry point, default config (so no
+`execute_layers`).
+
+- `averaged`: chi-squared within `1e-8` relative, each parameter within 0.01
+  stratified standard errors, uncertainties within 1%, fixed parameters exact.
+- `constant`: chi-squared no higher than stratified's by more than `1e-8`
+  relative. Equality is not required: see the table below.
+
+| `constant` case | Angles | Stratified | Streaming |
+|---|---|---|---|
+| `dt` | 3 | 294,438.7, `converged` | 293,833.8, `converged` |
+| `dt`, poor start | 3 | 293,917.2, `converged` | 293,833.8, `converged` |
+| `doff,dt,offphi` | 5 | 182,591.5 | 182,591.5 |
+
+On the 3-angle data stratified reports `converged` above the minimum streaming
+finds from both starts. All six runs fit poorly, because the frozen quantile
+scaling is far from the truth on this synthetic data.
 
 ## Memory
 
@@ -178,7 +198,7 @@ than `1e-9` relative and NLSQ's uncertainties to the 3 digits compared.
 
 - Through the public entry point: a poor start, and uneven positive `sigma` with
   unsorted angles, each stream without fallback and match stratified.
-- `constant` mode streams without fallback and is compared with stratified.
+- `constant` mode streams without fallback and is no worse than stratified.
 - Rows with `sigma` at or below `1e-10` do not enter the fit or its covariance.
 - A non-finite or costlier result falls back with the reason; a cost equal within
   the tolerance does not.
@@ -205,11 +225,12 @@ template enables it.
 ## Limits
 
 - The cost guard misses a wrong minimum that still beats a poor start.
+- With uneven `sigma` the warmup was skipped even from a poor start, so
+  convergence there rests on Gauss-Newton and the cost guard.
 - Reduced chi-squared counts excluded rows on both laminar routes; unchanged so
   that the routes agree.
 - Not tested: the new covariance estimator, a dataset that exceeds memory, real
-  data, `constant` mode, non-finite `sigma` from a direct caller, weak shear from
-  a poor start.
+  data, non-finite `sigma` from a direct caller, weak shear from a poor start.
 
 ## Left to the builder
 
