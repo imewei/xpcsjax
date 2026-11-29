@@ -42,6 +42,26 @@ the rendered documentation.
 
 ### Fixed
 
+- **Large-data `two_component` uncertainties are rank-checked.** When the
+  stratified least-squares path recomputed the covariance itself (after an
+  accepted anti-degeneracy layer, or when the solver reported none), a
+  rank-deficient Jacobian could be inverted anyway and give uncertainties
+  orders of magnitude too large. It is now judged as on the other paths: a
+  pseudo-inverse when the `f0`/`f2` pair is the only dependency, `NaN`
+  otherwise. Some fits that reported unknown uncertainties now report them,
+  with the pair marked. Parameters are unchanged.
+- **The joint CMA-ES warm-start skip counts observed pixels.** Zero-weight
+  pixels were counted, so a masked fit could skip the search even with fewer
+  observations than parameters. Some masked fits now run CMA-ES, take longer and
+  can end elsewhere. Reported chi-squared is unchanged. A joint fit with no
+  degrees of freedom left after a global search is flagged
+  `covariance_is_placeholder`.
+- **Direct single-angle calls** (not reachable from `fit_nlsq`): the CMA-ES
+  search uses the pixels and weights of the local fit, so `NaN` in the excluded
+  first frame no longer raises (#86); a covariance taken from CMA-ES counts
+  observations only, and is `NaN` and flagged when it is infinite or no
+  degrees of freedom remain; and a fit with no degrees of freedom no longer
+  skips the search. A `NaN` among the fitted pixels still raises `ValueError`.
 - **Masked and equal-weight `two_component` fits work on the streaming tier.**
   NLSQ's streaming optimizer takes no `sigma`, so those fits raised. Masked
   pixels are now left out and a common weight is fitted as plain least squares;
@@ -72,8 +92,8 @@ the rendered documentation.
   without a config), including its CMA-ES solve and data with no far-lag noise
   estimate; when masking leaves no degrees of freedom both are `NaN`, as is the
   chi-squared of such a solve with neither a noise estimate nor degrees of
-  freedom. A sequential fit with no usable covariance reports `NaN` physics
-  uncertainties instead of zero.
+  freedom. A sequential fit in which any angle lacks a usable covariance reports
+  `NaN` physics uncertainties, instead of zero or a mean over the other angles.
 - A sequential `two_component` solve that produced no fit reports a `NaN`
   chi-squared instead of zero. In the one-angle comparison, a second solver that
   fails leaves the engine-route result in place.

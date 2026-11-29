@@ -286,10 +286,14 @@ pseudo-inverse fallback on a singular Hessian).
 The same flag is emitted by the :math:`\geq 1\,\mathrm{M}`-point stratified-LS
 path when the ``execute_layers`` L2 hierarchical candidate was accepted: that
 branch recomputes a Gauss-Newton covariance (:math:`s^2 (J^\top J)^{-1}`) from
-the data-only Jacobian at the L2 solution, and reports NaN (never a
-pseudo-inverse, whose null-space variances read as exactly zero) when
-:math:`J^\top J` is singular, non-positive on the diagonal, or the dense
-Jacobian would exceed the memory budget.
+the data-only Jacobian at the L2 solution. The same recompute runs when the
+solver returns no usable covariance. It reports NaN when :math:`J^\top J` is
+singular or non-positive on the diagonal, or when the dense Jacobian would
+exceed the memory budget. The one exception is a Jacobian whose only
+dependency is the ``f0``/``f2`` pair: it gives a pseudo-inverse with the pair
+listed in ``covariance_unidentified_parameters``. Any other rank deficiency
+gives NaN, because a pseudo-inverse would report zero variance along the
+unidentified direction.
 
 Serialisation
 -------------

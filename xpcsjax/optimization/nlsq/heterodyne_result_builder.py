@@ -278,6 +278,13 @@ def build_result_from_arrays(
 _LABELLED_DEGENERACY = frozenset({"f0", "f2"})
 
 
+def labelled_pair(names: list[str]) -> tuple[int, int] | None:
+    """Columns of ``f0`` and ``f2``, or None when the two are not both free."""
+    if _LABELLED_DEGENERACY <= set(names):
+        return names.index("f0"), names.index("f2")
+    return None
+
+
 def label_unidentified_fraction_parameters(result: Any) -> Any:
     """Record that ``f0`` and ``f2`` carry no individual uncertainty.
 
@@ -460,9 +467,7 @@ def build_result_from_nlsq(
         # None unless J is rank-deficient: nlsq then reports all-inf, or accepts
         # a matrix whose degenerate entries can be wrong by orders of magnitude.
         names = list(parameter_names)
-        pair = None
-        if _LABELLED_DEGENERACY <= set(names):
-            pair = (names.index("f0"), names.index("f2"))
+        pair = labelled_pair(names)
         jac = read("jac")
         if jac is not None and np.shape(jac)[1:] != (len(names),):
             jac = None  # the columns cannot be matched to parameter names

@@ -310,6 +310,14 @@ def _fit_joint_constant_multi_phi(
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,
     # keep-better over the SAME physics-only data residual (scaling frozen).
     # ``global_escape_tag`` is None on the plain path (no behaviour change).
+    from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
+        covariance_on_valid_rows,
+        n_contributing_rows,
+        noise_normalized_reduced_chi2,
+    )
+
+    # Zero-weight pixels keep a (always-zero) residual row but are not observations.
+    n_valid = n_contributing_rows(weights_batch)
     if global_escape_kind is not None:
         from xpcsjax.optimization.nlsq.heterodyne_core import _apply_global_escape
 
@@ -322,7 +330,7 @@ def _fit_joint_constant_multi_phi(
             joint_config,
             varying_names,
             config,
-            {"c2": c2_data, "phi": phi_angles_np},
+            {"c2": c2_data, "phi": phi_angles_np, "n_contributing_rows": n_valid},
             warm_success=bool(nlsq_result.success) and not floor_reverted,
         )
     else:
@@ -361,14 +369,6 @@ def _fit_joint_constant_multi_phi(
     # ------------------------------------------------------------------
     # 8. Translate heterodyne NLSQResult → homodyne-side OptimizationResult.
     # ------------------------------------------------------------------
-    from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
-        covariance_on_valid_rows,
-        n_contributing_rows,
-        noise_normalized_reduced_chi2,
-    )
-
-    # Zero-weight pixels keep a (always-zero) residual row but are not observations.
-    n_valid = n_contributing_rows(weights_batch)
     # Escape contract: a kept global-escape vector has no covariance solve, so
     # uncertainties / covariance are NaN (mirrors the averaged escape).
     if is_escape:
@@ -470,9 +470,9 @@ def _fit_joint_constant_multi_phi(
     if global_escape_tag is not None:
         diagnostics["global_escape"] = global_escape_tag
     # True when the reported covariance is NOT a measured estimate (all-NaN
-    # from a singular / absent solver covariance); escapes carry their own
-    # ``global_escape`` marker instead.
-    diagnostics["covariance_is_placeholder"] = (not is_escape) and not bool(
+    # from a singular / absent solver covariance, or no data dof); escapes
+    # with dof left carry their own ``global_escape`` marker instead.
+    diagnostics["covariance_is_placeholder"] = (not is_escape or n_valid <= n_physics) and not bool(
         np.all(np.isfinite(uncertainties))
     )
     diagnostics["covariance_dof"] = {
