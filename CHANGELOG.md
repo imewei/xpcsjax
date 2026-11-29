@@ -42,6 +42,17 @@ the rendered documentation.
 
 ### Fixed
 
+- **Out-of-core fits (`laminar_flow` and the static modes) move every parameter**
+  (#91). This tier, chosen for datasets too large for memory, could return the
+  starting `D0` unchanged, report `converged`, and attach a finite uncertainty
+  to it. Parameters held at a bound no longer distort the step of the others,
+  and a fit that stops because chi-squared cannot be lowered is reported
+  `converged` rather than `line_search_stalled`. Rank-deficient fits report
+  unknown uncertainties. Re-run earlier fits whose `recovery_actions` list an
+  `out_of_core` entry. Fits with weakly determined parameters may now end as
+  `max_iter` at the 50-iteration default, which `optimization.max_iterations`
+  raises.
+
 - **Large-data `two_component` uncertainties are rank-checked.** When the
   stratified least-squares path recomputed the covariance itself (after an
   accepted anti-degeneracy layer, or when the solver reported none), a

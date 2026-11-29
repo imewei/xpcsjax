@@ -27,6 +27,34 @@ from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+# Largest cosine between the residual and a Jacobian column that still counts as
+# first-order stationary (the same limit nlsq's streaming solver applies).
+_STATIONARY_COSINE = 1e-6
+
+
+def _inverse_normal_matrix(matrix: np.ndarray, count: int) -> np.ndarray | None:
+    """Invert ``JᵀJ`` accumulated over ``count`` rows, or None if it is rank-deficient.
+
+    The rank is judged on the unit-diagonal matrix, because parameter units
+    differ by many orders of magnitude.
+    """
+    n = matrix.shape[0]
+    col_scale = np.sqrt(np.abs(np.diag(matrix)))
+    col_scale[col_scale == 0.0] = 1.0
+    unit = matrix / np.outer(col_scale, col_scale)
+    if not np.all(np.isfinite(unit)):
+        return None
+    eigenvalues = np.linalg.eigvalsh(unit)
+    # Round-off in an exactly dependent matrix stays near eps. The margin grows
+    # as sqrt(count), the usual growth of summation error; a limit growing as
+    # count would reject well-identified fits on very large datasets.
+    # shortcut: JᵀJ resolves less than J does; use a blockwise QR of J if a fit
+    # ever needs more.
+    cutoff = np.finfo(np.float64).eps * np.sqrt(max(count, 1)) * n * eigenvalues[-1]
+    if not eigenvalues[0] > cutoff:
+        return None
+    return np.linalg.inv(unit) / np.outer(col_scale, col_scale)
+
 
 def _effective_param_count_for_ooc(
     per_angle_scaling: bool,
@@ -517,11 +545,10 @@ def fit_with_out_of_core_accumulation(
         # stratified_ls.py).
         n_fixed = 0 if free_idx is None else n_params - len(free_idx)
         s2 = float(chi2) / max((count - n_diag_rows) - (n_params_effective - n_fixed), 1)
-        try:
-            active_pcov = s2 * np.linalg.inv(np.array(active_JtJ))
-        except np.linalg.LinAlgError:
-            active_pcov = None
-        n_active = int(np.asarray(active_JtJ).shape[0])
+        matrix = np.array(active_JtJ)
+        n_active = matrix.shape[0]
+        inverse = _inverse_normal_matrix(matrix, count)
+        active_pcov = None if inverse is None else s2 * inverse
         active_pcov, _, is_placeholder = finalize_covariance(active_pcov, n_active)
         if is_placeholder:
             log.warning(
@@ -585,7 +612,20 @@ def fit_with_out_of_core_accumulation(
                 break_reason = "non_finite_gradient"
                 break
 
-            if not bool(jnp.any(active_Jtr != 0)):
+            # A parameter at a bound whose downhill direction leaves the box
+            # cannot move; solving for it would distort the clipped step.
+            movable = jnp.ones(active_Jtr.shape, dtype=bool)
+            if bounds is not None:
+                position, low, high = (
+                    jnp.asarray(v) if free_idx is None else jnp.asarray(v)[free_idx]
+                    for v in (params_curr, *bounds)
+                )
+                movable = ~(
+                    ((position <= low) & (active_Jtr > 0)) | ((position >= high) & (active_Jtr < 0))
+                )
+            gradient = jnp.where(movable, active_Jtr, 0.0)
+
+            if not bool(jnp.any(gradient != 0)):
                 # Exactly zero gradient: already stationary. No damped step can
                 # lower chi2, which would otherwise be reported as a stalled
                 # line search (a failure) instead of convergence.
@@ -602,13 +642,24 @@ def fit_with_out_of_core_accumulation(
             # this is exactly total_chi2 (no extra evaluation, behavior unchanged).
             chi2_ref = evaluate_total_chi2(params_curr) if fast_chi2_mode else total_chi2
 
+            # Parameter units differ by many orders of magnitude, so solve in
+            # unit-diagonal coordinates: a cutoff on the raw matrix drops D0.
+            col_scale = jnp.sqrt(jnp.diag(active_JtJ))
+            col_scale = jnp.where(col_scale > 0, col_scale, 1.0)
+            unit_gradient = gradient / col_scale
+            unit_JtJ = jnp.where(
+                jnp.outer(movable, movable),
+                active_JtJ / jnp.outer(col_scale, col_scale),
+                jnp.diag(jnp.where(movable, 0.0, 1.0)),
+            )
+
             for _lm_iter in range(10):  # Max dampings per iter
-                solver_matrix = active_JtJ.at[diag_idx].add(lm_lambda * jnp.diag(active_JtJ))
+                solver_matrix = unit_JtJ.at[diag_idx].add(lm_lambda * jnp.diag(unit_JtJ))
 
                 try:
                     # use lstsq for robustness against singular matrices
-                    active_step, _, _, _ = jnp.linalg.lstsq(solver_matrix, -active_Jtr, rcond=1e-5)
-                    step = _embed_step(active_step)
+                    unit_step = jnp.linalg.lstsq(solver_matrix, -unit_gradient)[0]
+                    step = _embed_step(unit_step / col_scale)
                 except (ValueError, RuntimeError, FloatingPointError):
                     step = jnp.full(n_params, jnp.nan)  # Signal fail
 
@@ -699,6 +750,12 @@ def fit_with_out_of_core_accumulation(
                 lm_lambda *= 10
 
             if _early_result is not None:
+                break
+            if not step_accepted and float(
+                jnp.max(jnp.abs(unit_gradient))
+            ) <= _STATIONARY_COSINE * float(jnp.sqrt(total_chi2)):
+                # No step lowers chi2 because there is nothing left to lower.
+                rel_change, cost_change = 0.0, 0.0
                 break
             if not step_accepted:
                 log.warning("Could not find better step. Stopping.")
