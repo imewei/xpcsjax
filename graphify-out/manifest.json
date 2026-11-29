@@ -1014,9 +1014,9 @@
     "semantic_hash": "319a34c9f512f366559588b470100c11"
   },
   "xpcsjax/optimization/nlsq/heterodyne_stratified_ls.py": {
-    "mtime": 1795755052.8445892,
-    "seen": 1795755239.3735447,
-    "ast_hash": "1eee3869008ef5073b8c195d8d75dfa4",
+    "mtime": 1795918011.661186,
+    "seen": 1795919450.604535,
+    "ast_hash": "454a07124b8d5f108333e2df0cedd537",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/transforms.py": {
@@ -1038,9 +1038,9 @@
     "semantic_hash": "5b3113a68bc97c7149b0ab96f6f3dc84"
   },
   "xpcsjax/optimization/nlsq/heterodyne_result_builder.py": {
-    "mtime": 1795890063.332913,
-    "seen": 1795890184.8641884,
-    "ast_hash": "9a9be57e69d5738bc391afa560a96ba4",
+    "mtime": 1795916739.2460206,
+    "seen": 1795919450.6045277,
+    "ast_hash": "81a48a951b7b5f924b05218e1e082592",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/adapter.py": {
@@ -1164,9 +1164,9 @@
     "semantic_hash": "685b7652eebf64f2f478eaad9089596c"
   },
   "xpcsjax/optimization/nlsq/heterodyne_constant_mode.py": {
-    "mtime": 1795755052.8285892,
-    "seen": 1795755239.3735268,
-    "ast_hash": "fbd2bed4f43b0342883d3711c261ea28",
+    "mtime": 1795917859.336214,
+    "seen": 1795919450.6045132,
+    "ast_hash": "2f9dd97932c36b9be77d7194b8ce3fbb",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/heterodyne_adapter_base.py": {
@@ -1176,9 +1176,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/heterodyne_core.py": {
-    "mtime": 1795890063.332913,
-    "seen": 1795890184.8641832,
-    "ast_hash": "7ec6da099384efe95e79c517b296d305",
+    "mtime": 1795917859.336214,
+    "seen": 1795919450.6045153,
+    "ast_hash": "2cd770ef9c8c6350432e7a1db17acc0d",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/result_builder.py": {
@@ -2028,9 +2028,9 @@
     "semantic_hash": ""
   },
   "docs/source/theory/heterodyne_memory_strategy.rst": {
-    "mtime": 1795877621.1737866,
-    "seen": 1795880150.0188954,
-    "ast_hash": "270506dadb7a648a3a639d43ecc5b397",
+    "mtime": 1795917309.6742148,
+    "seen": 1795919450.6048374,
+    "ast_hash": "f92c534d5108c4cc4b8f8928149f1286",
     "semantic_hash": ""
   },
   "docs/source/theory/index.rst": {
@@ -3690,9 +3690,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/covariance.py": {
-    "mtime": 1795799113.1579177,
-    "seen": 1795800398.0597458,
-    "ast_hash": "0e70d6145f110f515ad655a2f425a9a3",
+    "mtime": 1795916739.2450206,
+    "seen": 1795919450.604494,
+    "ast_hash": "bf92ccedc5f08907f35dfde78a08807c",
     "semantic_hash": ""
   },
   "tests/optimization/test_homodyne_covariance_contract.py": {
@@ -4167,6 +4167,12 @@
     "mtime": 1795890048.766901,
     "seen": 1795890184.8642442,
     "ast_hash": "573da5c8225520b419fa9bcf8a93cc54",
+    "semantic_hash": ""
+  },
+  "tests/optimization/test_two_component_observation_counts.py": {
+    "mtime": 1795918049.56318,
+    "seen": 1795919450.604019,
+    "ast_hash": "8bd2ed84b8068bb543f5696ca190f6d4",
     "semantic_hash": ""
   }
 }
