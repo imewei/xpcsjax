@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - jax 0.12.1 and nlsq 0.8.1 stay. NLSQ is not modified.
-- In scope: plain (non-hierarchical) branch, `laminar_flow`, per-angle scaling on, mode `averaged` or `constant`, and no `group_variance_indices` while layer 3 is on. Everything else behaves as today.
+- In scope: plain (non-hierarchical) branch, `laminar_flow`, per-angle scaling on, mode `averaged` or `constant`, and no `group_variance_indices` while layer 3 is on. Everything else behaves as today. In-scope data whose `t1` and `t2` axes differ is refused, which falls back as today.
 - A row is fitted if it is off the diagonal and `sigma > 1e-10`.
 - Cost guard: reject a non-finite parameter or cost, or `end > start * (1 + 1e-9)`.
 - Matching tolerances: `averaged` chi-squared `1e-8` relative, parameters within 0.01 stratified standard errors, uncertainties 1%, fixed parameters exact. `constant`: identical frozen contrast and offset; weighted cost at one shared vector `1e-8` relative; streaming chi-squared no higher than stratified's by more than `1e-8` relative.
@@ -26,10 +26,10 @@
 
 ## Review Focus
 
-1. A shared `(1, n_t, n_t)` `sigma` slab weights every angle, not an index error (Task 1).
+1. A shared `(1, n_t, n_t)` `sigma` slab weights every angle, in the solve and in the reported chi-squared (Tasks 1 and 3).
 2. The real 1.2-million-row laminar Jacobian reports uncertainties, not unknown, although the rank cutoff grows with the row count (Task 3, matching tests).
 3. Angles in non-ascending loader order with uneven `sigma`: each angle gets its own (Task 3).
-4. Unequal per-angle scaling bounds in `constant` mode: reported frozen values are not clipped per angle (Task 3).
+4. Unequal per-angle scaling bounds: the widest bounds apply, and no angle's own bound clips its frozen or tied value (Task 3).
 5. A final chunk smaller than `chunk_size`, down to one row, gives the unchunked result (Task 1).
 
 ## Files
@@ -39,13 +39,13 @@
 | `xpcsjax/optimization/nlsq/strategies/hybrid_streaming_whitened.py` | New: whitening, start, guard, covariance, gradient, status |
 | `xpcsjax/optimization/exceptions.py` | New `NLSQNoObservationsError` |
 | `xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py` | Route predicate and wiring |
-| `xpcsjax/optimization/nlsq/strategies/hybrid_streaming_layers.py` | `whitened_route` flag: bounds, banner, layers 4 and 5 |
-| `xpcsjax/optimization/nlsq/wrapper_stratified_route.py` | Honor the strategy's status |
+| `xpcsjax/optimization/nlsq/strategies/hybrid_streaming_layers.py` | `whitened_route` flag: quantile bounds, banner, layers 4 and 5 |
+| `xpcsjax/optimization/nlsq/wrapper_stratified_route.py` | Honor the strategy's status and fitted `sigma` grid |
 | `tests/optimization/test_hybrid_streaming_whitened.py` | New unit tests |
 | `tests/optimization/test_laminar_streaming_route.py` | New route tests |
 | `tests/optimization/test_streaming_sigma.py` | Replace the refusal test |
 | `tests/optimization/_hybrid_streaming_fixtures.py` | `callback` argument |
-| `docs/source/theory/anti_degeneracy.rst`, `CHANGELOG.md` | Documentation |
+| `docs/source/theory/anti_degeneracy.rst`, `docs/source/theory/heterodyne_memory_strategy.rst`, `CHANGELOG.md` | Documentation |
 
 ---
 
@@ -58,9 +58,10 @@
 
 **Interfaces:**
 - Consumes: nothing from other tasks.
-- Produces (`x` is `(n, 3)` int32 `(phi_idx, t1_idx, t2_idx)`; `model_fn(x_batch, *params)` returns `(n,)`, or a scalar for one row):
+- Produces (`x` is `(n, 3)` `(phi_idx, t1_idx, t2_idx)`, int32 from xpcsjax but **float64 inside the model**, because NLSQ casts it; `model_fn(x_batch, *params)` returns `(n,)`, or a scalar for one row):
   - `class NLSQNoObservationsError(NLSQOptimizationError)`
-  - `whiten_observations(x_data, y_data, sigma_grid: np.ndarray | None, *, n_phi: int, chunk_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]` returning kept `x`, kept `y / sigma` and the `(n_phi, n_t, n_t)` `1/sigma` grid
+  - `full_sigma_grid(sigma, phi_raw, *, n_phi: int, n_t: int) -> np.ndarray | None` returning the `(n_phi, n_t, n_t)` grid in sorted-angle order
+  - `whiten_observations(x_data, y_data, sigma_grid: np.ndarray | None, *, chunk_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]` returning kept `x`, kept `y / sigma` and the `1/sigma` grid; `sigma_grid` is a `full_sigma_grid` result
   - `whiten_model(model_fn, inv_sigma: np.ndarray | None) -> Callable`
   - `weighted_cost(model_fn, x, y, params, *, chunk_size: int) -> float` (sum of squared residuals)
   - `averaged_scaling_start(model_fn, x, y, params, bounds, *, chunk_size: int) -> tuple[np.ndarray, bool]`; `params` is `[contrast, offset, *physical]`, the flag says whether the least-squares pair was kept
@@ -98,24 +99,32 @@ def test_rows_at_or_below_the_floor_are_dropped():
     sigma = np.ones((1, 10, 10))
     for row, value in ((1, 1e-10), (2, 0.0), (3, 0.5)):
         sigma[0, x[row, 1], x[row, 2]] = value
-    x_kept, y_kept, _ = hw.whiten_observations(x, y, sigma, n_phi=1, chunk_size=4)
+    x_kept, y_kept, _ = hw.whiten_observations(x, y, sigma, chunk_size=4)
     np.testing.assert_array_equal(x_kept, x[[0, 3, 4, 5]])
     np.testing.assert_allclose(y_kept, [1.0, 8.0, 5.0, 6.0])
     np.testing.assert_array_equal(y, np.arange(1.0, 7.0))
 
 
 def test_shared_sigma_slab_serves_every_angle():
-    x, y = _rows(9, n_phi=3), np.ones(9)
-    _, y_kept, inv = hw.whiten_observations(
-        x, y, np.full((1, 10, 10), 0.5), n_phi=3, chunk_size=4
-    )
-    assert inv.shape == (3, 10, 10)
-    np.testing.assert_allclose(y_kept, 2.0)
+    slab = np.arange(1.0, 101.0).reshape(1, 10, 10)
+    for given in (slab, slab[0]):
+        grid = hw.full_sigma_grid(given, None, n_phi=3, n_t=10)
+        np.testing.assert_array_equal(grid, np.broadcast_to(slab, (3, 10, 10)))
+
+
+def test_sigma_grid_follows_sorted_angles():
+    sigma = np.stack([np.full((10, 10), v) for v in (3.0, 1.0, 2.0)])
+    phi_raw = np.array([90.0, 0.0, 45.0])
+    grid = hw.full_sigma_grid(sigma, phi_raw, n_phi=3, n_t=10)
+    np.testing.assert_array_equal(grid[:, 0, 0], [1.0, 2.0, 3.0])
+    assert hw.full_sigma_grid(None, phi_raw, n_phi=3, n_t=10) is None
+    with pytest.raises(ValueError):
+        hw.full_sigma_grid(sigma, phi_raw, n_phi=3, n_t=9)
 
 
 def test_no_sigma_is_unit_weight():
     x, y = _data()
-    x_kept, y_kept, inv = hw.whiten_observations(x, y, None, n_phi=1, chunk_size=7)
+    x_kept, y_kept, inv = hw.whiten_observations(x, y, None, chunk_size=7)
     assert inv is None
     np.testing.assert_array_equal(x_kept, x)
     np.testing.assert_array_equal(y_kept, y)
@@ -126,19 +135,22 @@ def test_no_sigma_is_unit_weight():
 def test_nothing_observed_raises_past_the_fallback_handler(n_rows):
     with pytest.raises(NLSQNoObservationsError):
         hw.whiten_observations(
-            _rows(n_rows), np.ones(n_rows), np.full((1, 10, 10), 1e-12), n_phi=1, chunk_size=4
+            _rows(n_rows), np.ones(n_rows), np.full((1, 10, 10), 1e-12), chunk_size=4
         )
     caught = (ValueError, RuntimeError, MemoryError, OSError)
     assert not issubclass(NLSQNoObservationsError, caught)
 
 
-def test_whiten_model_scales_by_the_grid():
-    x = _rows(5)
+@pytest.mark.parametrize("dtype", [np.int32, np.float64])  # NLSQ passes float64
+def test_whiten_model_scales_by_the_grid(dtype):
+    idx = _rows(5)
+    x = idx.astype(dtype)
     inv = np.arange(100.0).reshape(1, 10, 10)
     weighted = hw.whiten_model(_model, inv)
-    expected = np.asarray(_model(x, 0.3, 0.8, 0.2)) * inv[x[:, 0], x[:, 1], x[:, 2]]
+    expected = np.asarray(_model(x, 0.3, 0.8, 0.2)) * inv[idx[:, 0], idx[:, 1], idx[:, 2]]
     np.testing.assert_allclose(weighted(x, 0.3, 0.8, 0.2), expected, rtol=1e-12)
     assert np.ndim(weighted(x[0], 0.3, 0.8, 0.2)) == 0
+    assert np.ndim(weighted(x[:1], 0.3, 0.8, 0.2)) == 0  # the model squeezes one row
 
 
 @pytest.mark.parametrize("chunk_size", [1, 2, 100])
@@ -169,16 +181,24 @@ def test_start_is_clipped_to_bounds():
 
 
 def test_costlier_clipped_start_is_not_used():
-    bounds = (np.array([0.0, 0.5, 0.0]), np.array([0.0, 1.5, 1.0]))
-    start, used = _start([0.29, 0.8, 0.2], bounds)
+    # The start sits on the contrast cap with its offset refit, so the clipped
+    # pair (0.2, 0.8), which keeps the unconstrained offset, costs more.
+    x, _ = _data()
+    p0 = [0.2, 0.8 + 0.1 * np.exp(-0.2 * x[:, 1]).mean(), 0.2]
+    bounds = (np.array([0.0, 0.5, 0.0]), np.array([0.2, 1.5, 1.0]))
+    start, used = _start(p0, bounds)
     assert not used
-    np.testing.assert_array_equal(start, [0.29, 0.8, 0.2])
+    np.testing.assert_array_equal(start, p0)
 
 
-def test_dependent_columns_keep_the_start():
-    start, used = _start([0.1, 1.0, 0.0])  # rate 0: both columns are constant
+@pytest.mark.parametrize("n_rows, rate", [(20, 0.0), (1, 0.2)])
+def test_dependent_columns_keep_the_start(n_rows, rate):
+    x, y = _data(n_rows)  # rate 0, or a single row: the columns are dependent
+    p0 = np.array([0.1, 1.0, rate])
+    y = np.atleast_1d(y)  # the model squeezes a single row to a scalar
+    start, used = hw.averaged_scaling_start(_model, x, y, p0, None, chunk_size=7)
     assert not used
-    np.testing.assert_array_equal(start, [0.1, 1.0, 0.0])
+    np.testing.assert_array_equal(start, p0)
 ```
 
 - [ ] **Step 2: Run them and see them fail**
@@ -186,11 +206,13 @@ def test_dependent_columns_keep_the_start():
 Run: `uv run --no-sync pytest tests/optimization/test_hybrid_streaming_whitened.py -q`
 Expected: collection error, `cannot import name 'NLSQNoObservationsError'`.
 
-- [ ] **Step 3: Implement the five names**
+- [ ] **Step 3: Implement the six names**
 
 - Mask and divide in `chunk_size` slices; never build a flat per-row `sigma` array, and never modify the input arrays.
-- `sigma_grid` arrives in sorted-angle order. Axis 0 must be `n_phi` or 1 (broadcast it); otherwise raise `ValueError`. The inverse grid is one array, zero where `sigma <= 1e-10`.
-- `averaged_scaling_start`: the two columns are `model_fn(x, 1, 0, *params[2:])` and `model_fn(x, 0, 1, *params[2:])`. Accumulate the `R` factor of `[column1, column0, y]` by chunked QR; it gives the solution and the cost of any pair, `‖R[:2,:2] v − R[:2,2]‖² + R[2,2]²`. Dependent means the smallest singular value of the column-normalized `R[:2,:2]` is at most `eps * max(n, 2)` times the largest. Keep the clipped solution only if its cost is strictly lower.
+- `full_sigma_grid`: `None` stays `None`. A `(n_t, n_t)` or `(1, n_t, n_t)` slab is broadcast to every angle; any other 3-D grid goes through `data_prep.sigma_in_sorted_phi_order(sigma, phi_raw)`. A result that is not `(n_phi, n_t, n_t)` raises `ValueError`.
+- The inverse grid is one array, zero where `sigma <= 1e-10`.
+- `whiten_model`: move the grid to the device once, outside the closure. Inside, cast the three index columns to int32 and index with `x_batch[..., i]`. Return the base model's output shape (reshape the weight to it).
+- `averaged_scaling_start`: the two columns are `model_fn(x, 1, 0, *params[2:])` and `model_fn(x, 0, 1, *params[2:])`. Accumulate the `R` factor of `[column1, column0, y]` by chunked QR; it gives the solution and the cost of any pair, `‖R[:2,:2] v − R[:2,2]‖² + R[2,2]²`. With fewer than three rows `R` is short: pad it with zero rows to `(3, 3)`. Dependent means the smallest singular value of the column-normalized `R[:2,:2]` is at most `eps * max(n, 2)` times the largest. Keep the clipped solution only if its cost is strictly lower than that of `params`, which the caller passes already inside `bounds`.
 - A standalone probe showed compile time flat (0.12 to 0.14 s) for a jitted model closing over a 1 to 80 MB grid, so closing over the grid is acceptable. It was not measured through NLSQ.
 
 - [ ] **Step 4: Run the tests**
@@ -219,12 +241,17 @@ Same command. Expected: all pass.
 
 ```python
 @pytest.mark.parametrize(
-    "popt, end",
-    [([np.nan], 1.0), ([1.0], np.inf), ([1.0], 100.0 * (1 + 2e-9))],
+    "popt, start, end, reason",
+    [
+        ([np.nan], 100.0, 1.0, "non-finite"),
+        ([1.0], 100.0, np.inf, "non-finite"),
+        ([1.0], np.nan, 1.0, "non-finite"),
+        ([1.0], 100.0, 100.0 * (1 + 2e-9), "exceeds"),
+    ],
 )
-def test_bad_results_are_rejected(popt, end):
-    with pytest.raises(RuntimeError, match="streaming result rejected"):
-        hw.check_streaming_result(np.array(popt), 100.0, end)
+def test_bad_results_are_rejected(popt, start, end, reason):
+    with pytest.raises(RuntimeError, match=f"streaming result rejected: .*{reason}"):
+        hw.check_streaming_result(np.array(popt), start, end)
 
 
 @pytest.mark.parametrize("end", [50.0, 100.0, 100.0 * (1 + 0.5e-9)])
@@ -250,17 +277,25 @@ def _noisy(n=40):
     return x, y + np.random.default_rng(0).normal(0.0, 1e-3, n)
 
 
-def _full_residual(x, y):
-    return lambda p: jnp.asarray(y) - _model(x, *p)
+def _weighted():
+    """40 noisy rows with a different weight on each, through the whitened model."""
+    x, y = _noisy()
+    inv = np.linspace(1.0, 3.0, 100).reshape(1, 10, 10)
+    return hw.whiten_model(_model, inv), x, y * inv[x[:, 0], x[:, 1], x[:, 2]]
+
+
+def _full_residual(model, x, y):
+    return lambda p: jnp.asarray(y) - model(x, *p)
 
 
 def test_covariance_matches_the_normal_equations():
-    x, y = _noisy()
+    model, x, y = _weighted()
     p = jnp.array([0.3, 0.8, 0.2])
-    J = np.asarray(jax.jacfwd(_full_residual(x, y))(p))
-    r = np.asarray(_full_residual(x, y)(p))
+    J = np.asarray(jax.jacfwd(_full_residual(model, x, y))(p))
+    r = np.asarray(_full_residual(model, x, y)(p))
     expected = np.linalg.inv(J.T @ J) * (r @ r) / (len(y) - 5)
-    got = hw.data_covariance(_model, x, y, np.asarray(p), n_params_effective=5, chunk_size=7)
+    # 40 = 3 * 13 + 1: the last chunk is a single row.
+    got = hw.data_covariance(model, x, y, np.asarray(p), n_params_effective=5, chunk_size=13)
     np.testing.assert_allclose(got, expected, rtol=1e-8)
 
 
@@ -269,25 +304,32 @@ def _summed(x_batch, a, b, offset):
     return jnp.squeeze(offset + (a + b) * x[:, 1])
 
 
-@pytest.mark.parametrize("case", ["dependent", "non_finite", "too_few_rows"])
+def _root_rate(x_batch, contrast, offset, rate):
+    x = jnp.atleast_2d(x_batch)
+    return jnp.squeeze(offset + contrast * jnp.sqrt(rate) * x[:, 1])
+
+
+@pytest.mark.parametrize(
+    "case", ["dependent", "non_finite", "infinite_jacobian", "too_few_rows"]
+)
 def test_covariance_is_unknown_when_it_cannot_be_certified(case):
     x, y = _noisy(5 if case == "too_few_rows" else 40)
-    model = _summed if case == "dependent" else _model
+    model = {"dependent": _summed, "infinite_jacobian": _root_rate}.get(case, _model)
+    # At rate 0 _root_rate has finite values and a non-finite derivative.
+    p = np.array([0.3, 0.8, 0.0 if case == "infinite_jacobian" else 0.2])
     if case == "non_finite":
         y = y.copy()
         y[0] = np.nan
-    got = hw.data_covariance(
-        model, x, y, np.array([0.3, 0.8, 0.2]), n_params_effective=5, chunk_size=7
-    )
+    got = hw.data_covariance(model, x, y, p, n_params_effective=5, chunk_size=13)
     assert got.shape == (3, 3) and np.all(np.isnan(got))
 
 
 def test_chunked_gradient_matches_half_the_cost():
-    x, y = _noisy()
+    model, x, y = _weighted()
     p = np.array([0.1, 1.0, 0.3])
-    full = jax.grad(lambda q: 0.5 * jnp.sum(_full_residual(x, y)(q) ** 2))(jnp.asarray(p))
-    got = hw.half_cost_gradient(_model, x, y, chunk_size=7)(p)
-    np.testing.assert_allclose(got, np.asarray(full), rtol=1e-12)
+    half_cost = lambda q: 0.5 * jnp.sum(_full_residual(model, x, y)(q) ** 2)  # noqa: E731
+    got = hw.half_cost_gradient(model, x, y, chunk_size=13)(p)
+    np.testing.assert_allclose(got, np.asarray(jax.grad(half_cost)(jnp.asarray(p))), rtol=1e-12)
 ```
 
 - [ ] **Step 2: Run them and see them fail**
@@ -297,6 +339,7 @@ Expected: new tests fail with `has no attribute`.
 
 - [ ] **Step 3: Implement the four functions**
 
+- `check_streaming_result` messages: `streaming result rejected: non-finite parameter or cost` (parameters, start cost or end cost), and `streaming result rejected: cost <end> exceeds the start's <start>`.
 - `data_covariance`: chunked `jax.jacfwd` of the residual, chunked QR to `R`, summed squared residuals as `cost`. Return NaN if any Jacobian entry or the cost is non-finite, or `n <= n_params_effective`; then NaN if `rank_deficient_covariance(R, cost=cost / 2, n_data=n, pair=None)` (from `xpcsjax.optimization.nlsq.covariance`) is not `None`; otherwise `inv(R) @ inv(R).T * cost / (n - n_params_effective)`.
 - `streaming_convergence_status`: `success` → `converged`; `convergence_reason == "Maximum iterations reached"` → `max_iter`; else `failed`.
 
@@ -307,13 +350,13 @@ Expected: new tests fail with `has no attribute`.
 ### Task 3: Wire the whitened route
 
 **Files:**
-- Modify: `xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py` (mode resolution near 650-691, data preparation near 1042-1090, model wrapper near 1185-1215, after the solve near 1472-1496, bounds clip near 1574-1577, `info` near 1649-1710)
+- Modify: `xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py` (mode resolution near 650-691, data preparation near 1004-1090, bounds transform near 1115, model wrapper near 1185-1215, after the solve near 1472-1496, bounds clip near 1574-1577, `info` near 1649-1710)
 - Modify: `xpcsjax/optimization/nlsq/strategies/hybrid_streaming_layers.py:101-128, 147-168, 209-226, 288-309, 486-494`
-- Modify: `xpcsjax/optimization/nlsq/wrapper_stratified_route.py:453`
+- Modify: `xpcsjax/optimization/nlsq/wrapper_stratified_route.py:389, 453`
 - Test: `tests/optimization/test_laminar_streaming_route.py` (new), `tests/optimization/test_streaming_sigma.py:68-80`
 
 **Interfaces:**
-- Consumes: everything from Tasks 1 and 2; `data_prep.sigma_in_sorted_phi_order`; `adaptive_regularization.l3_is_enabled` (import it where `hybrid_streaming_layers.py` does).
+- Consumes: everything from Tasks 1 and 2; `l3_is_enabled`, defined in `strategies/hybrid_streaming_layers.py` (import it from there, beside `configure_streaming_layers`).
 - Produces:
   - `configure_streaming_layers(..., whitened_route: bool = False)`
   - `info["convergence_status"]` on the whitened route
@@ -337,6 +380,8 @@ def test_laminar_sigma_fit_streams_whitened_data(monkeypatch):
     )
     assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
     assert not result.device_info.get("fallback_occurred")
+    # two solver iterations: either of the successful stops
+    assert result.convergence_status in ("converged", "max_iter")
 
 
 def test_laminar_streaming_failure_reports_its_stratified_fallback(monkeypatch):
@@ -364,17 +409,19 @@ def test_laminar_streaming_failure_reports_its_stratified_fallback(monkeypatch):
 ```python
 """laminar_flow streaming against stratified least squares, and its guards."""
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
+from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
 
 import xpcsjax
 from tests.optimization import _hybrid_streaming_fixtures as small
 from tests.optimization import test_fixed_parameters_integration as laminar
 from xpcsjax.optimization.exceptions import NLSQNoObservationsError
-from xpcsjax.optimization.nlsq import parameter_utils
+from xpcsjax.optimization.nlsq import data_prep, parameter_utils
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
@@ -410,9 +457,11 @@ def _fit(
     d_offset=37.5,
     anti_degeneracy=None,
     phi_order=None,
+    n_phi=None,
+    seen=None,
 ):
     """One public fit of the tiled 1.2M-point dataset on the chosen route."""
-    n_phi = sigma.shape[0]
+    n_phi = n_phi or sigma.shape[0]
     with monkeypatch.context() as mp:
         mp.setattr(laminar, "DT", 0.1)
         true_values = {**laminar.TRUE_PHYSICAL_LAMINAR, **(truth or {})}
@@ -453,13 +502,45 @@ def _fit(
         names = config.config["initial_parameters"]["parameter_names"]
         for name, value in (start or {}).items():
             values[names.index(name)] = value
+        if seen is not None:
+            seen["g2"] = np.asarray(data["g2"])
         return fit_nlsq_jax(data, config, use_adapter=False)
+
+
+def _spy_on_solver(monkeypatch):
+    """Record what each real streaming solve receives."""
+    calls = []
+    original = AdaptiveHybridStreamingOptimizer.fit
+
+    def spy(self, *args, **kwargs):
+        calls.append({**kwargs, "config": self.config})
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", spy)
+    return calls
+
+
+def _assert_fitted_rows(call, sigma):
+    """The solver saw every off-diagonal row above the sigma floor, once per tile."""
+    x = np.asarray(call["data_source"][0]).astype(int)
+    cells, counts = np.unique(x, axis=0, return_counts=True)
+    off_diagonal = ~np.eye(10, dtype=bool)
+    np.testing.assert_array_equal(cells, np.argwhere((sigma > 1e-10) & off_diagonal[None]))
+    assert np.all(counts == 4000)
+
+
+def _assert_cost_is_reported(result):
+    """The solver's weighted cost is the public chi-squared."""
+    assert result.streaming_diagnostics["weighted_cost"] == pytest.approx(
+        result.chi_squared, rel=1e-8
+    )
 
 
 def _assert_matches(stream, strat, *, uncertainties=True):
     assert stream.recovery_actions == _STREAMED
     assert not stream.device_info.get("fallback_occurred")
     assert stream.convergence_status == strat.convergence_status == "converged"
+    _assert_cost_is_reported(stream)
     assert stream.chi_squared == pytest.approx(strat.chi_squared, rel=1e-8)
     unc = np.asarray(strat.uncertainties)
     free = unc > 0
@@ -480,20 +561,22 @@ def test_poor_start_matches_stratified(monkeypatch):
 
 
 def test_uneven_sigma_with_unsorted_angles_matches_stratified(monkeypatch):
-    from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
-
-    weighting = []
-    original = AdaptiveHybridStreamingOptimizer.fit
-
-    def spy(self, *args, **kwargs):
-        weighting.append(self.config.enable_residual_weighting)
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", spy)
+    calls = _spy_on_solver(monkeypatch)
+    data = {}
     kwargs = {"truth": _SHEAR_OFFSET, "d_offset": 50.0, "phi_order": [4, 1, 0, 3, 2]}
-    stream = _fit(monkeypatch, _uneven(5), **kwargs)
+    stream = _fit(monkeypatch, _uneven(5), seen=data, **kwargs)
     _assert_matches(stream, _fit(monkeypatch, _uneven(5), route="stratified", **kwargs))
-    assert weighting == [False]
+    (call,) = calls
+    x = np.asarray(call["data_source"][0]).astype(int)[:100]
+    at = (x[:, 0], x[:, 1], x[:, 2])
+    # ``_uneven(5)`` is the ascending-phi grid, whatever order the loader used.
+    np.testing.assert_allclose(
+        np.asarray(call["data_source"][1])[:100], data["g2"][at] / _uneven(5)[at], rtol=1e-12
+    )
+    # At contrast 0 and offset 1 the model is 1, so the whitened model is 1/sigma.
+    weight = call["func"](x, 0.0, 1.0, *call["p0"][2:])
+    np.testing.assert_allclose(weight, 1.0 / _uneven(5)[at], rtol=1e-12)
+    assert call["config"].enable_residual_weighting is False
     assert stream.nlsq_diagnostics["shear_weighting"] == "laminar_flow_inactive"
 
 
@@ -502,33 +585,34 @@ def test_rows_below_the_sigma_floor_stay_out_of_fit_and_covariance(monkeypatch):
     rng = np.random.default_rng(7)
     sigma[rng.random(sigma.shape) < 0.05] = 0.0
     sigma[0, 0, 1] = 1e-12
-    off_diagonal = ~np.eye(10, dtype=bool)
-    observed = int(np.count_nonzero((sigma > 1e-10) & off_diagonal[None]))
-    from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
-
-    sizes, covariance_rows = [], []
-    original = AdaptiveHybridStreamingOptimizer.fit
+    calls = _spy_on_solver(monkeypatch)
+    covariance_rows = []
     original_covariance = whitened.data_covariance
-
-    def spy(self, *args, **kwargs):
-        sizes.append(len(kwargs["data_source"][1]))
-        return original(self, *args, **kwargs)
 
     def covariance_spy(model_fn, x, y, params, **kwargs):
         covariance_rows.append(len(y))
         return original_covariance(model_fn, x, y, params, **kwargs)
 
-    monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", spy)
     monkeypatch.setattr(whitened, "data_covariance", covariance_spy)
     stream = _fit(monkeypatch, sigma)
     strat = _fit(monkeypatch, sigma, route="stratified")
-    assert sizes == covariance_rows == [observed * 4000]
+    (call,) = calls
+    _assert_fitted_rows(call, sigma)
+    assert covariance_rows == [len(call["data_source"][1])]
     # No uncertainty comparison: on these tiled rows stratified subtracts each
     # excluded cell once, not once per row (#93), so its count is about 5% high.
     _assert_matches(stream, strat, uncertainties=False)
 
 
+def test_shared_sigma_slab_weights_the_reported_chi_squared(monkeypatch):
+    # No stratified reference: it mis-gathers a shared grid (see the spec's Limits).
+    stream = _fit(monkeypatch, _uneven(1), n_phi=3)
+    assert stream.recovery_actions == _STREAMED
+    _assert_cost_is_reported(stream)
+
+
 def test_no_observed_row_raises_without_fallback(monkeypatch):
+    calls = _spy_on_solver(monkeypatch)
     fallbacks = []
     monkeypatch.setattr(
         wrapper_module.NLSQWrapper,
@@ -537,7 +621,7 @@ def test_no_observed_row_raises_without_fallback(monkeypatch):
     )
     with pytest.raises(NLSQNoObservationsError):
         _fit(monkeypatch, np.full((3, 10, 10), 1e-12))
-    assert fallbacks == []
+    assert calls == fallbacks == []
 
 
 def _fake_optimizer(monkeypatch, reply):
@@ -560,8 +644,8 @@ def _echo(**extra):
     return lambda p0: {"x": p0, "success": True, "streaming_diagnostics": {}, **extra}
 
 
-@pytest.mark.parametrize("scale", [np.nan, 2.0])
-def test_unusable_result_falls_back_with_the_reason(monkeypatch, scale):
+@pytest.mark.parametrize("scale, cause", [(np.nan, "non-finite"), (2.0, "exceeds")])
+def test_unusable_result_falls_back_with_the_reason(monkeypatch, scale, cause):
     def reply(p0):
         x = p0.copy()
         x[2] *= scale  # D0 in the [contrast, offset, D0, ...] solver layout
@@ -570,7 +654,8 @@ def test_unusable_result_falls_back_with_the_reason(monkeypatch, scale):
     _fake_optimizer(monkeypatch, reply)
     result = _fit(monkeypatch, _uniform(3))
     assert result.recovery_actions == _STRATIFIED
-    assert "streaming result rejected" in result.device_info["fallback_reason"]
+    reason = result.device_info["fallback_reason"]
+    assert "streaming result rejected" in reason and cause in reason
 
 
 @pytest.mark.parametrize(
@@ -601,11 +686,41 @@ def test_dependent_parameters_report_unknown_uncertainties(monkeypatch):
     monkeypatch.setattr(laminar, "_config", with_fixed_beta)
     _fake_optimizer(monkeypatch, _echo())
     result = _fit(monkeypatch, _uniform(3), start={"beta": 0.0})
+    assert result.recovery_actions == _STREAMED
     assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
-    assert np.isnan(np.asarray(result.uncertainties)).any()
+    uncertainties = np.asarray(result.uncertainties)
+    assert np.isnan(uncertainties).any()
+    np.testing.assert_array_equal(uncertainties[[8, 10]], 0.0)  # D_offset, beta: fixed
 
 
-def test_constant_mode_streams_the_stratified_frozen_scaling(monkeypatch):
+def _uneven_scaling_bounds(monkeypatch):
+    """Give angle 0 a contrast cap and an offset floor the other angles do not share."""
+    original = data_prep.expand_per_angle_parameters
+
+    def expand(params, bounds, n_angles, n_physical, **kwargs):
+        out = original(params, bounds, n_angles, n_physical, **kwargs)
+        if bounds is None:
+            return out
+        lower, upper = (b.copy() for b in out.bounds)
+        upper[0] = 0.05
+        lower[n_angles] = 1.4
+        return dataclasses.replace(out, bounds=(lower, upper))
+
+    monkeypatch.setattr(data_prep, "expand_per_angle_parameters", expand)
+
+
+def test_averaged_mode_uses_the_widest_bounds(monkeypatch):
+    _uneven_scaling_bounds(monkeypatch)
+    stream = _fit(monkeypatch, _uniform(3))
+    _assert_matches(stream, _fit(monkeypatch, _uniform(3), route="stratified"))
+    assert stream.parameters[0] > 0.05 and stream.parameters[3] < 1.4  # angle 0
+
+
+@pytest.mark.parametrize("uneven_bounds", [False, True], ids=["equal", "uneven"])
+def test_constant_mode_streams_the_stratified_frozen_scaling(monkeypatch, uneven_bounds):
+    if uneven_bounds:
+        _uneven_scaling_bounds(monkeypatch)
+    calls = _spy_on_solver(monkeypatch)
     frozen = {}
 
     def record(key, target, name):
@@ -624,19 +739,21 @@ def test_constant_mode_streams_the_stratified_frozen_scaling(monkeypatch):
     strat = _fit(monkeypatch, _uniform(3), route="stratified", **kwargs)
     assert stream.recovery_actions == _STREAMED
     assert stream.convergence_status == "converged"
+    (call,) = calls
+    _assert_fitted_rows(call, _uniform(3))
     for ours, theirs in zip(frozen["streaming"], frozen["stratified"], strict=True):
         np.testing.assert_array_equal(ours, theirs)
+    # frozen values outside angle 0's own bounds survive the final clip
+    assert stream.parameters[0] > 0.05 and stream.parameters[3] < 1.4
     # stratified's evaluator and the streaming one, at the same final vector
-    assert stream.streaming_diagnostics["weighted_cost"] == pytest.approx(
-        stream.chi_squared, rel=1e-8
-    )
+    _assert_cost_is_reported(stream)
     assert stream.chi_squared <= strat.chi_squared * (1 + 1e-8)
 
 
 def _direct(monkeypatch, *, mode="auto", bounds=None, names=None, extra_ad=None, hybrid=None):
     """Call the strategy on a small dataset with a fake solver."""
     data, n_phi = small._laminar_dataset(n_phi=3, n_t=5)
-    data.sigma = np.full((n_phi, 5, 5), 0.02)
+    data.sigma = np.random.default_rng(7).uniform(0.01, 0.03, (n_phi, 5, 5))
     names = names or small._PHYSICAL_NAMES
     values = {"D0": 1000.0, "alpha": 0.5, "D_offset": 10.0, "gamma_dot_t0": 0.01,
               "beta": 0.1, "gamma_dot_t_offset": 0.001, "phi0": 0.0}
@@ -703,15 +820,30 @@ def test_averaged_start_is_labelled(monkeypatch):
                 "group_variance_indices": [[0, 1]],
             }
         },
+        # layer 3 on only through the anti-degeneracy default
+        {"hybrid": {"group_variance_indices": [[0, 2]]}},
     ],
-    ids=["individual", "static", "custom_groups"],
+    ids=["individual", "static", "custom_groups", "custom_groups_default_l3"],
 )
 def test_other_routes_keep_the_flat_sigma(monkeypatch, case):
     seen, _, info, data = _direct(monkeypatch, **case)
-    y = np.asarray(seen["data_source"][1])
-    assert seen["sigma"] is not None and seen["sigma"].shape == y.shape
-    np.testing.assert_array_equal(y, data.g2_flat)
+    x = np.asarray(seen["data_source"][0]).astype(int)
+    np.testing.assert_array_equal(seen["data_source"][1], data.g2_flat)
+    np.testing.assert_array_equal(seen["sigma"], data.sigma[x[:, 0], x[:, 1], x[:, 2]])
     assert "convergence_status" not in info
+
+
+def test_differing_time_axes_are_refused(monkeypatch):
+    original = small._laminar_dataset
+
+    def shifted(**kwargs):
+        data, n_phi = original(**kwargs)
+        data.t2_flat = data.t2_flat + 0.05
+        return data, n_phi
+
+    monkeypatch.setattr(small, "_laminar_dataset", shifted)
+    with pytest.raises(ValueError, match="same t1 and t2 axes"):
+        _direct(monkeypatch)
 ```
 
 - [ ] **Step 3: Run the new tests and see them fail**
@@ -722,7 +854,7 @@ Expected: matching tests report `stratified_least_squares_method`; `test_other_r
 - [ ] **Step 4: Add the flag to `configure_streaming_layers`**
 
 When `whitened_route`:
-- mode `constant`: quantile bounds are `(min lower, max upper)` over `bounds[:n_phi]` and `bounds[n_phi:2*n_phi]`, as `stratified_ls.py:330-338` does;
+- both modes: quantile bounds are `(min lower, max upper)` over `bounds[:n_phi]` and `bounds[n_phi:2*n_phi]`, as `stratified_ls.py:330-338` and `389-397` do;
 - mode `averaged`: the layer 1 banner says the start is the weighted least-squares pair, or the quantile mean if that pair is dependent or costlier;
 - no shear weighter is built, and neither is the "auto-enabling hierarchical" warning logged.
 
@@ -740,15 +872,32 @@ whitened_route = (
 )
 ```
 
-Import the new module as `from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened` and call every pass as `whitened.<name>(...)`, so the tests can spy on them. In order, each only when `whitened_route`:
-1. Data: skip the all-diagonal `ValueError` (`whiten_observations` raises instead). Replace the flat `sigma` gather: `grid = getattr(stratified_data, "sigma", None)`, order it with `sigma_in_sorted_phi_order(grid, getattr(stratified_data, "phi_raw", None))`, call `whiten_observations`, leave `sigma = None` and still pass `sigma=sigma` to `optimizer.fit`.
-2. Model: after the fixed-parameter wrapper, `active_model_fn = whiten_model(active_model_fn, inv_sigma)`.
-3. Start: if `use_averaged_scaling`, take `fit_initial_params` from `averaged_scaling_start`. Compute `start_cost`.
-4. After the solve and before `finalize_covariance`: `end_cost = weighted_cost(...)`, `check_streaming_result(...)`, then `result["pcov"] = data_covariance(...)` with `n_params_effective = 2 * n_phi + _n_phys_free` if `use_averaged_scaling`, else the length of the solver vector `result["x"]`.
-5. Bounds clip: with `use_fixed_scaling`, clip only `popt[2 * n_phi:]`.
-6. `info`: set `convergence_status` and `convergence_reason` from `result`, add the four diagnostics keys, never set `info["status"]`. The averaged `method` is `weighted_least_squares_start` when that pair was used, else `quantile_estimation_averaged`.
+Compute it right after `per_angle_mode_actual` is resolved, before `configure_streaming_layers` is called.
 
-- [ ] **Step 6: Honor the status** at `wrapper_stratified_route.py:453`:
+Import the new module as `from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened` and call every pass as `whitened.<name>(...)`, so the tests can spy on them. In order, each only when `whitened_route`:
+1. Data: raise `ValueError("whitened streaming needs the same t1 and t2 axes")` if `not np.array_equal(np.unique(all_t1_data), np.unique(all_t2_data))`, because this branch indexes both on the `t1` grid; the route then falls back to stratified. Skip the all-diagonal `ValueError` (`whiten_observations` raises instead). Replace the flat `sigma` gather: `grid = whitened.full_sigma_grid(getattr(stratified_data, "sigma", None), getattr(stratified_data, "phi_raw", None), n_phi=n_phi, n_t=len(t1_unique))`, call `whiten_observations`, leave `sigma = None` and still pass `sigma=sigma` to `optimizer.fit`.
+2. Bounds: if the scaling pair is optimized (`not use_fixed_scaling`), replace the pair's entries of `fit_bounds` with `(min lower, max upper)` over `bounds[:n_phi]` and `bounds[n_phi:2*n_phi]` (`forward_transform_per_angle_params` takes the first angle's).
+3. Model: after the fixed-parameter wrapper, `active_model_fn = whiten_model(active_model_fn, inv_sigma)`.
+4. Start: clip `fit_initial_params` to `fit_bounds`. If `use_averaged_scaling`, take `fit_initial_params` from `averaged_scaling_start`. Compute `start_cost` at the vector that is passed to NLSQ.
+5. Right after the solve: `result["x"] = np.clip(result["x"], *fit_bounds)`, so the cost, covariance and returned vector use one point. Then, before `finalize_covariance`: `end_cost = weighted_cost(...)`, `check_streaming_result(...)`, then `result["pcov"] = data_covariance(...)` with `n_params_effective = 2 * n_phi + _n_phys_free` if `use_averaged_scaling`, else the length of `result["x"]`.
+6. Final bounds clip: clip only `popt[2 * n_phi:]`. The pair is already inside its bounds, and clipping angle by angle would break its tie or move a frozen value.
+7. `info`: set `convergence_status = whitened.streaming_convergence_status(result)` and `convergence_reason` from `result`, add the four diagnostics keys, never set `info["status"]`. The averaged `method` is `weighted_least_squares_start` when that pair was used, else `quantile_estimation_averaged`.
+
+- [ ] **Step 6: Honor the status and grid** in `wrapper_stratified_route.py`. Only the whitened route sets `info["convergence_status"]`.
+
+Before `_create_stratified_chunks` (line 389; add `import copy`), because the evaluator mis-gathers a `sigma` shared by all angles:
+
+```python
+residual_data = stratified_data
+grid = getattr(stratified_data, "sigma", None)
+if "convergence_status" in info and grid is not None:
+    grid = np.asarray(grid)
+    residual_data = copy.copy(stratified_data)
+    residual_data.sigma = np.broadcast_to(grid, (n_angles, *grid.shape[-2:]))
+chunked_data = wrapper._create_stratified_chunks(residual_data, target_chunk_size)
+```
+
+At line 453:
 
 ```python
 convergence_status=info.get("convergence_status")
@@ -778,17 +927,7 @@ Expected: all pass (the two deselected nodes run in Task 6). `test_fixed_paramet
 
 ```python
 def test_gradient_monitor_observes_without_changing_the_fit(monkeypatch):
-    from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
-
-    frequencies = []
-    original = AdaptiveHybridStreamingOptimizer.fit
-
-    def spy(self, *args, **kwargs):
-        if kwargs.get("callback") is not None:
-            frequencies.append(self.config.callback_frequency)
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", spy)
+    calls = _spy_on_solver(monkeypatch)
     on = _fit(monkeypatch, _uniform(3), start=_POOR)
     off = _fit(
         monkeypatch,
@@ -796,7 +935,10 @@ def test_gradient_monitor_observes_without_changing_the_fit(monkeypatch):
         start=_POOR,
         anti_degeneracy={"gradient_monitoring": {"enable": False}},
     )
-    assert frequencies == [1]
+    assert on.recovery_actions == off.recovery_actions == _STREAMED
+    watched, unwatched = calls
+    assert watched["config"].callback_frequency == 1
+    assert watched.get("callback") is not None and unwatched.get("callback") is None
     np.testing.assert_array_equal(on.parameters, off.parameters)
     np.testing.assert_array_equal(on.uncertainties, off.uncertainties)
     assert on.chi_squared == off.chi_squared
@@ -841,17 +983,20 @@ Expected: three failures (no callback, unfed block reported).
 
 **Files:**
 - Modify: `docs/source/theory/anti_degeneracy.rst:104-107, 291-318`
+- Modify: `docs/source/theory/heterodyne_memory_strategy.rst:191-214`
 - Modify: `CHANGELOG.md` (under `## [Unreleased]`)
 
 - [ ] **Step 1: Layer 1 text.** In the `averaged` bullet add: on the `laminar_flow` hybrid-streaming path the starting pair is the weighted linear least-squares solution at the starting physics; the quantile mean is kept if that solution is dependent or costlier.
 
 - [ ] **Step 2: Coverage table.** Add the row `Hybrid streaming, laminar_flow (averaged, constant)` with layers 1 to 5: `yes`, `--`, `no term`, `observes (averaged)`, `--`.
 
-- [ ] **Step 3: Changelog** under `### Fixed`: large `laminar_flow` fits in `averaged` and `constant` modes now stream instead of falling back (#88); weights are applied by dividing data and model by `sigma`; shear weighting is not applied on this path; uncertainties are rank-checked or reported as unknown; an iteration-limited fit reports `max_iter`; peak memory is lower than the in-memory solver's but still grows with the data.
+- [ ] **Step 3: Memory strategy page.** Replace the statement that a weighted `laminar_flow` streaming solve is always refused: eligible `averaged` and `constant` fits stream with data and model divided by `sigma`, and fall back to stratified least squares if the result is rejected; `individual` mode, static modes and custom group indices still fall back as before.
 
-- [ ] **Step 4: Build.** Run: `uv run --no-sync sphinx-build -W -q docs/source "$TMPDIR/docs-build"`. Expected: no warnings.
+- [ ] **Step 4: Changelog** under `### Fixed`: eligible large `laminar_flow` fits in `averaged` and `constant` modes now stream instead of falling back (#88); weights are applied by dividing data and model by `sigma`; shear weighting is not applied on this path; uncertainties are rank-checked or reported as unknown; an iteration-limited fit reports `max_iter`; peak memory is lower than the in-memory solver's but still grows with the data.
 
-- [ ] **Step 5: Commit** `docs: describe laminar_flow streaming`.
+- [ ] **Step 5: Build.** Run: `uv run --no-sync sphinx-build -W -q docs/source "$TMPDIR/docs-build"`. Expected: no warnings.
+
+- [ ] **Step 6: Commit** `docs: describe laminar_flow streaming`.
 
 ### Task 6: Full verification
 

@@ -50,7 +50,8 @@ groups can switch it on, and the stratified solve has no such term.
    up `1/sigma` in the `(n_phi, n_t, n_t)` grid, put into sorted-angle order
    once, with the three indices it already receives, so the input stays three
    columns. Data is divided chunk by chunk, and no flat `sigma` array is built.
-   With no `sigma`, every weight is one.
+   With no `sigma`, every weight is one. A grid shared by all angles is broadcast
+   to every angle, and the reported chi-squared uses the broadcast grid.
 3. **Starting contrast and offset.**
    - `averaged`: solve one pair by weighted linear least squares of the data on
      `(g1², 1)` at the starting physics and clip it to bounds. Keep it only if
@@ -62,6 +63,10 @@ groups can switch it on, and the stratified solve has no such term.
      rule (minimum and maximum over angles; this branch takes the first angle's
      today). After a failed quantile estimate the optimized pair keeps the start
      the branch uses today.
+
+   In both modes the quantile estimates and an optimized pair are bounded by the
+   minimum and maximum over angles, and the expanded scaling is not clipped angle
+   by angle.
 4. **Cost guard.** Fall back to stratified least squares, recording the reason,
    if the result has a non-finite parameter or cost, or if its weighted data cost
    exceeds the start's by more than a factor `1 + 1e-9`.
@@ -216,7 +221,8 @@ Changing any other existing test needs a separate approval.
 
 Update `theory/anti_degeneracy.rst` (the averaged start, lines 104-107, and
 streaming rows in the path coverage table: layer 4 observational, layer 5 not
-applied) and the changelog.
+applied), the statement in `theory/heterodyne_memory_strategy.rst:191-214` that a
+weighted `laminar_flow` streaming solve is always refused, and the changelog.
 
 Existing mismatches, not fixed here: `advanced/memory_routing.rst:34-37` says
 streaming never builds an index array; the recommended-configuration table in
@@ -231,6 +237,14 @@ template enables it.
 - Reduced chi-squared counts excluded rows on both laminar routes. Codex asked
   for the observed count; not adopted, because it changes numbers the stratified
   route reports today. Tracked in #93.
+- Both stratified evaluators mis-gather a `sigma` shared by all angles
+  (`(n_t, n_t)` or `(1, n_t, n_t)`) for every angle after the first: one synthetic
+  vector gave chi-squared 59,347.7 with the slab and 50,724.7 with it broadcast.
+  The streaming route broadcasts it, so the two routes disagree on such input.
+  Not fixed here. xpcsjax fills a full grid when `sigma` is absent; a slab comes
+  only from a caller.
+- Data whose `t1` and `t2` axes differ falls back to stratified, because this
+  branch indexes both on the `t1` grid.
 - Not tested: the new covariance estimator, a dataset that exceeds memory, real
   data, non-finite `sigma` from a direct caller, weak shear from a poor start.
 
