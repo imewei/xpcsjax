@@ -1,6 +1,6 @@
 # laminar_flow streaming (issue #88)
 
-Status: awaiting approval. One decision is open (shear weighting).
+Status: awaiting approval. Two decisions are open (shear weighting, weak shear).
 
 ## Why
 
@@ -32,11 +32,11 @@ So today's results are correct. This change must not trade them for wrong ones.
    of the data on `(g1², 1)` at the starting physics: one pair in averaged mode,
    one per angle in individual mode, none in constant mode (frozen). Clip to
    bounds. Keep the quantile estimate if the two columns are dependent.
-2. **`sigma`.** Divide data and model by it and pass NLSQ none. Uniform `sigma`
-   divides by the scalar. Uneven `sigma` needs a factor per point, carried as a
-   fourth input column (12 to 32 bytes per point; the loader, CLI and GUI never
-   produce uneven `sigma`). A point whose `sigma` is non-finite or at most
-   `1e-10` gets zero weight, as in the stratified path.
+2. **`sigma`.** Divide data and model by it and pass NLSQ none. The model looks
+   up `1/sigma` in the `(n_phi, n_t, n_t)` grid with the three indices it already
+   receives, as the stratified path does, so the input stays three `int32`
+   columns. The grid is put into sorted-angle order once. A point whose `sigma`
+   is non-finite or at most `1e-10` gets zero weight, as in the stratified path.
 3. **Cost guard.** If the weighted cost at the result exceeds the cost at the
    start, raise `RuntimeError`. The existing handler then runs stratified least
    squares and records the reason.
@@ -44,9 +44,12 @@ So today's results are correct. This change must not trade them for wrong ones.
    data: chunked QR of the weighted Jacobian, then the existing
    `covariance.rank_deficient_covariance`. A rank-deficient fit reports unknown
    uncertainties (`covariance_is_placeholder`).
-5. **Shear weighting (layer 5).** See the open decision.
+5. **Shear weighting (layer 5).** See the first open decision.
 
-## Open decision: shear weighting
+The starting scaling, both cost values and the rank check are accumulated chunk
+by chunk, never on all points at once.
+
+## Open decision 1: shear weighting
 
 The approved approach said to apply layer 5 in both solver phases. Measurement
 shows that this cannot hold together with "matches stratified least squares",
@@ -93,13 +96,20 @@ times, layer 5 off in streaming. "Poor start" perturbs `D0`, `alpha`,
 | `doff,dt,offphi`, poor start | 5 | 186.532 | 186.532 |
 | `doff,dt,offphi`, uneven `sigma` | 5 | 183.920 | 183.920 |
 
-Where both converge, chi-squared agrees to better than 1e-9 relative.
+Where both converge, chi-squared agrees to better than 1e-9 relative and the
+uncertainties agree to the 3 digits compared. The `sigma` grid lookup of part 2
+was checked on both uneven cases.
 
-## Behaviour change to accept
+## Open decision 2: weak shear
 
 For weakly determined shear (the first three rows), a user gets `converged`
-from the stratified fallback today and will get `failed` at a slightly higher
-chi-squared afterwards. This was approved; the cost guard does not catch it.
+from the stratified fallback today and would get `failed` at a slightly higher
+chi-squared afterwards. The cost guard does not catch this.
+
+| Option | Effect |
+|---|---|
+| 1 (proposed, as approved) Report the streaming result as `failed` | Keeps the memory relief; status gets worse than today |
+| 2 Treat an unconverged result like the cost guard and fall back | Same status as today; these fits need the in-memory solve again |
 
 ## Tests (written first)
 
@@ -110,6 +120,8 @@ chi-squared afterwards. This was approved; the cost guard does not catch it.
 - Dependent scaling columns keep the quantile start.
 - Layer 5 diagnostics name the phases that used the weights.
 - A static mode still falls back as today.
+
+The weak-shear test follows decision 2.
 
 Changing an existing test needs a separate approval.
 
