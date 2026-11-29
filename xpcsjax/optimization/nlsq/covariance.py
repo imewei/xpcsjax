@@ -231,6 +231,10 @@ def robust_scale_residual_jacobian(
     return f * rho1 / j_scale, J * j_scale[:, None], float(np.sum(rho0))
 
 
+# Row block for the R factor, so the rank check adds no second copy of J.
+_QR_BLOCK_ROWS = 100_000
+
+
 def gauss_newton_covariance(
     f: np.ndarray,
     J: np.ndarray,
@@ -239,19 +243,31 @@ def gauss_newton_covariance(
     n_params: int,
     loss: str = "linear",
     f_scale: float = 1.0,
+    check_rank: bool = False,
+    pair: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """Strict ``s² (JᵀJ)⁻¹`` on the same robust-loss convention as the solver.
 
-    ``s² = cost / max(n_valid − n_params, 1)``. No pseudo-inverse: a singular
-    ``JᵀJ`` raises ``numpy.linalg.LinAlgError`` and a non-finite or
-    non-positive-diagonal result raises ``ValueError`` — callers map both to
-    :func:`finalize_covariance`'s all-``NaN`` placeholder.
+    ``s² = cost / max(n_valid − n_params, 1)``. A singular ``JᵀJ`` raises
+    ``numpy.linalg.LinAlgError`` and a non-finite or non-positive-diagonal
+    result raises ``ValueError`` — callers map both to
+    :func:`finalize_covariance`'s all-``NaN`` placeholder. With ``check_rank``
+    a rank-deficient ``J`` goes to :func:`rank_deficient_covariance` with
+    ``pair``: its pseudo-inverse when ``pair`` is the only dependency, otherwise
+    the same ``ValueError``. Without it no pseudo-inverse is used.
     """
     _, J_s, cost = robust_scale_residual_jacobian(f, J, loss=loss, f_scale=f_scale)
-    s2 = cost / max(int(n_valid) - int(n_params), 1)
-    JTJ = J_s.T @ J_s
-    del J_s
-    pcov = np.linalg.inv(JTJ) * s2
+    pcov = None
+    if check_rank:
+        R = np.empty((0, J_s.shape[1]))
+        for start in range(0, J_s.shape[0], _QR_BLOCK_ROWS):
+            R = np.linalg.qr(np.vstack([R, J_s[start : start + _QR_BLOCK_ROWS]]), mode="r")
+        pcov = rank_deficient_covariance(R, cost=cost / 2, n_data=int(n_valid), pair=pair)
+    if pcov is None:
+        s2 = cost / max(int(n_valid) - int(n_params), 1)
+        JTJ = J_s.T @ J_s
+        del J_s
+        pcov = np.linalg.inv(JTJ) * s2
     if not (np.all(np.isfinite(pcov)) and np.all(np.diag(pcov) > 0.0)):
         raise ValueError("covariance non-finite or non-positive diagonal at popt")
     return pcov

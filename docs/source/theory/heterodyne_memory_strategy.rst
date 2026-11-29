@@ -274,6 +274,12 @@ What the package does about it:
   (verified at ``rtol ≤ 1e-12``) but caps the AD-tangent width, cutting the one
   xpcsjax-controlled multi-GB spike.  This affects covariance only, never the
   fit trajectory.
+* **That covariance is rank-checked** the same way as on the other paths.  A
+  rank-deficient Jacobian gives a pseudo-inverse only when the ``f0``/``f2``
+  pair is its one dependency (the pair is then listed in
+  ``covariance_unidentified_parameters``); otherwise the uncertainties are
+  ``NaN`` and ``covariance_is_placeholder`` is set.  The check builds its R
+  factor in row blocks, so it adds no second copy of the Jacobian.
 * **Pressure logging is regime-aware.** When GC repeatedly frees nothing — the
   signal that pressure is live JAX/NumPy arrays — the monitor demotes the
   warning to DEBUG and the critical event to a reframed WARNING ("live arrays,

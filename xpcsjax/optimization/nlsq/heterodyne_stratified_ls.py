@@ -30,7 +30,10 @@ from xpcsjax.optimization.nlsq.heterodyne_memory import (
     NLSQStrategy,
     select_nlsq_strategy,
 )
-from xpcsjax.optimization.nlsq.heterodyne_result_builder import build_failed_result
+from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
+    build_failed_result,
+    labelled_pair,
+)
 from xpcsjax.optimization.nlsq.strategies.chunking import (
     compute_stratification_diagnostics,
     create_angle_stratified_indices,
@@ -1250,11 +1253,12 @@ def fit_heterodyne_stratified_least_squares(
     # ``cost / (n − p) · (JᵀJ)⁻¹`` nlsq's ``curve_fit`` reports, with the
     # residual/Jacobian robust-scaled on ``config.loss`` exactly as nlsq scales
     # them (so an accepted-layer popt and an adapter popt are judged by the same
-    # estimator), and NO pseudo-inverse: a singular ``JᵀJ`` (pinv would report
-    # the unidentified null-space directions as EXACTLY 0.0 variance — infinite
-    # precision) or a non-finite / non-positive diagonal is a failure → all-NaN
-    # + ``covariance_is_placeholder``. A bounded accepted-layer popt need not
-    # be an interior stationary point, so that case is expected there.
+    # estimator). A rank-deficient Jacobian is judged as on the adapter path:
+    # the pseudo-inverse only when the f0/f2 pair is its one dependency (those
+    # two sigmas are labelled not identifiable); anything else, a singular
+    # ``JᵀJ`` or a non-finite / non-positive diagonal is a failure → all-NaN +
+    # ``covariance_is_placeholder``. A bounded accepted-layer popt need not be an
+    # interior stationary point, so that case is expected there.
     # The dense-J recompute is also skipped up-front (same all-NaN outcome) when
     # it would exceed the memory budget — the same ``select_nlsq_strategy``
     # threshold that gated the baseline solve — rather than risk an OOM after a
@@ -1302,7 +1306,13 @@ def fit_heterodyne_stratified_least_squares(
             # post-solve memory spike at >=1M points (see _chunked_jacfwd_dense).
             J = _chunked_jacfwd_dense(residual_fn, popt)
             pcov = gauss_newton_covariance(
-                final_residual, J, n_valid=_n_obs, n_params=n_params, loss=str(config.loss)
+                final_residual,
+                J,
+                n_valid=_n_obs,
+                n_params=n_params,
+                loss=str(config.loss),
+                check_rank=True,
+                pair=labelled_pair(joint_param_names),
             )
             del J
         except (MemoryError, np.linalg.LinAlgError, ValueError, RuntimeError) as _exc:
