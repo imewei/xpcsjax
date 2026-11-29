@@ -1578,7 +1578,11 @@ def _fit_joint_averaged_multi_phi(
     # ``escape_kept_success`` mirrors individual mode's convergence bookkeeping
     # (PR #25) — threaded into ``solve_success`` below so a kept escape/warm-start
     # is only reported converged/good when it genuinely was.
-    from xpcsjax.optimization.nlsq.heterodyne_data_prep import n_contributing_rows
+    from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
+        covariance_on_valid_rows,
+        n_contributing_rows,
+        noise_normalized_reduced_chi2,
+    )
 
     # Zero-weight pixels keep a (always-zero) residual row but are not observations.
     n_valid = n_contributing_rows(weights_batch)
@@ -1663,11 +1667,6 @@ def _fit_joint_averaged_multi_phi(
     # path reports a comparable metric. ``chi_squared`` (= ssr) and
     # ``chi2_per_angle`` are left untouched, so the SSR-conservation invariant
     # (``chi2_per_angle.sum() == chi_squared``) still holds.
-    from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
-        covariance_on_valid_rows,
-        noise_normalized_reduced_chi2,
-    )
-
     reduced_chi2 = noise_normalized_reduced_chi2(
         ssr=ssr,
         c2_data=c2_data,
@@ -1802,9 +1801,10 @@ def _fit_joint_averaged_multi_phi(
         chi2_per_angle=chi2_per_angle,
         scaling_source="averaged_then_fitted",
         # True when the reported covariance is NOT a measured estimate (all-NaN
-        # from a singular / absent solver covariance); an escape carries its
-        # own ``global_escape`` marker instead.
-        covariance_is_placeholder=(not is_escape) and not bool(np.all(np.isfinite(uncertainties))),
+        # from a singular / absent solver covariance, or no data dof); an escape
+        # with dof left carries its own ``global_escape`` marker instead.
+        covariance_is_placeholder=(not is_escape or n_valid <= n_total_params)
+        and not bool(np.all(np.isfinite(uncertainties))),
         # The solver residual carries exactly the valid observations here (no
         # padding, diagonal + t=0 excluded) plus any L3 penalty rows, which the
         # rescale above removes from the dof; recorded for symmetry with the
@@ -2869,7 +2869,8 @@ def _apply_global_escape(
         escape_kind,
         ssr_warm,
         # zero-weight rows stay in the residual but are not observations
-        multistart_data.get("n_contributing_rows", int(_r_warm.size)),
+        # empty only for callers without data: every residual row is then observed
+        multistart_data["n_contributing_rows"] if multistart_data else int(_r_warm.size),
         int(x_warm.size),
         warm_success,
         c2_data=multistart_data.get("c2"),
@@ -3983,7 +3984,7 @@ def _build_joint_result(
         chi2_per_angle=chi2_per_angle,
         scaling_source="fitted",
         parameter_names=joint_param_names,
-        covariance_is_placeholder=(joint_result is not None)
+        covariance_is_placeholder=(joint_result is not None or n_valid <= n_total_params)
         and not bool(np.all(np.isfinite(uncertainties))),
         covariance_dof={
             "n_rows_solver": int(data_only_residual.size) + int(n_penalty_rows),
@@ -4314,6 +4315,11 @@ def _fit_cmaes(
         _log_result(nlsq_result)
         return nlsq_result
 
+    # The search takes a zero target, so nlsq's finite check never sees the data.
+    support = np.asarray(c2_jax)[1:, 1:][~np.eye(n_matrix - 1, dtype=bool)]
+    if not np.all(np.isfinite(support)):
+        raise ValueError("c2 has infs or NaNs among the fitted pixels")
+
     # Ensure model parameters are reset for CMA-ES (NLSQ may have modified them)
     model.set_params(param_manager.expand_varying_to_full(initial_varying))
 
@@ -4325,25 +4331,14 @@ def _fit_cmaes(
     # comparison, with ``ydata = 0``. xdata is a dummy index array — the kernel
     # pulls t/q/dt/phi/contrast/offset from closure, not from xdata.
     #
-    # IMPORTANT (tracer-safety): CMA-ES wraps this closure in
-    # ``normalized_model_func`` (cmaes_wrapper.py:967) which passes JAX
-    # *tracers* for ``varying_params`` when JIT-tracing the parameter
-    # normalization. Mixing numpy assignment (``full[idx] = tracer``) with
-    # tracer values raises ``ValueError: setting an array element with a
-    # sequence``. Use pure-JAX scatter (``.at[].set()``) instead so the
-    # closure JIT-traces cleanly.
-    full_template_jax = jnp.asarray(param_manager.get_full_values(), dtype=jnp.float64)
-    varying_indices_jax = jnp.asarray(list(param_manager.varying_indices), dtype=jnp.int32)
-    tied_idx_pairs = param_manager.tied_idx_pairs
+    # CMA-ES JIT-traces this closure with tracer ``varying_params``, so stack
+    # them with jnp; numpy assignment of tracers raises.
+    residual_fn = _make_numpy_residual_fn(
+        model, c2_jax, phi_angle, weights_jax, contrast_val, offset_val
+    )
 
     def model_func(_: np.ndarray, *varying_params: Any) -> Any:
-        varying_jax = jnp.stack(varying_params).astype(jnp.float64)
-        full_jax = full_template_jax.at[varying_indices_jax].set(varying_jax)
-        for child_idx, parent_idx in tied_idx_pairs:
-            full_jax = full_jax.at[child_idx].set(full_jax[parent_idx])
-        return compute_residuals(
-            full_jax, t, q, dt, phi_angle, c2_jax, weights_jax, contrast_val, offset_val
-        )
+        return residual_fn(jnp.stack(varying_params))
 
     ydata = np.zeros(n_rows, dtype=np.float64)
     xdata = np.arange(n_rows, dtype=np.float64)
@@ -4417,11 +4412,7 @@ def _fit_cmaes(
         )
     else:
         nlsq_cost = float("inf")
-    # Recompute CMA-ES cost using off-diagonal residuals so the comparison
-    # is on the same footing as nlsq_cost (= 0.5 * off-diagonal SSR).
-    # cmaes_result.chi_squared uses the full NxN matrix fed to fit_with_cmaes
-    # (including diagonal), which inflates the cost relative to NLSQ and
-    # would always make CMA-ES appear worse, defeating Phase 3's purpose.
+    # Same cost function for the CMA-ES result.
     if cmaes_result.success and cmaes_result.parameters is not None:
         cmaes_cost = _off_diag_cost(
             cmaes_result.parameters,
@@ -4464,7 +4455,9 @@ def _fit_cmaes(
                 n_valid=n_observed,
                 n_params=param_manager.n_varying,
             )[0]
-            if not np.all(np.isfinite(result.covariance)):
+            no_dof = n_observed <= param_manager.n_varying
+            if no_dof or not np.all(np.isfinite(result.covariance)):
+                result.covariance = np.full_like(result.covariance, np.nan)
                 result.metadata["covariance_is_placeholder"] = True
 
     # ------------------------------------------------------------------
