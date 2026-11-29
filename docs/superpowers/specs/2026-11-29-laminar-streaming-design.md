@@ -50,6 +50,7 @@ groups can switch it on, and the stratified solve has no such term.
    up `1/sigma` in the `(n_phi, n_t, n_t)` grid, put into sorted-angle order
    once, with the three indices it already receives, so the input stays three
    columns. Data is divided chunk by chunk, and no flat `sigma` array is built.
+   With no `sigma`, every weight is one.
 3. **Starting contrast and offset.**
    - `averaged`: solve one pair by weighted linear least squares of the data on
      `(g1², 1)` at the starting physics and clip it to bounds. Keep it only if
@@ -59,7 +60,8 @@ groups can switch it on, and the stratified solve has no such term.
      log banner and diagnostics `method` change with it.
    - `constant`: the frozen quantile values, with the stratified path's bounds
      rule (minimum and maximum over angles; this branch takes the first angle's
-     today).
+     today). After a failed quantile estimate the optimized pair keeps the start
+     the branch uses today.
 4. **Cost guard.** Fall back to stratified least squares, recording the reason,
    if the result has a non-finite parameter or cost, or if its weighted data cost
    exceeds the start's by more than a factor `1 + 1e-9`.
@@ -168,8 +170,7 @@ still falls back to the hungrier stratified solver, as today.
 
 The rows marked `failed` would now read `max_iter`.
 
-300-point synthetic data repeated 4000 times, layer 5 off in streaming except
-where noted. "Poor
+300-point synthetic data repeated 4000 times, layer 5 off in streaming. "Poor
 start" perturbs `D0`, `alpha`, `gamma_dot_t0` and `beta`. "Uneven" `sigma` is
 random in 0.005 to 0.02 with about 5% zeros, injected past input validation.
 
@@ -188,8 +189,7 @@ random in 0.005 to 0.02 with about 5% zeros, injected past input validation.
 | `doff,dt,offphi`, uneven | 5 | 183.920 | 183.920 |
 | `doff,dt,offphi`, uneven and poor start | 5 | 183.920 | 183.920 |
 
-The warmup was skipped in both "uneven and poor start" runs; the 5-angle one kept
-layer 5 weights on it. Where both solvers converged, chi-squared agreed to better
+The warmup was skipped in both "uneven and poor start" runs. Where both solvers converged, chi-squared agreed to better
 than `1e-9` relative and NLSQ's uncertainties to the 3 digits compared.
 
 ## Tests (written first)
