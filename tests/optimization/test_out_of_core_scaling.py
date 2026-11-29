@@ -82,6 +82,20 @@ def test_dependent_parameters_have_unknown_uncertainties(monkeypatch, beta):
     assert np.all(np.isnan(np.delete(uncertainties, fixed_slot)))
 
 
+def test_parameter_without_effect_is_not_reported_converged(monkeypatch):
+    # The model clips a negative shear rate, so beta and phi0 stop changing the
+    # residual: the solver cannot move them.
+    result, _ = _fit(
+        monkeypatch,
+        "laminar_flow",
+        {},
+        fixed_parameters={"gamma_dot_t0": 1e-6, "gamma_dot_t_offset": -0.01},
+    )
+
+    assert result.convergence_status == "failed"
+    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+
+
 def test_covariance_survives_a_very_large_point_count():
     # This tier runs on huge datasets; fits here have a smallest-to-largest
     # eigenvalue ratio near 1e-7, far above round-off.

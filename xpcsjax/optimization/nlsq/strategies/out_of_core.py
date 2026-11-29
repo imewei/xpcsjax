@@ -561,6 +561,17 @@ def fit_with_out_of_core_accumulation(
         full_pcov[np.ix_(free_idx, free_idx)] = active_pcov
         return full_pcov, is_placeholder
 
+    def _converged_status(active_JtJ: Any) -> str:
+        """``converged``, unless a free parameter no longer changes the residual."""
+        n_dead = int(np.count_nonzero(np.diag(np.asarray(active_JtJ)) == 0.0))
+        if not n_dead:
+            return "converged"
+        log.warning(
+            f"{n_dead} free parameter(s) have no effect on the residual where the "
+            "fit stopped; not reporting convergence."
+        )
+        return "failed"
+
     # Optimization Loop
     log.info(f"Starting Out-of-Core Loop (Max iter: {max_iter})...")
 
@@ -729,6 +740,7 @@ def fit_with_out_of_core_accumulation(
                         pcov, _cov_ph = _pcov_from_active_jtj(
                             conv_active_JtJ, conv_chi2, conv_count
                         )
+                        status = _converged_status(conv_active_JtJ)
                         _early_result = (
                             np.array(params_curr),
                             pcov,
@@ -736,8 +748,8 @@ def fit_with_out_of_core_accumulation(
                                 "covariance_is_placeholder": bool(_cov_ph),
                                 "chi_squared": float(conv_chi2),
                                 "iterations": i + 1,
-                                "convergence_status": "converged",
-                                "message": "Out-of-Core converged (xtol+ftol)",
+                                "convergence_status": status,
+                                "message": f"Out-of-Core {status} (xtol+ftol)",
                                 "fast_chi2_mode": fast_chi2_mode,
                             },
                         )
@@ -793,10 +805,11 @@ def fit_with_out_of_core_accumulation(
     # exhaustion -- report that distinctly so a caller branching on
     # convergence_status doesn't mistake one for the other.
     converged = rel_change < xtol and cost_change < ftol
+    final_active_JtJ, _ = _active_jtj_jtr(total_JtJ, _total_Jtr)
     if break_reason is not None:
         convergence_status = break_reason
     elif converged:
-        convergence_status = "converged"
+        convergence_status = _converged_status(final_active_JtJ)
     else:
         convergence_status = "max_iter"
     info = {
@@ -808,7 +821,6 @@ def fit_with_out_of_core_accumulation(
     }
     # pcov = s^2 * (J^T J)^{-1}  where s^2 = RSS / (n - p_effective)
     # Uses n_params_effective for correct DOF in averaged mode.
-    final_active_JtJ, _ = _active_jtj_jtr(total_JtJ, _total_Jtr)
     pcov, _cov_ph = _pcov_from_active_jtj(final_active_JtJ, total_chi2, count)
     info["covariance_is_placeholder"] = bool(_cov_ph)
     return np.array(params_curr), pcov, info
