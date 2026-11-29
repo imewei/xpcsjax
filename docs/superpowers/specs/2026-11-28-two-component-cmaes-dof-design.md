@@ -26,6 +26,19 @@ these rules.
 4. **Sequential aggregate** (direct callers with `config=None`) reports physics
    uncertainties as unknown when any angle lacks a covariance.
 
+Change 2 supersedes the 2026-11-25 maintainer decision that left the CMA-ES
+warm-start skip test unchanged.
+
+## Review fixes (PR #90)
+
+- A joint fit with no data degrees of freedom is flagged
+  `covariance_is_placeholder` also after a global escape.
+- The single-angle search takes a zero target, so it checks the fitted pixels
+  for `NaN` and infinity itself and raises, as `main` does.
+- A single-angle CMA-ES covariance that is infinite, or has no degrees of
+  freedom, is `NaN`.
+- The search reuses the local fit's residual function.
+
 ## Not changed
 
 - Streaming covariance rank check: #88.

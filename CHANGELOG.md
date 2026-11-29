@@ -53,12 +53,15 @@ the rendered documentation.
 - **The joint CMA-ES warm-start skip counts observed pixels.** Zero-weight
   pixels were counted, so a masked fit could skip the search even with fewer
   observations than parameters. Some masked fits now run CMA-ES, take longer and
-  can end elsewhere. Reported chi-squared is unchanged.
+  can end elsewhere. Reported chi-squared is unchanged. A joint fit with no
+  degrees of freedom left after a global search is flagged
+  `covariance_is_placeholder`.
 - **Direct single-angle calls** (not reachable from `fit_nlsq`): the CMA-ES
   search uses the pixels and weights of the local fit, so `NaN` in the excluded
   first frame no longer raises (#86); a covariance taken from CMA-ES counts
-  observations only; and a fit with no degrees of freedom no longer skips the
-  search.
+  observations only, and is `NaN` and flagged when it is infinite or no
+  degrees of freedom remain; and a fit with no degrees of freedom no longer
+  skips the search. A `NaN` among the fitted pixels still raises `ValueError`.
 - **Masked and equal-weight `two_component` fits work on the streaming tier.**
   NLSQ's streaming optimizer takes no `sigma`, so those fits raised. Masked
   pixels are now left out and a common weight is fitted as plain least squares;
