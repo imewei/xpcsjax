@@ -1,6 +1,6 @@
 # laminar_flow streaming (issue #88)
 
-Status: awaiting approval. Four questions are open (see "Open questions").
+Status: awaiting approval. The four open questions are decided (see "Decisions").
 
 ## Why
 
@@ -16,7 +16,8 @@ This change must not trade the fallback's correct results for wrong ones.
 
 - In: the plain (non-hierarchical) streaming branch, `laminar_flow`, per-angle
   modes `averaged` (what `auto` resolves to for 3 or more angles) and `constant`.
-- Out, behaving as today: `individual` mode, per-angle scaling switched off, the
+- Out, behaving as today: `individual` mode, per-angle scaling switched off,
+  a config that sets its own `group_variance_indices` while layer 3 is on, the
   static modes, the layer 2 (hierarchical) branch, `two_component`, and NLSQ.
 
 The out-of-scope paths keep today's flat `sigma` gather. The hierarchical branch
@@ -26,14 +27,14 @@ fall back and record the same reason as now.
 `individual` reaches this branch only when the user switches layer 2 off (and,
 above 3 angles, layer 5 as well). Leaving it out avoids a second starting rule
 and the layer 3 group-variance term, which changes the objective there. In
-`averaged` and `constant` modes that term is zero or off unless the config sets
-its own `group_variance_indices`.
+`averaged` and `constant` modes that term is zero or off by default. Custom
+groups can switch it on, and the stratified solve has no such term.
 
 ## Approaches
 
 | | Approach | Trade-off |
 |---|---|---|
-| A (chosen) | Keep NLSQ streaming; fix its inputs and check its output | Small change; weak-shear fits may not converge |
+| A (chosen) | Keep NLSQ streaming; fix its inputs and check its output | Small change; weak-shear fits may end `max_iter` |
 | B | Replace it with the chunked out-of-core solver | One solver, but it needs better convergence and layer 5 |
 | C (dropped) | Skip the warmup | Overrides NLSQ internals; reports `converged` at parameter bounds |
 
@@ -42,19 +43,23 @@ its own `group_variance_indices`.
 1. **Observed rows.** A row is fitted if it is off the diagonal and its `sigma`
    is above `1e-10`; the others are dropped before the solver, as
    `two_component` streaming does. Start, solver, cost and covariance all use
-   these rows. If none is left, raise. The public entry point already refuses
-   zero and non-finite `sigma`.
+   these rows. If none is left, raise an error that the fallback handler does not
+   catch, so neither solver runs on no data. The public entry point already
+   refuses zero and non-finite `sigma`.
 2. **`sigma`.** Divide data and model by it and pass NLSQ none. The model looks
    up `1/sigma` in the `(n_phi, n_t, n_t)` grid, put into sorted-angle order
    once, with the three indices it already receives, so the input stays three
    columns. Data is divided chunk by chunk, and no flat `sigma` array is built.
-3. **Starting contrast and offset** (`averaged` only; `constant` keeps its frozen
-   quantile values). Solve one pair by weighted linear least squares of the data
-   on `(g1², 1)` at the starting physics and clip it to bounds. Keep it only if
-   its weighted cost is below that of the current start (the mean of the
-   per-angle quantile estimates); keep the current start if the two columns are
-   dependent. This replaces the documented averaged start, so the layer 1 text,
-   log banner and diagnostics `method` change with it.
+3. **Starting contrast and offset.**
+   - `averaged`: solve one pair by weighted linear least squares of the data on
+     `(g1², 1)` at the starting physics and clip it to bounds. Keep it only if
+     its weighted cost is below that of the current start (the mean of the
+     per-angle quantile estimates); keep the current start if the two columns are
+     dependent. This replaces the documented averaged start, so the layer 1 text,
+     log banner and diagnostics `method` change with it.
+   - `constant`: the frozen quantile values, with the stratified path's bounds
+     rule (minimum and maximum over angles; this branch takes the first angle's
+     today).
 4. **Cost guard.** Fall back to stratified least squares, recording the reason,
    if the result has a non-finite parameter or cost, or if its weighted data cost
    exceeds the start's by more than a factor `1 + 1e-9`.
@@ -62,85 +67,75 @@ its own `group_variance_indices`.
    matrix. One extra pass builds `R` by chunked QR of the weighted data Jacobian,
    taken in the parameter vector the solver receives. The new matrix replaces
    `result["pcov"]` before the existing finalize, fixed-restore and expansion
-   steps.
-   Report unknown (`covariance_is_placeholder`) if the Jacobian or cost is
+   steps. Report unknown (`covariance_is_placeholder`) if the Jacobian or cost is
    non-finite, if rows do not exceed the effective parameter count, or if `R` is
    rank-deficient. Otherwise use `s² (RᵀR)⁻¹`, with `s²` the weighted cost over
    rows minus effective parameters, as the stratified path does. The finiteness
    and row checks come first because `rank_deficient_covariance` also returns
    `None` for unusable input. Fixed parameters keep zero uncertainty.
-6. **Diagnostics.** Layer 5 reports how many weighted warmup steps ran and that
-   the weights also decide whether NLSQ skips the warmup. Layer 4: question 4.
+6. **Status**, set after the cost guard from NLSQ's top-level
+   `convergence_reason`:
+   - success: `converged`;
+   - `Maximum iterations reached`: `max_iter`, set directly;
+   - any other unsuccessful stop, including `Phase failed`: `failed`.
+
+   The raw status and reason go to the diagnostics. Raw status 0 must not reach
+   the wrapper's regrading rule, because a failed phase returns 0 too.
+7. **Layer 5** is off on this branch: NLSQ residual weighting is disabled and the
+   diagnostics carry the inactive marker. The layer 2 branch keeps it.
+8. **Layer 4.** When a scaling pair is optimized (`averaged`, or `constant` after
+   a failed quantile estimate), pass the monitor as `callback=`. Its gradient is
+   that of half the weighted cost over the observed rows, in the solver's reduced
+   layout, summed chunk by chunk. At the default interval this adds a data pass
+   per solver iteration. Fit with the monitor on and off must give identical
+   parameters, cost and status; if it cannot, or only a full-size gradient is
+   possible, report no monitor block instead. Frozen scaling has no ratio to
+   watch: no callback, no block. With no observation, report
+   `post_solve_fallback` only if the covariance condition was computed, and omit
+   the block otherwise.
 
 The new passes (start, costs, covariance) accumulate chunk by chunk.
 
-## Open questions
+## Decisions
 
-### 1. Shear weighting (layer 5)
+The user asked for Codex's opinion to decide these. Codex picked; Claude checked
+the cited code and documents.
 
-The approved approach said to apply layer 5 in both solver phases. That cannot
-hold together with "matches stratified least squares", because the stratified
-solve applies no shear weighting.
+| Question | Decision | Why |
+|---|---|---|
+| 1. Layer 5 | Off on this branch (replaces the earlier "both phases" and the proposed "warmup only") | `anti_degeneracy.rst:427-430` makes layer 2 mandatory for it; its weights also change NLSQ's warmup skip test; the full-batch solve has no shear weighting |
+| 2. Iteration limit | `max_iter` (replaces the earlier `failed`) | The fitting guide's meaning of the status |
+| 3. Refusal test | Replace it | It asserts the behaviour this change removes |
+| 4. Layer 4 | Connect it, with a chunked gradient | The documents describe it as fed by the solver callback |
 
-| Option | Effect |
-|---|---|
-| 1 (proposed) Warmup only, as today; diagnostics say so | Final results matched stratified where measured |
-| 2 Not at all on this branch; diagnostics say inactive | Final solve is the same as in option 1 |
-| 3 Both phases (approved earlier) | A different objective from the full-batch fit; one run turns `failed`; needs a new covariance formula |
+Issue #88 accepts diagnostics that say layer 5 does not apply. Earlier
+measurements with both phases weighted ended at 186.591 against 186.532 for
+stratified (`D0` 7989.7 against 7994.4).
 
-- `anti_degeneracy.rst:427-430` says layer 2 is mandatory for layer 5. This
-  branch runs without layer 2.
-- NLSQ skips the warmup when the weighted loss is below 1% of the variance of the
-  data it is given. After division by an uneven `sigma` that variance is mostly
-  the spread of `1/sigma`, so the warmup was skipped even from a poor start. In
-  option 1 the weights then take no step.
-- In the measurements, weighted warmup steps ran only from the poor start with
-  uniform `sigma` (200 steps, matched stratified).
+## Existing tests that change
 
-| 5-angle case | Stratified | Warmup only | Both phases |
-|---|---|---|---|
-| `none` | 188.257 | not measured | 188.589, `failed` |
-| `doff,dt,offphi`, poor start | 186.532 | 186.532 | 186.591 |
-| `doff,dt,offphi`, uneven `sigma` | 183.920 | 183.920 (warmup skipped) | 183.980 (warmup skipped) |
+- `test_laminar_sigma_fit_reports_its_stratified_fallback`
+  (`tests/optimization/test_streaming_sigma.py`) becomes two tests: streaming
+  success (one solver call, no `sigma`, whitened data, no fallback), and a forced
+  fallback that keeps the recovery action, fallback flag, exception type, reason,
+  status and finite uncertainties. Decided (question 3).
+- **Needs approval:** the shared fake `_CapturingOptimizer.fit`
+  (`tests/optimization/_hybrid_streaming_fixtures.py`) gains a `callback`
+  argument, with no assertion changed. Decision 4 needs it for
+  `test_constant_mode_quantile_failure_resolves_l3_l4_as_averaged`; question 3
+  did not cover it.
 
-Chi-squared has no shear weights. In the second row `D0` is 7994.4 for
-stratified and 7989.7 for both phases.
-
-### 2. Status when shear is weakly determined
-
-Gauss-Newton can end at its iteration limit at a slightly higher chi-squared
-than stratified (first three rows of the evidence table). Today the user gets
-`converged` from the fallback. The cost guard does not catch this.
-
-| Option | Effect |
-|---|---|
-| A `failed` (approved earlier) | What the code yields as it stands: the streaming `info` carries no solver status |
-| B (proposed) `max_iter` | What the fitting guide defines for an iteration limit; pass the status through for that stop only, never for a failed phase |
-| C Fall back to stratified | Same status as today; needs the in-memory solve and its memory |
-
-### 3. One existing test must change
-
-`test_laminar_sigma_fit_reports_its_stratified_fallback`
-(`tests/optimization/test_streaming_sigma.py`) asserts the refusal this change
-removes. Proposal: replace it with a streaming-success test, and keep its
-fallback-reason assertions in a test that forces the fallback.
-
-### 4. Layer 4 monitor
-
-This branch builds the monitor, never passes it to the optimizer, and still
-reports it in the diagnostics. Proposal: pass it as `callback=`, as
-`two_component` streaming does (observational only). Alternative: stop reporting
-it here.
-
-## What "matches stratified" means (proposed)
+## What "matches stratified" means
 
 Same data through the public entry point, default config (so no
 `execute_layers`).
 
 - `averaged`: chi-squared within `1e-8` relative, each parameter within 0.01
   stratified standard errors, uncertainties within 1%, fixed parameters exact.
-- `constant`: chi-squared no higher than stratified's by more than `1e-8`
-  relative. Equality is not required: see the table below.
+- `constant`: identical frozen contrast and offset and the same fitted rows; the
+  weighted cost at one shared parameter vector agrees within `1e-8` relative; the
+  streaming result is no higher than stratified's by more than `1e-8` relative.
+  Equal minima are not required: see the table below.
 
 | `constant` case | Angles | Stratified | Streaming |
 |---|---|---|---|
@@ -171,7 +166,10 @@ still falls back to the hungrier stratified solver, as today.
 
 ## Evidence for the inputs
 
-300-point synthetic data repeated 4000 times, layer 5 off in streaming. "Poor
+The rows marked `failed` would now read `max_iter`.
+
+300-point synthetic data repeated 4000 times, layer 5 off in streaming except
+where noted. "Poor
 start" perturbs `D0`, `alpha`, `gamma_dot_t0` and `beta`. "Uneven" `sigma` is
 random in 0.005 to 0.02 with about 5% zeros, injected past input validation.
 
@@ -198,24 +196,27 @@ than `1e-9` relative and NLSQ's uncertainties to the 3 digits compared.
 
 - Through the public entry point: a poor start, and uneven positive `sigma` with
   unsorted angles, each stream without fallback and match stratified.
-- `constant` mode streams without fallback and is no worse than stratified.
-- Rows with `sigma` at or below `1e-10` do not enter the fit or its covariance.
+- `constant` mode streams without fallback and meets the `constant` comparison,
+  also with unequal per-angle scaling bounds.
+- Rows with `sigma` at or below `1e-10` do not enter the fit or its covariance;
+  with none left, the fit raises and no fallback runs.
 - A non-finite or costlier result falls back with the reason; a cost equal within
   the tolerance does not.
 - Dependent parameters (`beta` fixed at 0), non-finite input and too few rows
   give unknown uncertainties.
 - A dependent or costlier scaling solve keeps the current start.
-- `individual` mode and a static mode still fall back as today.
-- Layer 5 and layer 4 diagnostics report what ran.
-- The weak-shear status follows question 2.
+- Converged, iteration limit and failed phase give the three statuses.
+- `individual` mode, a static mode and custom group indices fall back as today.
+- Layer 5 reports the inactive marker; layer 4 on and off give identical results
+  and its block reports its observations.
 
 Changing any other existing test needs a separate approval.
 
 ## Documentation
 
 Update `theory/anti_degeneracy.rst` (the averaged start, lines 104-107, and
-streaming rows in the path coverage table), the fitting guide's status text if
-question 2 changes it, and the changelog.
+streaming rows in the path coverage table: layer 4 observational, layer 5 not
+applied) and the changelog.
 
 Existing mismatches, not fixed here: `advanced/memory_routing.rst:34-37` says
 streaming never builds an index array; the recommended-configuration table in
@@ -227,8 +228,9 @@ template enables it.
 - The cost guard misses a wrong minimum that still beats a poor start.
 - With uneven `sigma` the warmup was skipped even from a poor start, so
   convergence there rests on Gauss-Newton and the cost guard.
-- Reduced chi-squared counts excluded rows on both laminar routes; unchanged so
-  that the routes agree.
+- Reduced chi-squared counts excluded rows on both laminar routes. Codex asked
+  for the observed count; not adopted, because it changes numbers the stratified
+  route reports today. Open for the user.
 - Not tested: the new covariance estimator, a dataset that exceeds memory, real
   data, non-finite `sigma` from a direct caller, weak shear from a poor start.
 
