@@ -65,11 +65,13 @@ groups can switch it on, and the stratified solve has no such term.
      the branch uses today.
 
    In both modes the quantile estimates and an optimized pair are bounded by the
-   minimum and maximum over angles, and the expanded scaling is not clipped angle
-   by angle.
+   minimum and maximum over angles. The solver's vector is projected onto its
+   bounds once; the expanded vector is not clipped again, so scaling stays tied
+   or frozen and fixed values stay as configured.
 4. **Cost guard.** Fall back to stratified least squares, recording the reason,
-   if the result has a non-finite parameter or cost, or if its weighted data cost
-   exceeds the start's by more than a factor `1 + 1e-9`.
+   if the result has a non-finite parameter (checked before the projection) or
+   cost, or if its weighted data cost exceeds the start's by more than a factor
+   `1 + 1e-9`.
 5. **Covariance.** Replace NLSQ's, which counts input rows and returns no normal
    matrix. One extra pass builds `R` by chunked QR of the weighted data Jacobian,
    taken in the parameter vector the solver receives. The new matrix replaces
@@ -243,8 +245,9 @@ template enables it.
   The streaming route broadcasts it, so the two routes disagree on such input.
   Not fixed here. xpcsjax fills a full grid when `sigma` is absent; a slab comes
   only from a caller.
-- Data whose `t1` and `t2` axes differ falls back to stratified, because this
-  branch indexes both on the `t1` grid.
+- Data whose `t1` and `t2` axes differ, or hold distinct values within `1e-15`
+  of each other, falls back to stratified, because this branch indexes both on
+  the `t1` grid and drops equal indices.
 - Not tested: the new covariance estimator, a dataset that exceeds memory, real
   data, non-finite `sigma` from a direct caller, weak shear from a poor start.
 

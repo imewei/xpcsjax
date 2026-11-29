@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - jax 0.12.1 and nlsq 0.8.1 stay. NLSQ is not modified.
-- In scope: plain (non-hierarchical) branch, `laminar_flow`, per-angle scaling on, mode `averaged` or `constant`, and no `group_variance_indices` while layer 3 is on. Everything else behaves as today. In-scope data whose `t1` and `t2` axes differ is refused, which falls back as today.
+- In scope: plain (non-hierarchical) branch, `laminar_flow`, per-angle scaling on, mode `averaged` or `constant`, and no `group_variance_indices` while layer 3 is on. Everything else behaves as today. In-scope data whose `t1` and `t2` axes differ, or hold distinct values within `1e-15` of each other, is refused, which falls back as today.
 - A row is fitted if it is off the diagonal and `sigma > 1e-10`.
 - Cost guard: reject a non-finite parameter or cost, or `end > start * (1 + 1e-9)`.
 - Matching tolerances: `averaged` chi-squared `1e-8` relative, parameters within 0.01 stratified standard errors, uncertainties 1%, fixed parameters exact. `constant`: identical frozen contrast and offset; weighted cost at one shared vector `1e-8` relative; streaming chi-squared no higher than stratified's by more than `1e-8` relative.
@@ -543,7 +543,9 @@ def _assert_matches(stream, strat, *, uncertainties=True):
     _assert_cost_is_reported(stream)
     assert stream.chi_squared == pytest.approx(strat.chi_squared, rel=1e-8)
     unc = np.asarray(strat.uncertainties)
-    free = unc > 0
+    free = np.ones(unc.size, dtype=bool)
+    free[unc.size - 5] = False  # D_offset: fixed, third of the seven physical slots
+    assert np.all(np.isfinite(unc[free]) & (unc[free] > 0))
     diff = np.abs(np.asarray(stream.parameters) - np.asarray(strat.parameters))
     assert np.all(diff[free] <= 0.01 * unc[free])
     assert np.all(diff[~free] == 0)
@@ -567,14 +569,16 @@ def test_uneven_sigma_with_unsorted_angles_matches_stratified(monkeypatch):
     stream = _fit(monkeypatch, _uneven(5), seen=data, **kwargs)
     _assert_matches(stream, _fit(monkeypatch, _uneven(5), route="stratified", **kwargs))
     (call,) = calls
-    x = np.asarray(call["data_source"][0]).astype(int)[:100]
-    at = (x[:, 0], x[:, 1], x[:, 2])
+    x = np.asarray(call["data_source"][0]).astype(int)
+    cells, first = np.unique(x, axis=0, return_index=True)  # one row per angle and time
+    assert len(cells) == 5 * 90
+    at = tuple(cells.T)
     # ``_uneven(5)`` is the ascending-phi grid, whatever order the loader used.
     np.testing.assert_allclose(
-        np.asarray(call["data_source"][1])[:100], data["g2"][at] / _uneven(5)[at], rtol=1e-12
+        np.asarray(call["data_source"][1])[first], data["g2"][at] / _uneven(5)[at], rtol=1e-12
     )
     # At contrast 0 and offset 1 the model is 1, so the whitened model is 1/sigma.
-    weight = call["func"](x, 0.0, 1.0, *call["p0"][2:])
+    weight = call["func"](cells, 0.0, 1.0, *call["p0"][2:])
     np.testing.assert_allclose(weight, 1.0 / _uneven(5)[at], rtol=1e-12)
     assert call["config"].enable_residual_weighting is False
     assert stream.nlsq_diagnostics["shear_weighting"] == "laminar_flow_inactive"
@@ -644,7 +648,10 @@ def _echo(**extra):
     return lambda p0: {"x": p0, "success": True, "streaming_diagnostics": {}, **extra}
 
 
-@pytest.mark.parametrize("scale, cause", [(np.nan, "non-finite"), (2.0, "exceeds")])
+@pytest.mark.parametrize(
+    "scale, cause",
+    [(np.nan, "non-finite"), (np.inf, "non-finite"), (2.0, "exceeds")],
+)
 def test_unusable_result_falls_back_with_the_reason(monkeypatch, scale, cause):
     def reply(p0):
         x = p0.copy()
@@ -693,8 +700,8 @@ def test_dependent_parameters_report_unknown_uncertainties(monkeypatch):
     np.testing.assert_array_equal(uncertainties[[8, 10]], 0.0)  # D_offset, beta: fixed
 
 
-def _uneven_scaling_bounds(monkeypatch):
-    """Give angle 0 a contrast cap and an offset floor the other angles do not share."""
+def _patch_expanded_bounds(monkeypatch, edit):
+    """Let ``edit(lower, upper, n_angles)`` change the expanded per-angle bounds."""
     original = data_prep.expand_per_angle_parameters
 
     def expand(params, bounds, n_angles, n_physical, **kwargs):
@@ -702,11 +709,31 @@ def _uneven_scaling_bounds(monkeypatch):
         if bounds is None:
             return out
         lower, upper = (b.copy() for b in out.bounds)
-        upper[0] = 0.05
-        lower[n_angles] = 1.4
+        edit(lower, upper, n_angles)
         return dataclasses.replace(out, bounds=(lower, upper))
 
     monkeypatch.setattr(data_prep, "expand_per_angle_parameters", expand)
+
+
+def _uneven_scaling_bounds(monkeypatch):
+    """Give angle 0 a contrast cap and an offset floor the other angles do not share."""
+
+    def edit(lower, upper, n_angles):
+        upper[0] = 0.05
+        lower[n_angles] = 1.4
+
+    _patch_expanded_bounds(monkeypatch, edit)
+
+
+def test_fixed_value_outside_its_free_bound_is_returned_unchanged(monkeypatch):
+    def edit(lower, upper, n_angles):
+        upper[2 * n_angles + 2] = 10.0  # D_offset is fixed at 37.5
+
+    _patch_expanded_bounds(monkeypatch, edit)
+    stream = _fit(monkeypatch, _uniform(3))
+    assert stream.recovery_actions == _STREAMED
+    assert stream.parameters[8] == 37.5
+    _assert_cost_is_reported(stream)
 
 
 def test_averaged_mode_uses_the_widest_bounds(monkeypatch):
@@ -833,16 +860,27 @@ def test_other_routes_keep_the_flat_sigma(monkeypatch, case):
     assert "convergence_status" not in info
 
 
-def test_differing_time_axes_are_refused(monkeypatch):
+def _t2_on_its_own_axis(data):
+    data.t2_flat = data.t2_flat + 0.05
+
+
+def _two_times_within_the_diagonal_tolerance(data):
+    for name in ("t1_flat", "t2_flat"):
+        t = getattr(data, name)
+        setattr(data, name, np.where(np.isclose(t, 0.2), 0.1 + 1e-16, t))
+
+
+@pytest.mark.parametrize("edit", [_t2_on_its_own_axis, _two_times_within_the_diagonal_tolerance])
+def test_time_axes_the_branch_cannot_index_are_refused(monkeypatch, edit):
     original = small._laminar_dataset
 
-    def shifted(**kwargs):
+    def edited(**kwargs):
         data, n_phi = original(**kwargs)
-        data.t2_flat = data.t2_flat + 0.05
+        edit(data)
         return data, n_phi
 
-    monkeypatch.setattr(small, "_laminar_dataset", shifted)
-    with pytest.raises(ValueError, match="same t1 and t2 axes"):
+    monkeypatch.setattr(small, "_laminar_dataset", edited)
+    with pytest.raises(ValueError, match="one time axis"):
         _direct(monkeypatch)
 ```
 
@@ -875,12 +913,12 @@ whitened_route = (
 Compute it right after `per_angle_mode_actual` is resolved, before `configure_streaming_layers` is called.
 
 Import the new module as `from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened` and call every pass as `whitened.<name>(...)`, so the tests can spy on them. In order, each only when `whitened_route` (items 2, 4 and 5 do no bounds work when `fit_bounds` is `None`):
-1. Data: raise `ValueError("whitened streaming needs the same t1 and t2 axes")` if `not np.array_equal(np.unique(all_t1_data), np.unique(all_t2_data))`, because this branch indexes both on the `t1` grid; the route then falls back to stratified. Skip the all-diagonal `ValueError` (`whiten_observations` raises instead). Replace the flat `sigma` gather: `grid = whitened.full_sigma_grid(getattr(stratified_data, "sigma", None), getattr(stratified_data, "phi_raw", None), n_phi=n_phi, n_t=len(t1_unique))`, call `whiten_observations`, leave `sigma = None` and still pass `sigma=sigma` to `optimizer.fit`.
+1. Data: raise `ValueError("whitened streaming needs one time axis for t1 and t2")` unless `np.array_equal(t1_unique, np.unique(all_t2_data))` and `np.all(np.diff(t1_unique) > 1e-15)`; the route then falls back to stratified. This branch indexes both on the `t1` grid and drops equal indices, which then matches the stratified diagonal rule `|t1 - t2| <= 1e-15`. Skip the all-diagonal `ValueError` (`whiten_observations` raises instead). Replace the flat `sigma` gather: `grid = whitened.full_sigma_grid(getattr(stratified_data, "sigma", None), getattr(stratified_data, "phi_raw", None), n_phi=n_phi, n_t=len(t1_unique))`, call `whiten_observations`, leave `sigma = None` and still pass `sigma=sigma` to `optimizer.fit`.
 2. Bounds: if the scaling pair is optimized (`not use_fixed_scaling`), replace the pair's entries of `fit_bounds` with `(min lower, max upper)` over `bounds[:n_phi]` and `bounds[n_phi:2*n_phi]` (`forward_transform_per_angle_params` takes the first angle's).
 3. Model: after the fixed-parameter wrapper, `active_model_fn = whiten_model(active_model_fn, inv_sigma)`.
 4. Start: clip `fit_initial_params` to `fit_bounds`. If `use_averaged_scaling`, take `fit_initial_params` from `averaged_scaling_start`. Compute `start_cost` at the vector that is passed to NLSQ.
-5. Right after the solve: `result["x"] = np.clip(result["x"], *fit_bounds)`, so the cost, covariance and returned vector use one point. Then, before `finalize_covariance`: `end_cost = weighted_cost(...)`, `check_streaming_result(...)`, then `result["pcov"] = data_covariance(...)` with `n_params_effective = 2 * n_phi + _n_phys_free` if `use_averaged_scaling`, else the length of `result["x"]`.
-6. Final bounds clip: clip only `popt[2 * n_phi:]`. The pair is already inside its bounds, and clipping angle by angle would break its tie or move a frozen value.
+5. Right after the solve: `raw = np.asarray(result["x"])`, then `result["x"] = np.clip(raw, *fit_bounds)`, so the cost, covariance and returned vector use one point. Then, before `finalize_covariance`: `end_cost = weighted_cost(...)` at `result["x"]`, `check_streaming_result(raw, start_cost, end_cost)` (the unclipped vector, because clipping turns an infinity into a bound), then `result["pcov"] = data_covariance(...)` with `n_params_effective = 2 * n_phi + _n_phys_free` if `use_averaged_scaling`, else the length of `result["x"]`.
+6. Skip the final `np.clip(popt, lower_bounds, upper_bounds)`. The solver vector is already inside its bounds; clipping the expanded vector would break the pair's tie, move a frozen value, or change a fixed value that lies outside its bound. Other routes keep the clip.
 7. `info`: set `convergence_status = whitened.streaming_convergence_status(result)` and `convergence_reason` from `result`, add the four diagnostics keys, never set `info["status"]`. The averaged `method` is `weighted_least_squares_start` when that pair was used, else `quantile_estimation_averaged`.
 
 - [ ] **Step 6: Honor the status and grid** in `wrapper_stratified_route.py`. Only the whitened route sets `info["convergence_status"]`.
