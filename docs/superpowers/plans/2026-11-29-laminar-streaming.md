@@ -874,7 +874,7 @@ whitened_route = (
 
 Compute it right after `per_angle_mode_actual` is resolved, before `configure_streaming_layers` is called.
 
-Import the new module as `from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened` and call every pass as `whitened.<name>(...)`, so the tests can spy on them. In order, each only when `whitened_route`:
+Import the new module as `from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened` and call every pass as `whitened.<name>(...)`, so the tests can spy on them. In order, each only when `whitened_route` (items 2, 4 and 5 do no bounds work when `fit_bounds` is `None`):
 1. Data: raise `ValueError("whitened streaming needs the same t1 and t2 axes")` if `not np.array_equal(np.unique(all_t1_data), np.unique(all_t2_data))`, because this branch indexes both on the `t1` grid; the route then falls back to stratified. Skip the all-diagonal `ValueError` (`whiten_observations` raises instead). Replace the flat `sigma` gather: `grid = whitened.full_sigma_grid(getattr(stratified_data, "sigma", None), getattr(stratified_data, "phi_raw", None), n_phi=n_phi, n_t=len(t1_unique))`, call `whiten_observations`, leave `sigma = None` and still pass `sigma=sigma` to `optimizer.fit`.
 2. Bounds: if the scaling pair is optimized (`not use_fixed_scaling`), replace the pair's entries of `fit_bounds` with `(min lower, max upper)` over `bounds[:n_phi]` and `bounds[n_phi:2*n_phi]` (`forward_transform_per_angle_params` takes the first angle's).
 3. Model: after the fixed-parameter wrapper, `active_model_fn = whiten_model(active_model_fn, inv_sigma)`.
