@@ -312,6 +312,7 @@ def _fit_joint_constant_multi_phi(
     # ``global_escape_tag`` is None on the plain path (no behaviour change).
     if global_escape_kind is not None:
         from xpcsjax.optimization.nlsq.heterodyne_core import _apply_global_escape
+        from xpcsjax.optimization.nlsq.heterodyne_data_prep import n_contributing_rows
 
         fitted_physics, global_escape_tag, escape_kept_success = _apply_global_escape(
             global_escape_kind,
@@ -322,7 +323,11 @@ def _fit_joint_constant_multi_phi(
             joint_config,
             varying_names,
             config,
-            {"c2": c2_data, "phi": phi_angles_np},
+            {
+                "c2": c2_data,
+                "phi": phi_angles_np,
+                "n_contributing_rows": n_contributing_rows(weights_batch),
+            },
             warm_success=bool(nlsq_result.success) and not floor_reverted,
         )
     else:

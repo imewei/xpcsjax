@@ -634,17 +634,17 @@ def _aggregate_individual_results(
             continue
         cov_arr = np.asarray(r.covariance, dtype=np.float64)
         if not np.all(np.isfinite(cov_arr)):
-            # Placeholder (singular / absent) per-angle covariance: skip it,
-            # exactly as an absent one was skipped before finalize_covariance
-            # started reporting those as all-NaN instead of None.
+            # Placeholder (singular) per-angle covariance counts as absent.
             continue
         if cov_arr.shape == (n_physics, n_physics):
             physics_cov_blocks.append(cov_arr)
         elif cov_arr.shape[0] >= n_physics:
             physics_cov_blocks.append(cov_arr[:n_physics, :n_physics])
-    # No angle produced a covariance: the physics block is unknown, not zero.
+    # An angle without a covariance still moved the mean parameters, so a mean
+    # over the other angles is not their uncertainty: unknown, not zero.
+    all_angles_have_cov = len(physics_cov_blocks) == len(per_angle_results)
     covariance[:n_physics, :n_physics] = (
-        np.mean(physics_cov_blocks, axis=0) if physics_cov_blocks else np.nan
+        np.mean(physics_cov_blocks, axis=0) if all_angles_have_cov else np.nan
     )
     uncertainties = np.sqrt(np.clip(np.diag(covariance), 0.0, None))
 
@@ -784,7 +784,7 @@ def _aggregate_individual_results(
         per_angle_success=per_angle_success,
         **hierarchical_extras,
     )
-    if not physics_cov_blocks:
+    if not all_angles_have_cov:
         diagnostics["covariance_is_placeholder"] = True
 
     if param_manager.tied_idx_pairs:
@@ -1578,6 +1578,10 @@ def _fit_joint_averaged_multi_phi(
     # ``escape_kept_success`` mirrors individual mode's convergence bookkeeping
     # (PR #25) — threaded into ``solve_success`` below so a kept escape/warm-start
     # is only reported converged/good when it genuinely was.
+    from xpcsjax.optimization.nlsq.heterodyne_data_prep import n_contributing_rows
+
+    # Zero-weight pixels keep a (always-zero) residual row but are not observations.
+    n_valid = n_contributing_rows(weights_batch)
     fitted_all, global_escape_tag, escape_kept_success = _apply_global_escape(
         global_escape_kind,
         base_residual_fn,
@@ -1587,7 +1591,7 @@ def _fit_joint_averaged_multi_phi(
         joint_config,
         joint_param_names,
         config,
-        {"c2": c2_data, "phi": phi_angles},
+        {"c2": c2_data, "phi": phi_angles, "n_contributing_rows": n_valid},
         warm_success=bool(joint_result.success) and not floor_reverted,
     )
     # A pure floor-revert (no escape) also loses the covariance / iteration
@@ -1661,12 +1665,9 @@ def _fit_joint_averaged_multi_phi(
     # (``chi2_per_angle.sum() == chi_squared``) still holds.
     from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
         covariance_on_valid_rows,
-        n_contributing_rows,
         noise_normalized_reduced_chi2,
     )
 
-    # Zero-weight pixels keep a (always-zero) residual row but are not observations.
-    n_valid = n_contributing_rows(weights_batch)
     reduced_chi2 = noise_normalized_reduced_chi2(
         ssr=ssr,
         c2_data=c2_data,
@@ -2079,7 +2080,7 @@ def _fit_joint_cmaes_multi_phi(
         # heterodyne per-angle escape (:func:`_fit_cmaes`): when the warm-start
         # already lands a good fit (reduced χ² below threshold), skip the
         # expensive global search and keep the warm-start.
-        _n_data_warm = int(np.asarray(base_residual_fn(x_warm)).size)
+        _n_data_warm = int(prob.meta["n_contributing_rows"])
         _skip, _reduced = _warmstart_auto_skip_decision(
             config,
             "cmaes",
@@ -2867,7 +2868,8 @@ def _apply_global_escape(
         config,
         escape_kind,
         ssr_warm,
-        int(_r_warm.size),
+        # zero-weight rows stay in the residual but are not observations
+        multistart_data.get("n_contributing_rows", int(_r_warm.size)),
         int(x_warm.size),
         warm_success,
         c2_data=multistart_data.get("c2"),
@@ -4210,7 +4212,7 @@ def _fit_cmaes(
     # Mirrors ``_fit_local``. Must stay OUTSIDE the Phase-1 try below: that
     # block catches ValueError, so relying on the nested ``_fit_local`` call to
     # raise would only downgrade this to a warning and then feed the misshaped
-    # weights into ``sigma`` for the CMA-ES search.
+    # weights into the CMA-ES search.
     if weights_jax is not None and weights_jax.shape != c2_jax.shape:
         raise ValueError(
             f"Weights shape {weights_jax.shape} does not match data shape {c2_jax.shape}"
@@ -4218,6 +4220,17 @@ def _fit_cmaes(
 
     t, q, dt = model.t, model.q, model.dt
     contrast_val, offset_val = model.scaling.get_for_angle(angle_idx)
+
+    from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
+        covariance_on_valid_rows,
+        n_contributing_rows,
+    )
+
+    # The fitted support is off-diagonal with t > 0; zero-weight pixels keep a
+    # residual row there but are not observations.
+    n_matrix = c2_jax.shape[0]
+    n_rows = (n_matrix - 1) * (n_matrix - 2)
+    n_observed = n_rows if weights_jax is None else n_contributing_rows(weights_jax)
 
     # ------------------------------------------------------------------
     # Phase 1: NLSQ warm-start
@@ -4271,6 +4284,8 @@ def _fit_cmaes(
         warmstart_auto_skip
         and nlsq_result is not None
         and nlsq_result.success
+        # no data dof left: the reduced chi² cannot judge the warm start
+        and n_observed > param_manager.n_varying
         and nlsq_result.reduced_chi_squared is not None
         and np.isfinite(nlsq_result.reduced_chi_squared)
         and nlsq_result.reduced_chi_squared < warmstart_skip_threshold
@@ -4305,9 +4320,10 @@ def _fit_cmaes(
     # ------------------------------------------------------------------
     # Phase 2: CMA-ES global optimization
     # ------------------------------------------------------------------
-    # Build the ``model_func(xdata, *params) -> ydata_flat`` closure that
-    # fit_with_cmaes requires. xdata is a dummy index array — the heterodyne
-    # kernel pulls t/q/dt/phi/contrast/offset from closure, not from xdata.
+    # Build the ``model_func(xdata, *params) -> residual`` closure that
+    # fit_with_cmaes requires: the residual of the local fit and of the Phase-3
+    # comparison, with ``ydata = 0``. xdata is a dummy index array — the kernel
+    # pulls t/q/dt/phi/contrast/offset from closure, not from xdata.
     #
     # IMPORTANT (tracer-safety): CMA-ES wraps this closure in
     # ``normalized_model_func`` (cmaes_wrapper.py:967) which passes JAX
@@ -4325,19 +4341,12 @@ def _fit_cmaes(
         full_jax = full_template_jax.at[varying_indices_jax].set(varying_jax)
         for child_idx, parent_idx in tied_idx_pairs:
             full_jax = full_jax.at[child_idx].set(full_jax[parent_idx])
-        c2_pred = compute_c2_heterodyne(full_jax, t, q, dt, phi_angle, contrast_val, offset_val)
-        return c2_pred.flatten()
+        return compute_residuals(
+            full_jax, t, q, dt, phi_angle, c2_jax, weights_jax, contrast_val, offset_val
+        )
 
-    ydata = np.asarray(c2_jax).flatten().astype(np.float64)
-    xdata = np.arange(ydata.size, dtype=np.float64)
-    if weights_jax is not None:
-        weights_np = np.asarray(weights_jax).flatten().astype(np.float64)
-        # weights = 1/σ² ⇒ σ = 1/√weights. Guard zeros (unweighted samples)
-        # by passing σ = 1 there so they fall back to uniform weighting.
-        safe_w = np.where(weights_np > 0, weights_np, 1.0)
-        sigma = 1.0 / np.sqrt(safe_w)
-    else:
-        sigma = None
+    ydata = np.zeros(n_rows, dtype=np.float64)
+    xdata = np.arange(n_rows, dtype=np.float64)
 
     # Build the wrapper config directly. Don't use
     # ``CMAESWrapperConfig.from_nlsq_config(config)`` here: that helper expects
@@ -4355,7 +4364,8 @@ def _fit_cmaes(
         # Honor the configured CMA-ES initial step size. NOTE: this is the
         # ``sigma`` *config field* (initial step, fraction of search range), NOT
         # the ``sigma=`` argument to fit_with_cmaes below (per-point measurement
-        # uncertainty). cmaes_sigma0 was previously dropped → wrapper used 0.5.
+        # uncertainty, None here: the weights are inside the residual).
+        # cmaes_sigma0 was previously dropped → wrapper used 0.5.
         sigma=float(getattr(config, "cmaes_sigma0", 0.5)),
         max_generations=getattr(config, "cmaes_max_iterations", None),
         popsize=getattr(config, "cmaes_population_size", None),
@@ -4375,7 +4385,7 @@ def _fit_cmaes(
         ydata=ydata,
         p0=np.asarray(cmaes_x0, dtype=np.float64),
         bounds=(lower_bounds, upper_bounds),
-        sigma=sigma,
+        sigma=None,
         config=cmaes_wrapper_config,
     )
 
@@ -4446,6 +4456,16 @@ def _fit_cmaes(
             cmaes_cost,
             nlsq_cost,
         )
+        if result.covariance is not None:
+            result.covariance = covariance_on_valid_rows(
+                result.covariance,
+                np.empty(0),
+                n_rows_solver=n_rows,
+                n_valid=n_observed,
+                n_params=param_manager.n_varying,
+            )[0]
+            if not np.all(np.isfinite(result.covariance)):
+                result.metadata["covariance_is_placeholder"] = True
 
     # ------------------------------------------------------------------
     # Post-fit: update model, classify quality
