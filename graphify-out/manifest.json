@@ -1278,9 +1278,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/out_of_core.py": {
-    "mtime": 1795938889.7045503,
-    "seen": 1795939003.0655644,
-    "ast_hash": "541e0c40d16f0e26141e9057db62632f",
+    "mtime": 1795939870.0693512,
+    "seen": 1795940063.1628132,
+    "ast_hash": "06b5b055725578bb9a99a6078309728e",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/residual.py": {
@@ -4176,9 +4176,9 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_out_of_core_scaling.py": {
-    "mtime": 1795938871.5075552,
-    "seen": 1795939003.065194,
-    "ast_hash": "6172c61a025071583c08cf86a5f20292",
+    "mtime": 1795939802.2375362,
+    "seen": 1795940063.1622057,
+    "ast_hash": "3aadf17348339d68c17120aac709bfd3",
     "semantic_hash": ""
   }
 }
