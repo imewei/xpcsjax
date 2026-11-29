@@ -1,6 +1,6 @@
 # laminar_flow streaming (issue #88)
 
-Status: awaiting approval. The four open questions are decided (see "Decisions").
+Status: approved 2026-11-29. The four open questions are decided (see "Decisions").
 
 ## Why
 
@@ -121,11 +121,11 @@ stratified (`D0` 7989.7 against 7994.4).
   success (one solver call, no `sigma`, whitened data, no fallback), and a forced
   fallback that keeps the recovery action, fallback flag, exception type, reason,
   status and finite uncertainties. Decided (question 3).
-- **Needs approval:** the shared fake `_CapturingOptimizer.fit`
+- The shared fake `_CapturingOptimizer.fit`
   (`tests/optimization/_hybrid_streaming_fixtures.py`) gains a `callback`
   argument, with no assertion changed. Decision 4 needs it for
-  `test_constant_mode_quantile_failure_resolves_l3_l4_as_averaged`; question 3
-  did not cover it.
+  `test_constant_mode_quantile_failure_resolves_l3_l4_as_averaged`. Approved
+  2026-11-29.
 
 ## What "matches stratified" means
 
@@ -230,7 +230,7 @@ template enables it.
   convergence there rests on Gauss-Newton and the cost guard.
 - Reduced chi-squared counts excluded rows on both laminar routes. Codex asked
   for the observed count; not adopted, because it changes numbers the stratified
-  route reports today. Open for the user.
+  route reports today. Tracked in #93.
 - Not tested: the new covariance estimator, a dataset that exceeds memory, real
   data, non-finite `sigma` from a direct caller, weak shear from a poor start.
 
