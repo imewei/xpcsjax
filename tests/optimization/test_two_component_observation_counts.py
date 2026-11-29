@@ -19,7 +19,10 @@ from tests.optimization._heterodyne_fixtures import (
 from xpcsjax.config import ConfigManager
 from xpcsjax.optimization.nlsq import fit_nlsq, heterodyne_adapter, heterodyne_core
 from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as stratified
-from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
+from xpcsjax.optimization.nlsq.covariance import (
+    gauss_newton_covariance,
+    rank_deficient_covariance,
+)
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
 
@@ -32,13 +35,6 @@ def _pair_weights(n_t, pairs):
     w = np.zeros((n_t, n_t))
     for i, j in pairs:
         w[i, j] = w[j, i] = 1.0
-    return w
-
-
-def _zeroed_weights(n_t, pairs):
-    w = np.ones((n_t, n_t))
-    for i, j in pairs:
-        w[i, j] = w[j, i] = 0.0
     return w
 
 
@@ -73,6 +69,8 @@ def _fit_with_host_jacobian(monkeypatch, dependencies):
 
     monkeypatch.setattr(heterodyne_adapter.NLSQAdapter, "fit", without_covariance)
     monkeypatch.setattr(stratified, "_chunked_jacfwd_dense", jacobian)
+    # several row blocks in the rank check, as at >= 1M points
+    monkeypatch.setattr("xpcsjax.optimization.nlsq.covariance._QR_BLOCK_ROWS", 50)
     model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=_N_T)
     config = NLSQConfig.from_dict({"analysis_mode": "two_component", "loss": "linear"})
     result = stratified.fit_heterodyne_stratified_least_squares(
@@ -118,6 +116,26 @@ def test_host_covariance_keeps_the_other_parameters_for_the_pair(monkeypatch):
     assert not result.nlsq_diagnostics.get("covariance_is_placeholder")
 
 
+def test_rank_checked_covariance_uses_observed_rows_and_the_robust_scale():
+    rng = np.random.default_rng(0)
+    J = rng.normal(size=(400, 5))
+    J[:, 3] = 3.0 * J[:, 1]
+    f = rng.normal(size=400)
+    J[100:] = 0.0  # zero-weight rows stay in the residual
+    f[100:] = 0.0
+
+    cov = gauss_newton_covariance(
+        f, J, n_valid=100, n_params=5, loss="soft_l1", check_rank=True, pair=(1, 3)
+    )
+
+    # soft_l1 by hand: rows scale by (1 + f^2)^-0.75, cost is sum 2 (sqrt(1 + f^2) - 1)
+    reduced = np.delete(J * ((1 + f**2) ** -0.75)[:, None], 3, axis=1)
+    s2 = np.sum(2 * (np.sqrt(1 + f**2) - 1)) / (100 - 5)
+    expected = np.diag(np.linalg.inv(reduced.T @ reduced)) * s2
+    # parameters 0, 2, 4 are columns 0, 2, 3 once column 3 is removed
+    np.testing.assert_allclose(np.diag(cov)[[0, 2, 4]], expected[[0, 2, 3]])
+
+
 # --- CMA-ES warm-start skip counts observations ---------------------------------
 
 
@@ -152,7 +170,7 @@ def test_joint_skip_decision_counts_observed_pixels(monkeypatch, tmp_path, mode,
 
     monkeypatch.setattr(heterodyne_core, "_warmstart_auto_skip_decision", spy)
 
-    fit_nlsq(
+    result = fit_nlsq(
         {
             "c2_exp": _noisy(c2),
             "phi_angles_list": phi,
@@ -166,6 +184,8 @@ def test_joint_skip_decision_counts_observed_pixels(monkeypatch, tmp_path, mode,
     assert len(decisions) == 1 and n_data == observed
     if n_phi == 1:  # fewer observations than parameters
         assert skip is False
+        # the search ran, and its result still has no measured uncertainty
+        assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
 
 
 def _stub_local_solve(model, monkeypatch, *, success=True):
@@ -181,13 +201,9 @@ def _stub_local_solve(model, monkeypatch, *, success=True):
     monkeypatch.setattr(heterodyne_core.NLSQAdapter, "fit_jax", solve)
 
 
-@pytest.mark.parametrize(
-    ("n_t", "weights"),
-    [(5, None), (_N_T, _pair_weights(_N_T, _FEW_PAIRS))],
-    ids=["few-pixels", "few-weighted-pixels"],
-)
-def test_single_angle_fit_without_dof_runs_cmaes(monkeypatch, n_t, weights):
-    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=n_t)
+def test_single_angle_fit_without_dof_runs_cmaes(monkeypatch):
+    # 12 fitted pixels, 14 parameters, and a finite reduced chi-squared
+    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=5)
     _stub_local_solve(model, monkeypatch)
     searched = []
 
@@ -197,7 +213,7 @@ def test_single_angle_fit_without_dof_runs_cmaes(monkeypatch, n_t, weights):
 
     monkeypatch.setattr(heterodyne_core, "fit_with_cmaes", search)
 
-    heterodyne_core._fit_cmaes(model, _noisy(c2[0]), float(phi[0]), NLSQConfig(), weights)
+    heterodyne_core._fit_cmaes(model, _noisy(c2[0]), float(phi[0]), NLSQConfig(), None)
 
     assert searched == [1]
 
@@ -213,7 +229,7 @@ def test_single_angle_search_minimises_the_local_residual(monkeypatch):
     model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=8)
     data = _noisy(c2[0])
     data[0, -1] = data[-1, 0] = np.nan  # frame 0 is never fitted
-    weights = _zeroed_weights(8, [(2, 5)])
+    weights = 1.0 - _pair_weights(8, [(2, 5)])
     captured = {}
 
     def search(**kwargs):
@@ -237,13 +253,21 @@ def test_single_angle_search_minimises_the_local_residual(monkeypatch):
     assert captured["xdata"].size == np.size(searched)
 
 
-@pytest.mark.parametrize("n_observed", [60, 10], ids=["some-dof", "no-dof"])
-def test_cmaes_winner_covariance_counts_observations(monkeypatch, n_observed):
-    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=_N_T)
+@pytest.mark.parametrize(
+    ("n_t", "n_observed", "searched_variance"),
+    [(_N_T, 60, 1.0), (_N_T, 10, 1.0), (5, None, 1.0), (_N_T, 60, np.inf)],
+    ids=["some-dof", "no-dof", "no-dof-unmasked", "search-infinite"],
+)
+def test_cmaes_winner_covariance_counts_observations(
+    monkeypatch, n_t, n_observed, searched_variance
+):
+    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=n_t)
     p = model.param_manager.n_varying
-    n_rows = (_N_T - 1) * (_N_T - 2)
-    pairs = [(i, j) for i in range(1, _N_T) for j in range(i + 1, _N_T)]
-    weights = _pair_weights(_N_T, pairs[: n_observed // 2])
+    n_rows = (n_t - 1) * (n_t - 2)
+    weights = None
+    if n_observed is not None:
+        pairs = [(i, j) for i in range(1, n_t) for j in range(i + 1, n_t)]
+        weights = _pair_weights(n_t, pairs[: n_observed // 2])
     _stub_local_solve(model, monkeypatch, success=False)
     monkeypatch.setattr(heterodyne_core, "NLSQWrapper", None)
 
@@ -251,7 +275,7 @@ def test_cmaes_winner_covariance_counts_observations(monkeypatch, n_observed):
         return SimpleNamespace(
             parameters=p0,
             success=True,
-            covariance=np.eye(p),
+            covariance=np.diag(np.full(p, searched_variance)),
             diagnostics={},
             message="ok",
         )
@@ -261,18 +285,36 @@ def test_cmaes_winner_covariance_counts_observations(monkeypatch, n_observed):
     result = heterodyne_core._fit_cmaes(model, _noisy(c2[0]), float(phi[0]), NLSQConfig(), weights)
 
     assert result.metadata["cmaes_winner"] == "cmaes"
-    if n_observed > p:
+    if n_observed == 60 and np.isfinite(searched_variance):
         np.testing.assert_allclose(result.covariance, np.eye(p) * (n_rows - p) / (n_observed - p))
     else:
         assert np.all(np.isnan(result.covariance))
         assert result.metadata["covariance_is_placeholder"] is True
 
 
+@pytest.mark.parametrize("zero_weight", [False, True], ids=["unweighted", "zero-weight"])
+def test_single_angle_search_rejects_non_finite_fitted_pixels(monkeypatch, zero_weight):
+    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=_N_T)
+    data = _noisy(c2[0])
+    data[2, 5] = data[5, 2] = np.nan
+    weights = 1.0 - _pair_weights(_N_T, [(2, 5)]) if zero_weight else None
+    _stub_local_solve(model, monkeypatch, success=False)
+    monkeypatch.setattr(heterodyne_core, "NLSQWrapper", None)
+
+    def search(**_kwargs):
+        raise AssertionError("the search must not run")
+
+    monkeypatch.setattr(heterodyne_core, "fit_with_cmaes", search)
+
+    with pytest.raises(ValueError, match="infs or NaNs"):
+        heterodyne_core._fit_cmaes(model, data, float(phi[0]), NLSQConfig(), weights)
+
+
 # --- sequential aggregate -------------------------------------------------------
 
 
-@pytest.mark.parametrize("missing", [None, np.nan], ids=["absent", "not-finite"])
-def test_aggregate_with_one_angle_lacking_covariance_is_unknown(missing):
+@pytest.mark.parametrize("second", [None, np.nan, 1.0], ids=["absent", "not-finite", "present"])
+def test_aggregate_is_unknown_only_when_an_angle_lacks_covariance(second):
     model, c2, phi = make_synthetic_two_component(n_phi=2, n_t=_N_T)
     p = model.param_manager.n_varying
     solves = [
@@ -284,11 +326,16 @@ def test_aggregate_with_one_angle_lacking_covariance_is_unknown(missing):
             covariance=cov,
             final_cost=0.5,
         )
-        for cov in (np.eye(p), None if missing is None else np.full((p, p), missing))
+        for cov in (np.eye(p), None if second is None else np.eye(p) * second)
     ]
 
     result = heterodyne_core._aggregate_individual_results(solves, model, phi, c2, 0.0)
 
     physics = result.uncertainties[4:]  # [2 contrasts | 2 offsets | physics]
-    assert np.all(np.isnan(physics[model.param_manager.varying_indices]))
-    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+    physics = physics[model.param_manager.varying_indices]
+    if second == 1.0:
+        assert np.all(np.isfinite(physics))
+        assert not result.nlsq_diagnostics.get("covariance_is_placeholder")
+    else:
+        assert np.all(np.isnan(physics))
+        assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
