@@ -83,9 +83,11 @@ the rendered documentation.
   its scaling estimate or its gradient monitor.
 - **Large `laminar_flow` fits in `averaged` and `constant` modes now stream**
   (#88). Eligible fits (per-angle scaling on, no custom
-  `group_variance_indices` while layer 3 is on) no longer fall back to
+  `group_variance_indices` while layer 3 is on, and one time axis shared by `t1`
+  and `t2` with no two times within 1e-15 of each other) no longer fall back to
   in-memory stratified least-squares because they carry `sigma`: data and model
-  are divided by `sigma`. Shear weighting is not applied on this path.
+  are divided by `sigma`. Shear weighting is not applied on this path, and
+  layer 3, though reported on when enabled, adds no penalty.
   Uncertainties are rank-checked and reported as unknown when they cannot be
   determined. A fit that stops at the iteration limit reports `max_iter`.
   Results can differ from the stratified ones. In design-stage measurements on

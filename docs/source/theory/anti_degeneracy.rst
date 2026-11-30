@@ -319,7 +319,7 @@ The five layers compose differently depending on the optimisation path.
    * - Hybrid streaming, ``laminar_flow`` (``averaged``, ``constant``)
      - yes
      - --
-     - no term
+     - reported on, no penalty
      - observes (``averaged``)
      - --
    * - CMA-ES escape
@@ -341,6 +341,14 @@ The hybrid-streaming row covers only the ``laminar_flow`` fits that stream.
 They skip Layer 2 and apply no shear weighting. Layer 4 also observes a
 ``constant`` fit whose quantile estimate fails, because the scaling pair is
 then optimised.
+
+With Layer 3 enabled (the default), these fits still build the regularizer, and
+the diagnostics report it as on:
+``info["anti_degeneracy"]["adaptive_regularization_enabled"]`` and
+``nlsq_diagnostics["regularization_active"]`` are both ``True``. The solve
+nevertheless carries no penalty. In ``averaged`` mode, and wherever else the
+scaling pair is optimised, any variance group holds a single parameter, so its
+variance is zero. Frozen ``constant`` scaling has no variance group.
 
 Layer activation by analysis mode
 ---------------------------------
