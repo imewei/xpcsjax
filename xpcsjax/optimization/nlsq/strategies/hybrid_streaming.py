@@ -42,8 +42,10 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.shear_weighting import (
     ShearSensitivityWeighting,
 )
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import (
     configure_streaming_layers,
+    l3_is_enabled,
 )
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_transforms import (
     forward_transform_per_angle_params,
@@ -507,6 +509,12 @@ def fit_with_stratified_hybrid_streaming(
     ``per_angle_scaling`` and fire for all analysis modes. L4 is strictly
     diagnostic (monitor-on vs monitor-off is bit-identical). L5 shear weighting
     is gated additionally on ``laminar_flow`` (shear present).
+
+    ``laminar_flow`` with per-angle scaling in ``averaged`` or ``constant`` mode,
+    and no custom ``group_variance_indices`` under L3, takes the whitened route:
+    data and model are divided by sigma, no L5 weighting is applied, the result
+    is checked against the start's cost, and ``info["convergence_status"]`` is
+    set.
     """
     if not HYBRID_STREAMING_AVAILABLE:
         raise RuntimeError(
@@ -662,6 +670,18 @@ def fit_with_stratified_hybrid_streaming(
         else "",
     )
 
+    # NLSQ refuses sigma, so these fits divide data and model by it themselves.
+    # Custom variance groups under L3 stay out: stratified LS has no such term.
+    l3_on = enable_group_variance_regularization or (
+        per_angle_scaling and l3_is_enabled(regularization_config)
+    )
+    whitened_route = (
+        is_laminar_flow
+        and per_angle_scaling
+        and per_angle_mode_actual in ("averaged", "constant")
+        and not (group_variance_indices_raw is not None and l3_on)
+    )
+
     layer_setup = configure_streaming_layers(
         per_angle_mode_actual=per_angle_mode_actual,
         constant_scaling_threshold=constant_scaling_threshold,
@@ -688,6 +708,7 @@ def fit_with_stratified_hybrid_streaming(
         AdaptiveRegularizationConfig=AdaptiveRegularizationConfig,
         ShearSensitivityWeighting=ShearSensitivityWeighting,
         compute_quantile_per_angle_scaling=_compute_quantile_per_angle_scaling,
+        whitened_route=whitened_route,
     )
     use_constant = layer_setup.use_constant
     use_averaged_scaling = layer_setup.use_averaged_scaling
@@ -1005,6 +1026,12 @@ def fit_with_stratified_hybrid_streaming(
         all_t2_data = stratified_data.t2_flat
         y_data = stratified_data.g2_flat
 
+    # Equal indices stand for the diagonal below, which needs one distinct time axis.
+    if whitened_route and not (
+        np.array_equal(t1_unique, np.unique(all_t2_data)) and np.all(np.diff(t1_unique) > 1e-15)
+    ):
+        raise ValueError("whitened streaming needs one time axis for t1 and t2")
+
     # Convert to indices (vectorized).
     # NOTE: Both t1 and t2 index into t1_unique because XPCS correlation
     # matrices use a shared time grid (t1_unique == t2_unique).
@@ -1043,7 +1070,7 @@ def fit_with_stratified_hybrid_streaming(
     x_data = x_data[non_diagonal_mask]
     y_data = y_data[non_diagonal_mask]
     n_diagonal_removed = n_points_before - len(y_data)
-    if len(y_data) == 0:
+    if len(y_data) == 0 and not whitened_route:  # whiten_observations raises instead
         raise ValueError(
             "fit_with_stratified_hybrid_streaming: all data points lie on the "
             f"diagonal (t1_idx == t2_idx); {n_points_before} point(s) were "
@@ -1060,7 +1087,21 @@ def fit_with_stratified_hybrid_streaming(
     # sigma grid by the pre-filter (phi_idx, t1_idx, t2_idx) triples, then
     # apply the same non_diagonal_mask.
     sigma: np.ndarray | None = None
-    if getattr(stratified_data, "sigma", None) is not None:
+    inv_sigma: np.ndarray | None = None
+    if whitened_route:
+        # sigma stays None: the data are divided here and the model further below.
+        x_data, y_data, inv_sigma = whitened.whiten_observations(
+            x_data,
+            y_data,
+            whitened.full_sigma_grid(
+                getattr(stratified_data, "sigma", None),
+                getattr(stratified_data, "phi_raw", None),
+                n_phi=n_phi,
+                n_t=len(t1_unique),
+            ),
+            chunk_size=chunk_size,
+        )
+    elif getattr(stratified_data, "sigma", None) is not None:
         sigma_3d = np.asarray(stratified_data.sigma, dtype=np.float64)
         # sigma_3d's axis-0 follows the RAW (loader-order) phi array, not the
         # sorted phi_unique that phi_idx_arr indexes into (built via
@@ -1122,6 +1163,7 @@ def fit_with_stratified_hybrid_streaming(
         averaged_contrast_init=averaged_contrast_init,
         averaged_offset_init=averaged_offset_init,
         logger=logger,
+        whitened_route=whitened_route,
     )
 
     # =====================================================================
@@ -1169,6 +1211,12 @@ def fit_with_stratified_hybrid_streaming(
             f"{len(fit_initial_params)} params"
         )
 
+    # The optimized pair gets the widest per-angle bounds, not the first angle's.
+    if whitened_route and not use_fixed_scaling and fit_bounds is not None:
+        assert bounds is not None
+        fit_bounds[0][:2] = bounds[0][:n_phi].min(), bounds[0][n_phi : 2 * n_phi].min()
+        fit_bounds[1][:2] = bounds[1][:n_phi].max(), bounds[1][n_phi : 2 * n_phi].max()
+
     # Phase 6: per-angle scaling uses the standard pointwise model on all resolved modes.
     active_model_fn: Callable[..., Any] = model_fn_pointwise
 
@@ -1213,6 +1261,32 @@ def fit_with_stratified_hybrid_streaming(
             return _base_model_fn(x_batch, *full_params)
 
         active_model_fn = _solver_model_fn
+
+    used_least_squares_start = False
+    start_cost = end_cost = float("nan")
+    if whitened_route:
+        active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
+        if fit_bounds is not None:
+            fit_initial_params = np.clip(fit_initial_params, *fit_bounds)
+        if use_averaged_scaling:
+            fit_initial_params, used_least_squares_start = whitened.averaged_scaling_start(
+                active_model_fn,
+                x_data,
+                y_data,
+                fit_initial_params,
+                fit_bounds,
+                chunk_size=chunk_size,
+            )
+            start_source = (
+                "weighted least-squares pair" if used_least_squares_start else "fallback values"
+            )
+            logger.info(
+                f"Averaged start: {start_source} (contrast={fit_initial_params[0]:.6f}, "
+                f"offset={fit_initial_params[1]:.6f})"
+            )
+        start_cost = whitened.weighted_cost(
+            active_model_fn, x_data, y_data, fit_initial_params, chunk_size=chunk_size
+        )
 
     # Run hybrid optimization
     logger.info("Starting hybrid optimization (L-BFGS + Gauss-Newton)...")
@@ -1469,6 +1543,27 @@ def fit_with_stratified_hybrid_streaming(
     logger.info(f"  Total time: {total_time:.2f}s")
     logger.info("=" * 80)
 
+    if whitened_route:
+        # Project once, so the cost, covariance and returned vector share one point.
+        raw = np.asarray(result["x"], dtype=np.float64)
+        result["x"] = raw if fit_bounds is None else np.clip(raw, *fit_bounds)
+        end_cost = whitened.weighted_cost(
+            active_model_fn, x_data, y_data, result["x"], chunk_size=chunk_size
+        )
+        # The unprojected vector: projection turns an infinity into a bound.
+        whitened.check_streaming_result(raw, start_cost, end_cost)
+        # NLSQ's covariance counts input rows; replace it before it is finalized.
+        result["pcov"] = whitened.data_covariance(
+            active_model_fn,
+            x_data,
+            y_data,
+            result["x"],
+            n_params_effective=(
+                2 * n_phi + _n_phys_free if use_averaged_scaling else len(result["x"])
+            ),
+            chunk_size=chunk_size,
+        )
+
     # Extract results
     popt = np.asarray(result["x"])
 
@@ -1574,7 +1669,10 @@ def fit_with_stratified_hybrid_streaming(
     # Enforce bounds on final parameters
     if bounds is not None:
         lower_bounds, upper_bounds = bounds
-        popt = np.clip(popt, lower_bounds, upper_bounds)
+        # Whitened: already projected; clipping the expanded vector would untie the
+        # pair, move a frozen value, or change a fixed value outside its bound.
+        if not whitened_route:
+            popt = np.clip(popt, lower_bounds, upper_bounds)
 
     # Check for parameters stuck at bounds with zero/near-zero uncertainty
     # This indicates the optimizer could not move these parameters away from bounds
@@ -1661,6 +1759,17 @@ def fit_with_stratified_hybrid_streaming(
         "hybrid_streaming_diagnostics": diagnostics,
         "covariance_is_placeholder": covariance_is_placeholder_final,
     }
+    if whitened_route:
+        # Never info["status"]: a failed phase returns 0, which the wrapper regrades.
+        info["convergence_status"] = whitened.streaming_convergence_status(result)
+        info["convergence_reason"] = result.get("convergence_reason")
+        info["hybrid_streaming_diagnostics"] = {
+            **diagnostics,
+            "solver_status": result.get("status"),
+            "convergence_reason": result.get("convergence_reason"),
+            "weighted_cost": end_cost,
+            "start_weighted_cost": start_cost,
+        }
 
     # Add anti-degeneracy defense diagnostics
     info["anti_degeneracy"] = {
@@ -1695,7 +1804,11 @@ def fit_with_stratified_hybrid_streaming(
         # Auto averaged mode - averaged values are OPTIMIZED
         info["anti_degeneracy"]["averaged"] = {
             "param_reduction": f"{2 * n_phi} -> 2 (averaged scaling)",
-            "method": "quantile_estimation_averaged",
+            "method": (
+                "weighted_least_squares_start"
+                if used_least_squares_start
+                else "quantile_estimation_averaged"
+            ),
             # After inverse transform, popt[0] is first contrast (uniform)
             "contrast_optimized": float(popt[0]) if len(popt) > 0 else None,
             "offset_optimized": float(popt[n_phi]) if len(popt) > n_phi else None,

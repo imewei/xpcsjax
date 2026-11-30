@@ -125,6 +125,7 @@ def configure_streaming_layers(
     AdaptiveRegularizationConfig: Any,
     ShearSensitivityWeighting: Any,
     compute_quantile_per_angle_scaling: Any,
+    whitened_route: bool = False,
 ) -> StreamingLayerSetup:
     """Build the L1-L5 anti-degeneracy components for the streaming solve.
 
@@ -135,6 +136,9 @@ def configure_streaming_layers(
     output (L3 overrides them when it enables adaptive regularization) since
     the caller's separate group-variance-regularization step (kept in place)
     needs whichever value won.
+
+    ``whitened_route`` marks the sigma-whitened laminar solve: its quantile
+    estimates are bounded over all angles and it builds no shear weighter.
     """
     # T031: Determine mode flags
     # use_constant: True for both averaged and constant (constant-style mapping)
@@ -162,8 +166,15 @@ def configure_streaming_layers(
         logger.info("ANTI-DEGENERACY DEFENSE: Layer 1 - Averaged Scaling")
         logger.info(f"  Mode: {per_angle_mode_actual}")
         logger.info(f"  n_phi: {n_phi}")
-        logger.info("  Method: Quantile estimates -> averaged -> OPTIMIZED")
-        logger.info("  Initial values: averaged from per-angle quantile estimates")
+        if whitened_route:
+            logger.info("  Method: Weighted least-squares start -> OPTIMIZED")
+            logger.info(
+                "  Initial values: weighted least-squares pair, or the quantile mean "
+                "if that pair is dependent or costlier"
+            )
+        else:
+            logger.info("  Method: Quantile estimates -> averaged -> OPTIMIZED")
+            logger.info("  Initial values: averaged from per-angle quantile estimates")
         logger.info(f"  Parameter reduction: {2 * n_phi} -> 2 (averaged contrast + offset)")
         logger.info("=" * 60)
 
@@ -214,7 +225,16 @@ def configure_streaming_layers(
             offset_bounds = (0.5, 1.5)  # Default
             if bounds is not None:
                 lower_bounds, upper_bounds = bounds
-                if len(lower_bounds) >= n_phi and len(upper_bounds) >= n_phi:
+                if whitened_route:  # the stratified route's rule: widest over angles
+                    contrast_bounds = (
+                        float(np.min(lower_bounds[:n_phi])),
+                        float(np.max(upper_bounds[:n_phi])),
+                    )
+                    offset_bounds = (
+                        float(np.min(lower_bounds[n_phi : 2 * n_phi])),
+                        float(np.max(upper_bounds[n_phi : 2 * n_phi])),
+                    )
+                elif len(lower_bounds) >= n_phi and len(upper_bounds) >= n_phi:
                     contrast_bounds = (
                         float(lower_bounds[0]),
                         float(upper_bounds[0]),
@@ -255,10 +275,19 @@ def configure_streaming_layers(
                     averaged_contrast_init = float(np.nanmean(fixed_contrast_per_angle))
                     averaged_offset_init = float(np.nanmean(fixed_offset_per_angle))
 
-                    logger.info("Averaged scaling computed (initial values for optimization):")
+                    logger.info(
+                        "Averaged quantile estimates computed (fallback start):"
+                        if whitened_route
+                        else "Averaged scaling computed (initial values for optimization):"
+                    )
                     logger.info(f"  Averaged contrast: {averaged_contrast_init:.4f}")
                     logger.info(f"  Averaged offset: {averaged_offset_init:.4f}")
-                    logger.info("  These will be OPTIMIZED along with 7 physical params (9 total)")
+                    logger.info(
+                        "  The weighted least-squares pair replaces them if it is usable "
+                        "and costs less"
+                        if whitened_route
+                        else "  These will be OPTIMIZED along with 7 physical params (9 total)"
+                    )
 
                     # Do NOT set use_fixed_scaling = True for averaged
                     # The averaged values are just initial guesses for optimization
@@ -287,7 +316,10 @@ def configure_streaming_layers(
     # =====================================================================
     shear_weighting_config_early = ad_config.get("shear_weighting", {})
     shear_weighting_will_be_enabled = (
-        shear_weighting_config_early.get("enable", True) and is_laminar_flow and n_phi > 3
+        shear_weighting_config_early.get("enable", True)
+        and is_laminar_flow
+        and n_phi > 3
+        and not whitened_route
     )
 
     enable_hierarchical = hierarchical_config.get("enable", True)
@@ -491,7 +523,7 @@ def configure_streaming_layers(
     # defined much further below in this function -- both read/write the
     # same enclosing-function-scope name, standard Python closure capture.
     _phi0_is_free_for_shear = "phi0" in free_physical_names
-    if is_laminar_flow and shear_weighting_enabled and n_phi > 3:
+    if is_laminar_flow and shear_weighting_enabled and n_phi > 3 and not whitened_route:
         # Get initial phi0 from config or use default
         initial_phi0 = shear_weighting_config.get("initial_phi0", None)
         if initial_phi0 is None:

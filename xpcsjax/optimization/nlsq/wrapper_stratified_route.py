@@ -26,6 +26,7 @@ as recoverable only guarantees a second, worse OOM).
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
@@ -386,7 +387,18 @@ def run_stratified_ls_route(
                 )
 
                 # Compute final residuals for result creation
-                chunked_data = wrapper._create_stratified_chunks(stratified_data, target_chunk_size)
+                residual_data = stratified_data
+                if "convergence_status" in info:  # only the whitened route sets it
+                    # The evaluator mis-gathers a sigma shared by all angles and
+                    # masks every residual when sigma is None.
+                    grid = getattr(stratified_data, "sigma", None)
+                    if grid is None:  # the solve used unit weights
+                        n_t = len(np.unique(stratified_data.t1_flat))
+                        grid = np.ones((n_t, n_t))
+                    grid = np.asarray(grid)
+                    residual_data = copy.copy(stratified_data)
+                    residual_data.sigma = np.broadcast_to(grid, (n_angles, *grid.shape[-2:]))
+                chunked_data = wrapper._create_stratified_chunks(residual_data, target_chunk_size)
                 residual_fn = create_stratified_residual_function(
                     stratified_data=chunked_data,
                     per_angle_scaling=per_angle_scaling,
@@ -450,7 +462,8 @@ def run_stratified_ls_route(
                     n_data=n_data,
                     iterations=info.get("nit", 0),
                     execution_time=execution_time,
-                    convergence_status=("converged" if info.get("success", False) else "failed"),
+                    convergence_status=info.get("convergence_status")
+                    or ("converged" if info.get("success", False) else "failed"),
                     convergence_reason=info.get("convergence_reason"),
                     solver_status=info.get("status"),
                     recovery_actions=["hybrid_streaming_optimizer_method"],

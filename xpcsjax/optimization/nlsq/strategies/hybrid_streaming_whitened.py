@@ -211,7 +211,7 @@ def averaged_scaling_start(
     start : np.ndarray
         A copy of ``params``, with the clipped least-squares pair if it is kept.
     used : bool
-        Whether the pair was kept: its columns are independent and it costs
+        Whether the pair was kept: its columns are not dependent and it costs
         strictly less than the pair in ``params``.
     """
     start = np.array(params, dtype=np.float64)

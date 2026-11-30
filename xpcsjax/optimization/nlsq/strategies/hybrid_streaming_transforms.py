@@ -29,12 +29,15 @@ def forward_transform_per_angle_params(
     averaged_contrast_init: float | None,
     averaged_offset_init: float | None,
     logger: Any,
+    whitened_route: bool = False,
 ) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
     """Reduce the per-angle parameter vector/bounds ahead of the solve.
 
     Returns ``(fit_initial_params, fit_bounds)``. When none of the three mode
     flags is set (``individual`` mode), returns a copy of ``initial_params``
     and the unmodified ``bounds`` — matching the original inline fallthrough.
+    ``whitened_route`` only changes log text: there the averaged pair is a
+    fallback that the caller's least-squares start may replace.
     """
     fit_initial_params = initial_params.copy()
     fit_bounds = bounds
@@ -77,11 +80,19 @@ def forward_transform_per_angle_params(
         if averaged_contrast_init is not None and averaged_offset_init is not None:
             contrast_mean = averaged_contrast_init
             offset_mean = averaged_offset_init
-            logger.info("  Using quantile-based averaged initial values (OPTIMIZED)")
+            logger.info(
+                "  Fallback start: quantile-based averaged values"
+                if whitened_route
+                else "  Using quantile-based averaged initial values (OPTIMIZED)"
+            )
         else:
             contrast_mean = np.nanmean(contrast_per_angle)
             offset_mean = np.nanmean(offset_per_angle)
-            logger.info("  Using parameter-based averaged initial values (OPTIMIZED)")
+            logger.info(
+                "  Fallback start: parameter-based averaged values"
+                if whitened_route
+                else "  Using parameter-based averaged initial values (OPTIMIZED)"
+            )
 
         # New parameter layout: [contrast_const, offset_const, physical_params]
         fit_initial_params = np.concatenate([[contrast_mean], [offset_mean], physical_params])

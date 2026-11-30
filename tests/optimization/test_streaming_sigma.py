@@ -65,17 +65,39 @@ def _laminar_streaming_fit(monkeypatch, sigma: np.ndarray):
     return fit_nlsq_jax(data, config, use_adapter=False)
 
 
-def test_laminar_sigma_fit_reports_its_stratified_fallback(monkeypatch):
-    """The streaming solver refuses sigma; the stratified-LS result must say so."""
+def test_laminar_sigma_fit_streams_whitened_data(monkeypatch):
+    """The solver gets data divided by sigma, and no sigma."""
     calls = _spy_on_real_fit(monkeypatch)
 
     result = _laminar_streaming_fit(monkeypatch, np.full((_N_PHI, _N_T, _N_T), 0.01))
 
-    assert len(calls) == 1 and calls[0]["sigma"] is not None
+    assert len(calls) == 1 and calls[0]["sigma"] is None
+    x = calls[0]["x"].astype(int)
+    assert np.all(x[:, 1] != x[:, 2])
+    g2 = laminar._synthetic_data("laminar_flow", n_t=_N_T, n_phi=_N_PHI)["g2"]
+    np.testing.assert_allclose(calls[0]["y"], g2[x[:, 0], x[:, 1], x[:, 2]] / 0.01, rtol=1e-12)
+    assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
+    assert not result.device_info.get("fallback_occurred")
+    # two solver iterations: either of the successful stops
+    assert result.convergence_status in ("converged", "max_iter")
+
+
+def test_laminar_streaming_failure_reports_its_stratified_fallback(monkeypatch):
+    from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
+
+    def fail(self, *args, **kwargs):
+        raise RuntimeError("forced streaming failure")
+
+    monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", fail)
+
+    result = _laminar_streaming_fit(monkeypatch, np.full((_N_PHI, _N_T, _N_T), 0.01))
+
     assert result.recovery_actions == ["stratified_least_squares_method"]
     assert result.device_info["fallback_occurred"] is True
-    assert "hybrid streaming: NotImplementedError" in result.device_info["fallback_reason"]
-    assert "sigma" in result.device_info["fallback_reason"]
+    assert (
+        "hybrid streaming: RuntimeError: forced streaming failure"
+        in result.device_info["fallback_reason"]
+    )
     assert result.convergence_status == "converged"
     assert np.isfinite(np.asarray(result.uncertainties)).all()
 
