@@ -126,7 +126,11 @@ The reduced statistic is:
    \chi^2_\nu \;=\; \frac{\chi^2}{N - p}
 
 where :math:`N` is the number of independent residuals included in
-the fit and :math:`p` the active parameter count.
+the fit and :math:`p` the active parameter count. On ``laminar_flow``
+stratified least-squares and streaming fits, :math:`N` counts the rows off the
+diagonal whose :math:`\sigma` is finite and above 1e-10. If :math:`N \le p`
+the value is ``NaN``, ``quality_flag`` is ``"unknown"`` and the covariance is a
+placeholder.
 
 Reading the value:
 

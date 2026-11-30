@@ -109,6 +109,17 @@ def sigma_in_sorted_phi_order(sigma: np.ndarray, phi_raw: Any) -> np.ndarray:
     return sigma[order]
 
 
+# A row is not observed if its sigma is at or below this floor, or not finite.
+SIGMA_FLOOR = 1e-10
+
+
+def observed_sigma_mask(sigma: Any) -> np.ndarray:
+    """Return True where ``sigma`` marks an observation: finite and above the floor."""
+    sigma = np.asarray(sigma)
+    # An infinite sigma gives a row no weight, so it is not an observation either.
+    return np.isfinite(sigma) & (sigma > SIGMA_FLOOR)
+
+
 def full_sigma_grid(
     sigma: Any, phi_raw: Any, *, n_phi: int, n_t: int, n_t2: int | None = None
 ) -> np.ndarray | None:

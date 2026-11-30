@@ -3807,11 +3807,12 @@ class NLSQWrapper(NLSQAdapterBase):
                 # grid and the engine residual (strategies/residual_jit.py)
                 # masks t1 == t2; this branch did neither and let lag-free
                 # points distort the physics. Return the observed value at
-                # those points so their residual is exactly zero (they still
-                # count in n_data / dof, as on the residual_jit path, so
-                # reduced_chi_squared uses one dof convention on every path). Tolerance
-                # rather than exact equality so the mask survives a loader
-                # that rounds t1 and t2 independently.
+                # those points so their residual is exactly zero. They still
+                # count in n_data / dof on this route, unlike the stratified-LS
+                # and streaming routes: a sigma at or below 1e-10 is not masked
+                # here, so the observed-row count does not apply (#93).
+                # Tolerance rather than exact equality so the mask survives a
+                # loader that rounds t1 and t2 independently.
                 return jnp.where(
                     jnp.abs(t1_requested - t2_requested) <= 1e-6 * dt,
                     g2_obs[indices],
@@ -3996,6 +3997,7 @@ class NLSQWrapper(NLSQAdapterBase):
         n_params_effective: int | None = None,
         anti_degeneracy_info: dict[str, Any] | None = None,
         covariance_is_placeholder: bool = False,
+        n_data_observed: int | None = None,
     ) -> OptimizationResult:
         """Convert NLSQ output to OptimizationResult.
 
@@ -4028,6 +4030,11 @@ class NLSQWrapper(NLSQAdapterBase):
             compressed optimizer vector has fewer entries than the model DOF).
         anti_degeneracy_info : dict, optional
             Anti-degeneracy activation/diagnostics block.
+        n_data_observed : int, optional
+            Number of observed rows. When given, reduced chi-squared counts
+            these instead of ``n_data``, and a fit with no observed degrees of
+            freedom reports ``NaN``, quality ``"unknown"`` and a placeholder
+            covariance.
 
         Returns
         -------
@@ -4037,6 +4044,16 @@ class NLSQWrapper(NLSQAdapterBase):
         # Convert to numpy arrays
         popt = np.asarray(popt)
         residuals = np.asarray(residuals)
+
+        # Use n_params_effective when provided — in averaged mode the compressed
+        # optimizer vector (e.g. 9 params) has fewer entries than the true model DOF
+        # (e.g. 2*n_phi + n_physical = 53). Using len(popt) would underestimate the
+        # true DOF, producing an artificially low reduced chi-squared and a falsely
+        # optimistic quality_flag ("good" when the fit is "marginal" or "poor").
+        n_params = n_params_effective if n_params_effective is not None else len(popt)
+        degrees_of_freedom = (n_data if n_data_observed is None else n_data_observed) - n_params
+        no_observed_dof = n_data_observed is not None and degrees_of_freedom <= 0
+        covariance_is_placeholder = covariance_is_placeholder or no_observed_dof
 
         # Covariance / uncertainties under the shared rule (see
         # _uncertainties_from_pcov): a strategy-flagged placeholder is all-NaN
@@ -4050,14 +4067,10 @@ class NLSQWrapper(NLSQAdapterBase):
         chi_squared = float(np.sum(residuals**2))
 
         # Compute reduced chi-squared.
-        # Use n_params_effective when provided — in averaged mode the compressed
-        # optimizer vector (e.g. 9 params) has fewer entries than the true model DOF
-        # (e.g. 2*n_phi + n_physical = 53). Using len(popt) would underestimate the
-        # true DOF, producing an artificially low reduced chi-squared and a falsely
-        # optimistic quality_flag ("good" when the fit is "marginal" or "poor").
-        n_params = n_params_effective if n_params_effective is not None else len(popt)
-        degrees_of_freedom = n_data - n_params
-        reduced_chi_squared = chi_squared / degrees_of_freedom if degrees_of_freedom > 0 else np.inf
+        if degrees_of_freedom > 0:
+            reduced_chi_squared = chi_squared / degrees_of_freedom
+        else:
+            reduced_chi_squared = np.nan if no_observed_dof else np.inf
 
         # R2 (status-grading parity with heterodyne_result_builder): a trust-region
         # solve that exhausts SciPy's ``max_nfev`` (status 0) reports
@@ -4090,7 +4103,9 @@ class NLSQWrapper(NLSQAdapterBase):
             quality_flag_from_reduced_chi2,
         )
 
-        quality_flag = quality_flag_from_reduced_chi2(reduced_chi_squared)
+        quality_flag = (
+            "unknown" if no_observed_dof else quality_flag_from_reduced_chi2(reduced_chi_squared)
+        )
 
         # Build enhanced streaming diagnostics. Batch-statistics enrichment
         # was removed here: NLSQWrapper no longer constructs a

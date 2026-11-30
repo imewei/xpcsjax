@@ -13,6 +13,19 @@ the rendered documentation.
 
 ### Changed
 
+- **`laminar_flow` stratified and streaming fits count only observed rows**
+  (#93). A row is observed if it is off the diagonal and its `sigma` is finite
+  and above 1e-10. `reduced_chi_squared` used to divide by every residual row,
+  including the zeroed ones. On stratified least squares and on both streaming
+  branches it now divides by observed rows minus parameters, so it rises by
+  about 1/n_t (more where `sigma` is masked) and `quality_flag` can change;
+  `chi_squared` and the fitted parameters do not. Their covariance uses the same
+  count: layer 2 uncertainties change where `sigma` is masked, and stratified
+  uncertainties change where one masked cell appears in several rows. With no
+  observed degrees of freedom the fit reports `NaN` reduced chi-squared, quality
+  `"unknown"` and `covariance_is_placeholder` (the stratified covariance does so
+  in the static modes too). Static-mode reduced chi-squared, and the in-memory,
+  sequential, CMA-ES, `NLSQAdapter` and out-of-core fits, are unchanged.
 - **The unidentifiable `f0` / `f2` uncertainties are now marked wherever they
   appear** (#85). When both are free, `parameters.json` and `nlsq_result.json`
   add `"uncertainty_identifiable": false` to those two entries,
