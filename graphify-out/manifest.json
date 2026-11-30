@@ -2004,10 +2004,10 @@
     "semantic_hash": ""
   },
   "docs/source/theory/anti_degeneracy.rst": {
-    "mtime": 1787886333.8164296,
-    "seen": 1789453660.495473,
-    "ast_hash": "7aa7e5c4803a02cf426de65971909eb3",
-    "semantic_hash": "7aa7e5c4803a02cf426de65971909eb3"
+    "mtime": 1796009535.6711683,
+    "seen": 1796009869.0769866,
+    "ast_hash": "a398a0c955ae812729b47a425e4736b8",
+    "semantic_hash": ""
   },
   "docs/source/theory/transport_coefficient.rst": {
     "mtime": 1788184028.436287,
@@ -2028,9 +2028,9 @@
     "semantic_hash": ""
   },
   "docs/source/theory/heterodyne_memory_strategy.rst": {
-    "mtime": 1795917309.6742148,
-    "seen": 1795919450.6048374,
-    "ast_hash": "f92c534d5108c4cc4b8f8928149f1286",
+    "mtime": 1796007227.342014,
+    "seen": 1796009869.0769897,
+    "ast_hash": "316ed32d7fc446720df0aca83787a05f",
     "semantic_hash": ""
   },
   "docs/source/theory/index.rst": {
@@ -4182,15 +4182,15 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_hybrid_streaming_whitened.py": {
-    "mtime": 1796001916.9906855,
-    "seen": 1796001967.4096296,
-    "ast_hash": "d2babc5514e1bc433ac8720f985fbd54",
+    "mtime": 1796009307.875053,
+    "seen": 1796009869.076578,
+    "ast_hash": "e6f36344ecf616cc09bd3cddd6afd283",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming_whitened.py": {
-    "mtime": 1796003871.9654417,
-    "seen": 1796004439.0825264,
-    "ast_hash": "a1dea0c5651d440675681452825a4de7",
+    "mtime": 1796009330.7900708,
+    "seen": 1796009869.076877,
+    "ast_hash": "077993738295e9107736604fb4a68540",
     "semantic_hash": ""
   },
   "tests/optimization/test_laminar_streaming_route.py": {
