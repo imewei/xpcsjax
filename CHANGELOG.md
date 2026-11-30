@@ -13,6 +13,12 @@ the rendered documentation.
 
 ### Changed
 
+- **Out-of-core divides reduced chi-squared by the parameter count its
+  covariance used.** With fixed physical parameters it still counted them, so
+  reduced chi-squared was too high by (n - p_free) / (n - p_all). It now drops
+  slightly in those fits, in `laminar_flow` and the static modes, and
+  `quality_flag` can change at a threshold. `chi_squared`, covariance and fitted
+  parameters do not change.
 - **`laminar_flow` fits that zero some residuals count only the other rows**
   (#93). `reduced_chi_squared` used to divide by every residual row, including
   the zeroed ones. It now divides by the counted rows minus parameters, and the

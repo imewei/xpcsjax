@@ -151,7 +151,9 @@ def fit_with_out_of_core_accumulation(
         pseudo-inverse when ``J^T J`` is singular.
     info : dict
         Optimization information (``chi_squared``, ``iterations``,
-        ``convergence_status``, ``message``, ``fast_chi2_mode``).
+        ``convergence_status``, ``message``, ``fast_chi2_mode``,
+        ``n_observed``, and ``n_params_effective``: the parameter count the
+        covariance used).
 
     Notes
     -----
@@ -528,6 +530,11 @@ def fit_with_out_of_core_accumulation(
             return active_step
         return jnp.zeros(n_params).at[jnp.asarray(free_idx)].set(active_step)
 
+    # A fixed parameter is not estimated (same rule as stratified_ls.py). The route
+    # reads this from ``info`` so reduced chi-squared uses the covariance's count.
+    n_fixed = 0 if free_idx is None else n_params - len(free_idx)
+    n_params_estimated = n_params_effective - n_fixed
+
     # The kernel zero-masks the diagonal and gives a +inf sigma no weight.
     n_observed = count_residual_rows(t1_flat, t2_flat, sigma_flat, diagonal_tol=1e-15)
 
@@ -542,10 +549,8 @@ def fit_with_out_of_core_accumulation(
         directions as exactly 0.0 variance) but returned as all-NaN with
         ``is_placeholder=True``.
         """
-        # s² DOF: only the rows with a residual are observations, and a fixed
-        # parameter is not estimated (same rule as stratified_ls.py).
-        n_fixed = 0 if free_idx is None else n_params - len(free_idx)
-        dof = n_observed - (n_params_effective - n_fixed)
+        # s² DOF: only the rows with a residual are observations.
+        dof = n_observed - n_params_estimated
         matrix = np.array(active_JtJ)
         n_active = matrix.shape[0]
         inverse = _inverse_normal_matrix(matrix, count) if dof > 0 else None
@@ -749,6 +754,7 @@ def fit_with_out_of_core_accumulation(
                                 "covariance_is_placeholder": bool(_cov_ph),
                                 "chi_squared": float(conv_chi2),
                                 "n_observed": n_observed,
+                                "n_params_effective": n_params_estimated,
                                 "iterations": i + 1,
                                 "convergence_status": status,
                                 "message": f"Out-of-Core {status} (xtol+ftol)",
@@ -817,6 +823,7 @@ def fit_with_out_of_core_accumulation(
     info = {
         "chi_squared": float(total_chi2),
         "n_observed": n_observed,
+        "n_params_effective": n_params_estimated,
         "iterations": i + 1,
         "convergence_status": convergence_status,
         "message": "Out-of-Core accumulation completed",

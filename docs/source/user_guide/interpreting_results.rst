@@ -126,7 +126,8 @@ The reduced statistic is:
    \chi^2_\nu \;=\; \frac{\chi^2}{N - p}
 
 where :math:`N` is the number of independent residuals included in
-the fit and :math:`p` the active parameter count. Some ``laminar_flow`` routes
+the fit and :math:`p` the active parameter count (a fixed parameter is not
+estimated, so it is not counted). Some ``laminar_flow`` routes
 set residuals to zero and leave those rows out of :math:`N`:
 
 * stratified least squares and streaming: :math:`N` counts the rows off the
