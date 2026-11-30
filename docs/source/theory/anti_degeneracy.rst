@@ -104,7 +104,13 @@ them):
 * ``averaged`` -- computes the quantile estimates, averages them to a single
   :math:`(\bar{\beta}, \bar{c}_\mathrm{offset})`, and optimises these two
   averaged scalars together with the physical parameters. This is what
-  ``auto`` (the default) resolves to for :math:`N_\phi \geq 3`.
+  ``auto`` (the default) resolves to for :math:`N_\phi \geq 3`. On the
+  ``laminar_flow`` hybrid-streaming path, for the fits that stream (see
+  :doc:`heterodyne_memory_strategy`), the starting pair is instead the
+  weighted linear least-squares solution at the starting physics, clipped to
+  its bounds. The quantile mean is kept if the two columns of that problem are
+  dependent or the solution is not cheaper (if the quantile estimate fails,
+  the mean of the initial per-angle values takes its place).
 * ``individual`` -- each angle has independent
   :math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))`, adding
   :math:`2 N_\phi` free parameters. This is what ``auto`` resolves to for
@@ -310,6 +316,12 @@ The five layers compose differently depending on the optimisation path.
      - yes
      - yes
      - yes
+   * - Hybrid streaming, ``laminar_flow`` (``averaged``, ``constant``)
+     - yes
+     - --
+     - inactive (no penalty)
+     - observes (``averaged``)
+     - --
    * - CMA-ES escape
      - yes
      - --
@@ -324,6 +336,18 @@ apply. Layer 1 (parameter-space reduction) is, however, essential for
 CMA-ES too --- it reduces the search dimension from :math:`53` to
 :math:`9` for a 23-angle laminar-flow fit and is the difference between a
 tractable and an intractable global search.
+
+The hybrid-streaming row covers only the ``laminar_flow`` fits that stream.
+They skip Layer 2 and apply no shear weighting. Layer 4 also observes a
+``constant`` fit whose quantile estimate fails, because the scaling pair is
+then optimised.
+
+With Layer 3 enabled (the default), these fits still build the regularizer, so
+``info["anti_degeneracy"]["adaptive_regularization_enabled"]`` is ``True``. The
+solve carries no penalty, and ``nlsq_diagnostics["regularization_active"]`` is
+``False``. In ``averaged`` mode, and wherever else the scaling pair is
+optimised, any variance group holds a single parameter, so its variance is zero.
+Frozen ``constant`` scaling has no variance group.
 
 Layer activation by analysis mode
 ---------------------------------

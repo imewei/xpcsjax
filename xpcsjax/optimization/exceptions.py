@@ -172,6 +172,14 @@ class NLSQNumericalError(NLSQOptimizationError):
         self.invalid_values = invalid_values or []
 
 
+class NLSQNoObservationsError(NLSQOptimizationError):
+    """No row is left to fit.
+
+    Not a ``ValueError`` or ``RuntimeError``, so the streaming fallback handler
+    does not retry the same empty data on another route.
+    """
+
+
 class EngineRouteDeclined(NotImplementedError):  # noqa: N818 - a routing signal, not an error
     """The two_component engine route deliberately does not handle this fit.
 

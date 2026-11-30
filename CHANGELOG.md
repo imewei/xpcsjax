@@ -81,10 +81,21 @@ the rendered documentation.
   covariance has a rank check. Uneven weights still raise
   `NotImplementedError`. Values stored in masked pixels take no part in the fit,
   its scaling estimate or its gradient monitor.
-- **The `laminar_flow` streaming fallback is now reported.** Large fits on the
-  streaming tier carry `sigma`, which the streaming solver refuses, so they run
-  on in-memory stratified least-squares. Results are unchanged; `device_info` now records
-  `fallback_occurred` and `fallback_reason`.
+- **Large `laminar_flow` fits in `averaged` and `constant` modes now stream**
+  (#88). Eligible fits (per-angle scaling on, no custom
+  `group_variance_indices` while layer 3 is on, and one time axis shared by `t1`
+  and `t2` with no two times within 1e-15 of each other) no longer fall back to
+  in-memory stratified least-squares because they carry `sigma`: data and model
+  are divided by `sigma`, and rows with `sigma` at or below 1e-10 or not finite
+  are dropped with a warning. Shear weighting is not applied on this path, and
+  layer 3 adds no penalty there, so it is reported inactive.
+  Uncertainties are rank-checked and reported as unknown when they cannot be
+  determined. A fit that stops at the iteration limit reports `max_iter`; one
+  whose solver phase fails falls back to stratified least-squares.
+  Results can differ from the stratified ones. In design-stage measurements on
+  synthetic data, peak memory was lower than the in-memory solver's, but it
+  still grows with the data. Streaming fits that do fall back now record
+  `fallback_occurred` and `fallback_reason` in `device_info`.
 - **`two_component` covariance with jax 0.12.1 / nlsq 0.8.1.** For a
   rank-deficient Jacobian nlsq either returns an all-`inf` covariance or accepts
   one whose degenerate entries can be wrong by orders of magnitude. When the

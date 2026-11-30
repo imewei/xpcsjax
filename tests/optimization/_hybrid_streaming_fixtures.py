@@ -65,6 +65,7 @@ class _CapturingOptimizer:
         bounds: Any,
         sigma: Any = None,
         verbose: int = 1,
+        callback: Any = None,
     ) -> dict:
         _CapturingOptimizer.last_p0 = np.asarray(p0, dtype=float)
         _CapturingOptimizer.last_bounds = bounds

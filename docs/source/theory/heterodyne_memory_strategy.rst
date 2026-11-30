@@ -209,9 +209,25 @@ The hierarchical (L2) branch weights its own loss and accepts uneven
 and on the plain branch the gradient monitor does too.
 
 ``laminar_flow`` always carries ``sigma`` (0.01 is filled in when the data has
-none), so its plain streaming solve is refused and the fit runs on stratified
-least-squares. ``device_info`` records ``fallback_occurred`` and
-``fallback_reason``.
+none). Its plain branch streams a fit when per-angle scaling is on in
+``averaged`` or ``constant`` mode, no custom ``group_variance_indices`` is set
+while layer 3 is on, and ``t1`` and ``t2`` share one time axis (with no two
+times within 1e-15 of each other). Data and model are then divided by
+``sigma``, and NLSQ is given none. Diagonal rows and rows with ``sigma`` at or
+below 1e-10, or not finite, are left out; a warning and
+``n_rows_dropped_sigma`` in the streaming diagnostics count the off-diagonal rows
+dropped for ``sigma``. If no row remains, the fit raises an error.
+
+An eligible fit falls back to stratified least-squares if a solver phase fails,
+if its result is rejected (a non-finite parameter or cost, or a weighted cost
+above the starting cost by more than a relative 1e-9) or if the solve raises
+``ValueError``, ``RuntimeError``, ``MemoryError`` or ``OSError``.
+
+Other plain-branch solves with ``sigma`` are still refused and fall back, as
+before: ``individual`` mode and the static modes (when layer 2 is off),
+per-angle scaling switched off, custom ``group_variance_indices`` under layer 3,
+and unequal time axes. The layer 2 (hierarchical) branch weights its own loss.
+``device_info`` records ``fallback_occurred`` and ``fallback_reason``.
 
 Diagnostics
 ~~~~~~~~~~~
