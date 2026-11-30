@@ -1073,10 +1073,11 @@ def run_multistart_nlsq(
         if len(failed) > 5:
             logger.error(f"  ... and {len(failed) - 5} more failures")
 
-        # A start that only dropped chunks is reported, not raised.
-        dropped = any(
-            a.startswith(DROPPED_CHUNKS_NOTE) for r in results for a in r.recovery_actions
-        )
+        # A start that only dropped chunks is reported, not raised, and is returned
+        # ahead of a failed one so the result carries the flag.
+        dropped = [
+            r for r in results if any(a.startswith(DROPPED_CHUNKS_NOTE) for a in r.recovery_actions)
+        ]
         if config.raise_on_total_failure and not dropped:
             raise RuntimeError(
                 f"All {len(results)} multi-start optimizations failed; no "
@@ -1084,7 +1085,7 @@ def run_multistart_nlsq(
             )
 
         best = (
-            min(results, key=_rank_chi2)
+            min(dropped or results, key=_rank_chi2)
             if results
             else SingleStartResult(
                 start_idx=0,

@@ -954,3 +954,38 @@ def test_dropped_chunk_hook_put_back_by_another_thread_records_once():
         assert sink == [drop]
         assert [str(w.message) for w in seen] == [drop]
         assert (list(warnings.filters), warnings.showwarning) == before
+
+
+@pytest.mark.parametrize("raise_on_total_failure", [True, False])
+def test_multistart_reports_a_dropped_start_over_a_lower_failed_one(raise_on_total_failure):
+    note = "nlsq_dropped_chunks: 1 of 4 chunks failed and were dropped from the fit"
+    outcomes = iter([(5.0, [note]), (1.0, [])])
+
+    def single(data, start):
+        chi_squared, actions = next(outcomes)
+        return SingleStartResult(
+            start_idx=0,
+            initial_params=start,
+            final_params=start,
+            chi_squared=chi_squared,
+            success=False,
+            recovery_actions=actions,
+        )
+
+    config = MultiStartConfig(
+        n_starts=2,
+        n_workers=1,
+        use_screening=False,
+        raise_on_total_failure=raise_on_total_failure,
+    )
+    result = run_multistart_nlsq(
+        {"phi": np.zeros(4), "g2": np.ones(4)},
+        np.array([[0.0, 1.0], [0.0, 1.0]]),
+        config,
+        single,
+    )
+
+    assert result.best.chi_squared == 5.0
+    reported = result.to_optimization_result()
+    assert reported.convergence_status == "partial"
+    assert reported.recovery_actions == [note]

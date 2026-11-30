@@ -51,10 +51,12 @@ the rendered documentation.
   `"unknown"`, `NaN` covariance and uncertainties, `covariance_is_placeholder`,
   and an `nlsq_dropped_chunks:` entry per NLSQ report in `recovery_actions`.
   Fitted parameters and chi-squared do not change.
-  Multi-start keeps the flag, and now prefers a start with no dropped chunk over
-  one with a lower chi-squared that dropped some. Fits without a dropped chunk
-  are unchanged. While such a solve runs, a warning filter set by the caller
-  does not apply to these two NLSQ reports.
+  Multi-start keeps the flag, and ranks a successful
+  start with no dropped chunk above one that dropped some, even with a higher
+  chi-squared. When no start succeeds and some dropped chunks, it does not raise
+  and returns the best of those. Fits without a dropped chunk are unchanged.
+  While such a solve runs, a warning filter set by the caller does not apply to
+  these two NLSQ reports.
 - **A repeated phi angle keeps its own `sigma`.** When one angle was measured
   more than once and `sigma` differs between the measurements, some rows were
   weighted with another measurement's `sigma`: in stratified least squares, the
