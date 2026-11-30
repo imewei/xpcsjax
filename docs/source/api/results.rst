@@ -38,10 +38,10 @@ The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
      - Sum of squared residuals.
    * - ``reduced_chi_squared``
      - ``float``
-     - ``chi_squared / (n_data - n_params)``. On ``laminar_flow``
-       stratified least-squares and streaming fits, ``n_data`` counts only the
-       observed rows (off the diagonal, ``sigma`` finite and above 1e-10), and
-       the value is ``NaN`` if none are left over.
+     - ``chi_squared / (n_data - n_params)``. On the ``laminar_flow`` routes
+       that zero some residuals, ``n_data`` leaves those rows out, and the value
+       is ``NaN`` if no degrees of freedom are left (see
+       :doc:`/user_guide/interpreting_results`).
    * - ``convergence_status``
      - ``str``
      - One of ``'converged'``, ``'max_iter'``, ``'failed'``, ``'partial'``.

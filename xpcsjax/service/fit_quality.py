@@ -1,9 +1,11 @@
 """Mode-agnostic, scale-free fit-quality metric (NRMSE).
 
 ``reduced_chi_squared`` is not comparable across analysis modes: the homodyne
-paths (``static_*`` / ``laminar_flow``) report ``sum((r / sigma)**2) / dof`` over
-the full matrix, where ``sigma`` is the data uncertainty when provided and a
-constant ``0.01`` placeholder otherwise (absolute scale, not relative); the
+paths (``static_*`` / ``laminar_flow``) report ``sum((r / sigma)**2) / dof``,
+where ``sigma`` is the data uncertainty when provided and a constant ``0.01``
+placeholder otherwise (absolute scale, not relative), and ``dof`` counts the
+full matrix except on the ``laminar_flow`` routes that zero some residuals and
+leave those rows out (see ``OptimizationResult.reduced_chi_squared``); the
 heterodyne path (``two_component``) reports the unweighted SSR over the
 off-diagonal/t>0 mask divided by a far-lag noise-variance estimate. The same
 ``good`` / ``marginal`` / ``poor`` bands are applied to both, so the labels do

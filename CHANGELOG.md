@@ -13,19 +13,39 @@ the rendered documentation.
 
 ### Changed
 
-- **`laminar_flow` stratified and streaming fits count only observed rows**
-  (#93). A row is observed if it is off the diagonal and its `sigma` is finite
-  and above 1e-10. `reduced_chi_squared` used to divide by every residual row,
-  including the zeroed ones. On stratified least squares and on both streaming
-  branches it now divides by observed rows minus parameters, so it rises by
-  about 1/n_t (more where `sigma` is masked) and `quality_flag` can change;
-  `chi_squared` and the fitted parameters do not. Their covariance uses the same
-  count: layer 2 uncertainties change where `sigma` is masked, and stratified
-  uncertainties change where one masked cell appears in several rows. With no
-  observed degrees of freedom the fit reports `NaN` reduced chi-squared, quality
-  `"unknown"` and `covariance_is_placeholder` (the stratified covariance does so
-  in the static modes too). Static-mode reduced chi-squared, and the in-memory,
-  sequential, CMA-ES, `NLSQAdapter` and out-of-core fits, are unchanged.
+- **`laminar_flow` fits that zero some residuals count only the other rows**
+  (#93). `reduced_chi_squared` used to divide by every residual row, including
+  the zeroed ones. It now divides by the counted rows minus parameters, and the
+  covariance uses the same row count, so it rises by about 1/n_t (more where
+  `sigma` is masked) and `quality_flag` can change; `chi_squared` and the fitted
+  parameters do not. Which rows count:
+  - stratified least squares and both streaming branches: off the diagonal with
+    a finite `sigma` above 1e-10. Layer 2 uncertainties change where `sigma` is
+    masked, and stratified uncertainties change where one masked cell appears in
+    several rows.
+  - the in-memory fit on angle-stratified data (also the fallback when
+    stratified least squares fails): off the diagonal. Rows with `sigma` at or
+    below 1e-10 are part of this fit and stay counted. Its uncertainties rise
+    with the reduced chi-squared.
+  - out-of-core: off the diagonal with `sigma` not `+inf`; rows at or below
+    1e-10 stay counted. Its uncertainties already left the diagonal out and
+    change only where `sigma` is `+inf`.
+
+  With no degrees of freedom left, these fits report `NaN` reduced chi-squared,
+  quality `"unknown"` and `covariance_is_placeholder`. The standard in-memory fit
+  on unstratified data, sequential, CMA-ES and `NLSQAdapter` fits are unchanged.
+- **Static-mode uncertainties can move too.** The stratified least-squares and
+  out-of-core covariance row counts are shared with the static modes: a masked
+  or `+inf` `sigma` cell now leaves the stratified count once for every row it
+  fills, `+inf` rows leave the out-of-core count, and with no degrees of freedom
+  the uncertainties are `NaN`. Static-mode reduced chi-squared still counts all
+  rows, so it can stay finite beside those `NaN` uncertainties.
+- **Stratified least squares divides reduced chi-squared by the parameter count
+  its covariance used.** They differed with the anti-degeneracy controller
+  disabled and an explicit `per_angle_mode: constant`.
+- **Multi-start reports `"unknown"`, not `"poor"`, for a `NaN` reduced
+  chi-squared**, and a start with a `NaN` chi-squared is no longer picked as the
+  best one.
 - **A layer 2 (hierarchical) streaming result says it was not streamed** (#88).
   That branch computes its loss on all data at once. `device_info` now records
   `data_streamed: false` and `not_streamed_reason`, and a warning is logged.
