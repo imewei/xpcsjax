@@ -924,3 +924,33 @@ def test_adapter_warns_that_tiny_heteroscedastic_sigma_is_dropped(monkeypatch, c
         fit_nlsq_jax(_as_dict(data), config, use_adapter=True)
 
     assert "sigma weighting" in caplog.text
+
+
+def test_dropped_chunk_hook_put_back_by_another_thread_records_once():
+    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
+
+    drop = "1 of 4 chunks failed and were dropped from the fit"
+    entered, release = threading.Event(), threading.Event()
+
+    def other():
+        with warnings.catch_warnings():
+            entered.set()
+            release.wait(timeout=60)
+
+    with warnings.catch_warnings(record=True) as seen:
+        before = (list(warnings.filters), warnings.showwarning)
+        thread = threading.Thread(target=other)
+        try:
+            with capture_dropped_chunks():
+                thread.start()
+                assert entered.wait(timeout=60)
+        finally:
+            release.set()
+            thread.join(timeout=60)
+        # Leaving its block, the other thread put the closed capture's hook back.
+        assert warnings.showwarning is not before[1]
+        with capture_dropped_chunks() as sink:
+            warnings.warn(drop, OptimizeWarning, stacklevel=1)
+        assert sink == [drop]
+        assert [str(w.message) for w in seen] == [drop]
+        assert (list(warnings.filters), warnings.showwarning) == before

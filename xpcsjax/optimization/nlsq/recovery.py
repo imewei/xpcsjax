@@ -63,6 +63,9 @@ _capture_undo: list[Callable[[], None]] = []
 def _hook_warnings() -> Callable[[], None]:
     """Route the dropped-chunk warnings to their thread's sink; return the undo."""
     previous = warnings.showwarning
+    # Another thread's catch_warnings can put a closed capture's hook back: replace
+    # it, so one report is not recorded twice.
+    previous = getattr(previous, "_dropped_chunk_previous", previous)
 
     def show(
         message: Any,
@@ -81,6 +84,7 @@ def _hook_warnings() -> Callable[[], None]:
     # eat these two messages. No other warning is affected.
     warnings.filterwarnings("always", message=_DROPPED_CHUNKS, category=OptimizeWarning)
     entry = warnings.filters[0]
+    show._dropped_chunk_previous = previous  # type: ignore[attr-defined]
     warnings.showwarning = show
 
     def undo() -> None:
@@ -102,8 +106,9 @@ def capture_dropped_chunks() -> Iterator[list[str]]:
 
     shortcut: warning state is process-global, so a ``warnings.catch_warnings``
     block that another thread leaves during the solve (or Python's opt-in
-    context-aware warnings) can remove the hook and the drop goes unseen; revisit
-    when nlsq returns its chunk diagnostics.
+    context-aware warnings) can remove the hook and the drop goes unseen; one
+    entered during a capture and left after it puts the hook and its filter back
+    until the next capture ends. Revisit when nlsq returns its chunk diagnostics.
     """
     found: list[str] = []
     ident = threading.get_ident()
