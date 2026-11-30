@@ -86,6 +86,7 @@ References
 
 import contextlib
 import copy
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -195,6 +196,7 @@ from xpcsjax.optimization.nlsq.transforms import (
 
 # Memory management utilities (extracted to memory.py for reduced complexity)
 from xpcsjax.optimization.nlsq.data_prep import (
+    count_residual_rows,
     full_sigma_grid,
     rows_to_sorted_phi_index,
     sigma_in_sorted_phi_order,
@@ -399,6 +401,23 @@ def _safe_reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) ->
     """
     dof = n_data - n_params
     return chi_squared / dof if dof > 0 else float("inf")
+
+
+def _resolve_time_step(data: Any) -> float:
+    """Return ``data.dt``, or the smallest ``t1`` spacing when it is missing."""
+    dt = getattr(data, "dt", None)
+    if dt is not None:
+        dt = float(dt)
+        # Validate dt before JIT compilation (avoid JAX tracing issues)
+        if dt <= 0:
+            raise ValueError(f"dt must be positive, got {dt}")
+        if not np.isfinite(dt):
+            raise ValueError(f"dt must be finite, got {dt}")
+        return dt
+    t1_unique = np.unique(np.asarray(data.t1))
+    dt = float(np.min(np.diff(t1_unique))) if len(t1_unique) > 1 else 0.001
+    warnings.warn(f"data.dt missing; derived dt={dt:.6g} from t1 spacing", stacklevel=3)
+    return dt
 
 
 def _extract_n_points(data: Any) -> int:
@@ -1799,6 +1818,18 @@ class NLSQWrapper(NLSQAdapterBase):
         if n_dof_effective is None and n_fixed_physical > 0:
             n_dof_effective = len(popt) - n_fixed_physical
 
+        # laminar_flow, per-point branch (also the stratified-LS fall-through):
+        # count the rows that carry a residual. A sigma at or below 1e-10 is not
+        # masked here, so those rows count.
+        n_data_observed: int | None = None
+        if analysis_mode == AnalysisMode.LAMINAR_FLOW and hasattr(stratified_data, "phi_flat"):
+            n_data_observed = count_residual_rows(
+                stratified_data.t1_flat,
+                stratified_data.t2_flat,
+                sigma_for_solver,
+                diagonal_tol=1e-6 * _resolve_time_step(stratified_data),
+            )
+
         return self._post_process_results(
             popt=popt,
             pcov=pcov,
@@ -1836,6 +1867,7 @@ class NLSQWrapper(NLSQAdapterBase):
             scaling_mapper=scaling_mapper,
             dof_basis=dof_basis,
             sigma_for_solver=sigma_for_solver,
+            n_data_observed=n_data_observed,
         )
 
     def _execute_optimization_with_fallback(
@@ -1937,6 +1969,7 @@ class NLSQWrapper(NLSQAdapterBase):
         scaling_mapper: Any = None,
         dof_basis: str | None = None,
         sigma_for_solver: np.ndarray | None = None,
+        n_data_observed: int | None = None,
     ) -> OptimizationResult:
         """Post-process optimization outputs into final result.
 
@@ -2151,19 +2184,17 @@ class NLSQWrapper(NLSQAdapterBase):
         # are identity (plan is None). Done AFTER final_residuals + params_changed
         # (which need the compressed popt/validated_params) and AFTER the diagnostics
         # pcov s² recompute (which builds the compressed-shape pcov via n_dof_effective).
-        # The solver scaled pcov by cost / (n - p_solver). In ``averaged`` mode the
-        # documented convention (module docstring) is the EXPANDED constrained-model
-        # DOF, the same one reduced chi2 uses; the compressed count gives an
-        # artificially tight covariance. Identity for ``individual``/``constant``.
-        if (
-            pcov is not None
-            and n_solver_params is not None
-            and n_dof_effective is not None
-            and n_dof_effective != n_solver_params
-            and n_data - n_solver_params > 0
-            and n_data - n_dof_effective > 0
-        ):
-            pcov = np.asarray(pcov) * ((n_data - n_solver_params) / (n_data - n_dof_effective))
+        # The solver scaled pcov by cost / (n_data - p_solver) (nlsq rejects a
+        # non-finite sigma here, so it counts every row). Re-express it on the
+        # rows and parameters reduced chi2 uses: the observed rows when given, and
+        # in ``averaged`` mode the EXPANDED constrained-model DOF (module
+        # docstring); the compressed count gives an artificially tight covariance.
+        if pcov is not None and n_solver_params is not None:
+            n_rows = n_data if n_data_observed is None else n_data_observed
+            n_dof_params = n_solver_params if n_dof_effective is None else n_dof_effective
+            solver_dof, dof = n_data - n_solver_params, n_rows - n_dof_params
+            if solver_dof != dof and solver_dof > 0 and dof > 0:
+                pcov = np.asarray(pcov) * (solver_dof / dof)
 
         if scaling_plan is not None and scaling_plan.mode in ("averaged", "constant"):
             # expand_back -> dense params (3-tuple); concatenate to the dense scaling-first
@@ -2188,6 +2219,7 @@ class NLSQWrapper(NLSQAdapterBase):
             diagnostics_payload=diagnostics_payload if diagnostics_enabled else None,
             n_params_effective=n_dof_effective,
             covariance_is_placeholder=_info_cov_placeholder(info),
+            n_data_observed=n_data_observed,
         )
 
         # A fixed physical parameter's true covariance diagonal is exactly 0 --
@@ -3640,28 +3672,7 @@ class NLSQWrapper(NLSQAdapterBase):
         L = float(data.L)
 
         # Get dt from data — required for compute_g2_scaled (float, not Optional).
-        dt = getattr(data, "dt", None)
-        if dt is not None:
-            dt = float(dt)
-            # Validate dt before JIT compilation (avoid JAX tracing issues)
-            if dt <= 0:
-                raise ValueError(f"dt must be positive, got {dt}")
-            if not np.isfinite(dt):
-                raise ValueError(f"dt must be finite, got {dt}")
-        else:
-            # Fallback: derive from t1 minimum spacing
-            t1_arr = np.asarray(data.t1)
-            t1_unique = np.unique(t1_arr)
-            if len(t1_unique) > 1:
-                dt = float(np.min(np.diff(t1_unique)))
-            else:
-                dt = 0.001
-            import warnings
-
-            warnings.warn(
-                f"data.dt missing; derived dt={dt:.6g} from t1 spacing",
-                stacklevel=2,
-            )
+        dt = _resolve_time_step(data)
 
         # Pre-compute phi_unique for per-angle parameter mapping
         phi_unique = jnp.asarray(np.unique(np.asarray(phi)))
@@ -3807,10 +3818,9 @@ class NLSQWrapper(NLSQAdapterBase):
                 # grid and the engine residual (strategies/residual_jit.py)
                 # masks t1 == t2; this branch did neither and let lag-free
                 # points distort the physics. Return the observed value at
-                # those points so their residual is exactly zero. They still
-                # count in n_data / dof on this route, unlike the stratified-LS
-                # and streaming routes: a sigma at or below 1e-10 is not masked
-                # here, so the observed-row count does not apply (#93).
+                # those points so their residual is exactly zero. laminar_flow
+                # does not count them as observations (count_residual_rows, which
+                # must keep this mask's tolerance).
                 # Tolerance rather than exact equality so the mask survives a
                 # loader that rounds t1 and t2 independently.
                 return jnp.where(

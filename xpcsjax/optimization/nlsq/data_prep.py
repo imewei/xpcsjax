@@ -120,6 +120,38 @@ def observed_sigma_mask(sigma: Any) -> np.ndarray:
     return np.isfinite(sigma) & (sigma > SIGMA_FLOOR)
 
 
+# Rows per block for the row counts, so they add no full-length temporary arrays.
+COUNT_BLOCK_ROWS = 1_000_000
+
+
+def count_residual_rows(t1: Any, t2: Any, sigma: Any = None, *, diagonal_tol: float) -> int:
+    """Count the rows that carry a residual: off the diagonal, sigma not ``+inf``.
+
+    For the objectives that zero-mask only those rows (out-of-core, and the
+    wrapper's per-point stratified branch). They keep a row with a sigma at or
+    below :data:`SIGMA_FLOOR`, so it is counted here.
+
+    Parameters
+    ----------
+    t1, t2 : array_like
+        Flat time values, one per row.
+    sigma : array_like or None, optional
+        Flat sigma, one per row.
+    diagonal_tol : float
+        The objective masks the rows with ``|t1 - t2| <= diagonal_tol``.
+    """
+    t1, t2 = np.asarray(t1), np.asarray(t2)
+    sigma = None if sigma is None else np.asarray(sigma)
+    count = 0
+    for start in range(0, t1.size, COUNT_BLOCK_ROWS):
+        block = slice(start, start + COUNT_BLOCK_ROWS)
+        carried = np.abs(t1[block] - t2[block]) > diagonal_tol
+        if sigma is not None:
+            carried &= ~np.isposinf(sigma[block])
+        count += int(np.count_nonzero(carried))
+    return count
+
+
 def full_sigma_grid(
     sigma: Any, phi_raw: Any, *, n_phi: int, n_t: int, n_t2: int | None = None
 ) -> np.ndarray | None:

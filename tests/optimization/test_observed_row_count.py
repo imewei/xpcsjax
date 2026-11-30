@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from tests.optimization.test_fixed_parameters_integration import (
+    _PHYSICAL_BY_MODE,
     DT,
     TRUE_PHYSICAL_LAMINAR,
     L,
@@ -24,7 +25,8 @@ from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
-from xpcsjax.optimization.nlsq.strategies import stratified_ls
+from xpcsjax.optimization.nlsq.strategies import out_of_core, stratified_ls
+from xpcsjax.optimization.nlsq.wrapper_out_of_core_route import run_out_of_core_route
 from xpcsjax.optimization.nlsq.wrapper_stratified_route import run_stratified_ls_route
 
 _N_PHI, _N_T = 3, 10
@@ -184,6 +186,10 @@ def test_no_observed_degrees_of_freedom_reports_nothing(monkeypatch, route):
 
     result = _fit(monkeypatch, route, sigma, n_tile=1)
 
+    _assert_nothing_reported(result)
+
+
+def _assert_nothing_reported(result):
     assert np.isnan(result.reduced_chi_squared)
     assert result.quality_flag == "unknown"
     assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
@@ -202,3 +208,204 @@ def test_static_fit_keeps_the_row_count():
         execution_time=0.0,
     )
     assert result.reduced_chi_squared == pytest.approx(10 / 8)
+
+
+# --- Out-of-core and the wrapper's per-point stratified branch -----------------
+#
+# Both objectives keep a row with a tiny sigma, so the count is the rows that
+# carry a residual: off the diagonal with a sigma that is not +inf. nlsq rejects a
+# non-finite sigma, so only the out-of-core loop can see +inf.
+
+
+def _residual_sigma(*, inf=False):
+    """Heteroscedastic sigma with one cell at the 1e-10 floor, optionally +inf cells.
+
+    The other cells are close to the floor so the covariance stays well-posed.
+    """
+    sigma = np.full((_N_PHI, _N_T, _N_T), 1e-9)
+    sigma[:, ::2] = 2e-9
+    sigma[2, 1, 6] = 1e-10
+    if inf:
+        sigma[0, 0, 1:4] = np.inf
+        sigma[1, 3, 3] = np.inf  # diagonal: not subtracted twice
+    return sigma
+
+
+def _carried_rows(sigma):
+    off_diagonal = ~np.eye(sigma.shape[-1], dtype=bool)[None]
+    return int(np.count_nonzero(off_diagonal & ~np.isposinf(sigma)))
+
+
+def _wrapper_inputs(mode, sigma, extra_optimization):
+    n_phi, n_t = sigma.shape[:2]
+    raw = _synthetic_data(mode, n_t=n_t, n_phi=n_phi)
+    t = np.arange(1, n_t + 1) * DT
+    data = types.SimpleNamespace(
+        phi=np.asarray(raw["phi"]),
+        t1=t,
+        t2=t,
+        g2=np.asarray(raw["g2"]),
+        sigma=sigma,
+        q=Q,
+        L=L,
+        dt=DT,
+    )
+    config = ConfigManager(
+        config_override=_config(mode, extra_top={"optimization": extra_optimization})
+    )
+    physical = list(_PHYSICAL_BY_MODE[mode].values())
+    return data, config, physical
+
+
+def _per_point_fit(monkeypatch, mode, per_angle_mode, sigma):
+    """Fit through the wrapper's per-point stratified branch; keep the solver pcov."""
+    data, config, physical = _wrapper_inputs(
+        mode,
+        sigma,
+        {
+            "stratification": {"enabled": True, "target_chunk_size": 100},
+            "nlsq": {"anti_degeneracy": {"per_angle_mode": per_angle_mode}},
+        },
+    )
+    solver_pcov = []
+    for name in ("curve_fit", "curve_fit_large"):
+        original = getattr(wrapper_module, name)
+
+        def spy(*args, _original=original, **kwargs):
+            out = _original(*args, **kwargs)
+            solver_pcov.append(np.asarray(out[1]))
+            return out
+
+        monkeypatch.setattr(wrapper_module, name, spy)
+    per_point = []
+    build = wrapper_module.NLSQWrapper._create_residual_function
+
+    def build_spy(self, data, *args, **kwargs):
+        per_point.append(hasattr(data, "phi_flat"))
+        return build(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_create_residual_function", build_spy)
+    truth = np.array([0.3, 1.0, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+    result = wrapper_module.NLSQWrapper().fit(
+        data,
+        config,
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        analysis_mode=mode,
+    )
+    assert per_point == [True]
+    return result, solver_pcov[-1]
+
+
+@pytest.mark.parametrize("per_angle_mode", ["individual", "averaged"])
+def test_per_point_branch_counts_the_rows_that_carry_a_residual(monkeypatch, per_angle_mode):
+    sigma = _residual_sigma()
+    n_carried, n_data = _carried_rows(sigma), sigma.size
+    n_physical = len(TRUE_PHYSICAL_LAMINAR)
+
+    result, solver_pcov = _per_point_fit(monkeypatch, "laminar_flow", per_angle_mode, sigma)
+
+    assert result.reduced_chi_squared * (n_carried - _N_PARAMS) == pytest.approx(
+        result.chi_squared, rel=1e-12
+    )
+    # nlsq scaled its pcov on every row and on the solver's parameter count.
+    factor = (n_data - solver_pcov.shape[0]) / (n_carried - _N_PARAMS)
+    np.testing.assert_allclose(
+        result.covariance[-n_physical:, -n_physical:],
+        solver_pcov[-n_physical:, -n_physical:] * factor,
+        rtol=1e-12,
+    )
+    # The count does not touch the solve.
+    monkeypatch.setattr(wrapper_module, "count_residual_rows", lambda *a, **k: n_data)
+    other, _ = _per_point_fit(monkeypatch, "laminar_flow", per_angle_mode, sigma)
+    np.testing.assert_array_equal(other.parameters, result.parameters)
+
+
+def test_per_point_branch_without_degrees_of_freedom_reports_nothing(monkeypatch):
+    sigma = np.full((5, 2, 2), 0.01)  # 20 rows, 10 off the diagonal, 17 parameters
+    sigma[:, 0] = 0.02
+
+    result, _ = _per_point_fit(monkeypatch, "laminar_flow", "individual", sigma)
+
+    _assert_nothing_reported(result)
+
+
+def test_static_per_point_fit_keeps_the_row_count(monkeypatch):
+    sigma = _residual_sigma()  # diagonal rows are in this count
+    n_params = 2 * _N_PHI + len(_PHYSICAL_BY_MODE["static_anisotropic"])
+
+    result, _ = _per_point_fit(monkeypatch, "static_anisotropic", "individual", sigma)
+
+    assert result.reduced_chi_squared * (sigma.size - n_params) == pytest.approx(
+        result.chi_squared, rel=1e-12
+    )
+
+
+def _ooc_fit(monkeypatch, mode, sigma):
+    """Run the real out-of-core loop and route; keep the last (J^T J)^-1."""
+    data, config, physical = _wrapper_inputs(mode, sigma, {"max_iterations": 3})
+    inverses = []
+    original = out_of_core._inverse_normal_matrix
+
+    def spy(matrix, count):
+        inverses.append(original(matrix, count))
+        return inverses[-1]
+
+    monkeypatch.setattr(out_of_core, "_inverse_normal_matrix", spy)
+    truth = np.array([*[0.3] * _N_PHI, *[1.0] * _N_PHI, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+    result = run_out_of_core_route(
+        stratified_data=None,
+        data=data,
+        per_angle_scaling=True,
+        physical_param_names=list(_PHYSICAL_BY_MODE[mode]),
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        logger=logging.getLogger(__name__),
+        config=config,
+        analysis_mode=AnalysisMode(mode),
+        n_points=data.g2.size,
+        n_phi=_N_PHI,
+        resolved_physical=None,
+        start_time=time.time(),
+        strategy_reason="forced",
+        recovery_tag="out_of_core_delegation",
+    )
+    return result, inverses[-1] if inverses else None
+
+
+def test_out_of_core_counts_the_rows_that_carry_a_residual(monkeypatch):
+    sigma = _residual_sigma(inf=True)
+    n_carried = _carried_rows(sigma)
+
+    result, inverse = _ooc_fit(monkeypatch, "laminar_flow", sigma)
+
+    assert result.reduced_chi_squared * (n_carried - _N_PARAMS) == pytest.approx(
+        result.chi_squared, rel=1e-12
+    )
+    np.testing.assert_allclose(result.covariance, result.reduced_chi_squared * inverse, rtol=1e-12)
+    # The count does not touch the solve.
+    monkeypatch.setattr(out_of_core, "count_residual_rows", lambda *a, **k: sigma.size)
+    other, _ = _ooc_fit(monkeypatch, "laminar_flow", sigma)
+    np.testing.assert_array_equal(other.parameters, result.parameters)
+
+
+def test_out_of_core_without_degrees_of_freedom_reports_nothing(monkeypatch):
+    sigma = np.full((_N_PHI, _N_T, _N_T), np.inf)
+    sigma[:, 0, 1:4] = 0.01
+
+    result, _ = _ooc_fit(monkeypatch, "laminar_flow", sigma)
+
+    _assert_nothing_reported(result)
+
+
+def test_static_out_of_core_fit_keeps_the_row_count(monkeypatch):
+    sigma = _residual_sigma(inf=True)
+    n_params = 2 * _N_PHI + len(_PHYSICAL_BY_MODE["static_anisotropic"])
+
+    result, _ = _ooc_fit(monkeypatch, "static_anisotropic", sigma)
+
+    assert result.reduced_chi_squared * (sigma.size - n_params) == pytest.approx(
+        result.chi_squared, rel=1e-12
+    )
