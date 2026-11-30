@@ -47,7 +47,6 @@ from typing import Any, TypeVar
 
 import numpy as np
 
-from xpcsjax.core.physics_utils import config_time_step, resolve_time_step
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import sigma_on_data_grid
 
@@ -273,8 +272,7 @@ def fit_nlsq_jax(
         - 'wavevector_q_list': q-vector array (first element extracted as scalar 'q')
         - 'sigma': (optional) uncertainty array, defaults to 0.01 * ones_like(g2)
         - 'L': (optional) stator-rotor gap (rheology) or sample-detector distance (standard XPCS), defaults to config value or 2000000 Å (200 µm, typical rheology-XPCS gap)
-        - 'dt': (optional) time step; defaults to the configured value, else the
-          spacing of 't1'
+        - 'dt': (optional) time step, defaults to config value or None
 
         **Format 2 (Direct format)**:
         - 'phi': phi angle array
@@ -348,7 +346,6 @@ def fit_nlsq_jax(
 
     # Track whether sigma was provided or auto-generated (affects chi-squared interpretation)
     _sigma_is_default = isinstance(data, dict) and "sigma" not in data
-    data = _data_with_time_step(data, config)
 
     # ==========================================================================
     # Global Optimization Selection
@@ -912,13 +909,6 @@ def _normalize_data_to_object(data: Any, config: Any, logger: Any) -> Any:
         return data_obj
     _ensure_positive_sigma(data)
     return data
-
-
-def _data_with_time_step(data: Any, config: Any) -> Any:
-    """Return ``data`` carrying ``dt``, so one fit derives and warns only once."""
-    if not isinstance(data, dict) or data.get("dt") is not None or "t1" not in data:
-        return data
-    return {**data, "dt": resolve_time_step(config_time_step(config), data["t1"])}
 
 
 def _data_with_sigma_on_grid(data: dict[str, Any]) -> dict[str, Any]:
@@ -1603,7 +1593,7 @@ def fit_nlsq_multistart(
 
     # Validate data
     _validate_data(data)
-    data = _data_with_time_step(_data_with_sigma_on_grid(data), config)
+    data = _data_with_sigma_on_grid(data)
 
     # Get analysis mode and parameter setup
     analysis_mode = _get_analysis_mode(config)
@@ -1904,7 +1894,7 @@ def fit_nlsq_cmaes(
 
     # Validate data
     _validate_data(data)
-    data = _data_with_time_step(_data_with_sigma_on_grid(data), config)
+    data = _data_with_sigma_on_grid(data)
 
     # Get analysis mode and parameter setup
     analysis_mode = _get_analysis_mode(config)
@@ -2381,10 +2371,18 @@ def fit_nlsq_cmaes(
         # datasets with more unique lag times (see model_for_cmaes below).
         t1_time_grid = jnp.asarray(t1)
 
-        # data['dt'] is the caller's override, else the configured or derived
-        # step that _data_with_time_step put there.
+        # dt: honor a caller-supplied data['dt'] override first (a documented
+        # per-call override, honored on the fit_nlsq_jax path via
+        # _normalize_data_to_object), falling back to config's
+        # analyzer_parameters.dt or the 0.1 default. Self-contained (does not
+        # depend on any dt resolution earlier in this function) so this block
+        # is correct regardless of what else in this function does or doesn't
+        # also resolve dt.
         config_dict = config.config if hasattr(config, "config") else config
-        dt_val = resolve_time_step(data.get("dt"), data["t1"])
+        dt_val = data.get("dt")
+        if dt_val is None:
+            dt_val = config_dict.get("analyzer_parameters", {}).get("dt", 0.1)
+        dt_val = float(dt_val)
 
         # Get L: honor a caller-supplied data['L'] override first (same
         # resolution order as dt / fit_nlsq_jax's data -> analyzer_parameters

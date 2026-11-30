@@ -108,12 +108,6 @@ def _plot_simulated_from_config(
 
     # Pull physical scalars from the merged config for the model call.
     cfg = config_manager.config or {}
-    if data is not None and data.get("t1") is not None:
-        # Function-local: physics_utils loads JAX.
-        from xpcsjax.core.physics_utils import config_with_time_step
-
-        # Loaded data: a missing dt comes from its time axis, as in the fit.
-        cfg = config_with_time_step(cfg, data)
     analyzer = cfg.get("analyzer_parameters", {}) or {}
     temporal = cfg.get("temporal", {}) or {}
     # The model itself falls back to the top-level ``scattering`` section

@@ -16,7 +16,6 @@ import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.core.jax_backend import compute_g2_scaled
-from xpcsjax.core.physics_utils import resolve_time_step
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -360,8 +359,7 @@ def compute_theoretical_fits(
     data : dict[str, Any]
         Experimental data with ``phi_angles_list``, ``c2_exp``, ``t1``, ``t2``.
     metadata : dict[str, Any]
-        Metadata with ``L``, ``q`` and optionally ``dt`` for theoretical
-        computation. A missing ``dt`` is derived from the spacing of ``t1``.
+        Metadata with ``L``, ``dt``, ``q`` for theoretical computation.
     analysis_mode : AnalysisMode | None, optional
         Optional analysis-mode override.
     include_solver_surface : bool, optional
@@ -386,8 +384,8 @@ def compute_theoretical_fits(
     Raises
     ------
     ValueError
-        If ``q`` is missing from metadata, ``dt`` is missing and cannot be
-        derived from ``t1``, or the parameter count is invalid.
+        If ``dt`` or ``q`` is missing from metadata, or the parameter count is
+        invalid.
 
     Notes
     -----
@@ -432,7 +430,18 @@ def compute_theoretical_fits(
 
     # Extract metadata
     L = metadata["L"]
-    dt = resolve_time_step(metadata.get("dt"), t1)
+    dt_value = metadata.get("dt")
+    if dt_value is not None:
+        dt = float(dt_value)
+    else:
+        # dt is required for the J(t1,t2) numerical integration used by
+        # compute_g2_scaled().  A wrong dt produces incorrect theory curves and
+        # misleading post-fit visualisations.  Raise rather than silently fall
+        # back to an arbitrary 0.1 s default.
+        raise ValueError(
+            "dt (frame exposure time) is required for compute_theoretical_fits() "
+            "but was not found in metadata. Pass metadata with a valid 'dt' key."
+        )
     q = metadata["q"]
 
     if q is None:

@@ -105,11 +105,6 @@ def _save_fit_comparison_only(
     if c2_exp.ndim == 2:
         c2_exp = c2_exp[np.newaxis, ...]
 
-    # Function-local: physics_utils loads JAX.
-    from xpcsjax.core.physics_utils import config_with_time_step
-
-    cfg = config_with_time_step(cfg, data)  # a missing dt comes from the data
-
     t1_arr = np.asarray(t1, dtype=np.float64) if t1 is not None else None
     t2_arr = np.asarray(t2, dtype=np.float64) if t2 is not None else None
 

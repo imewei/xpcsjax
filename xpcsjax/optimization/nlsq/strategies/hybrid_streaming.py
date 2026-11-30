@@ -928,13 +928,11 @@ def fit_with_stratified_hybrid_streaming(
         PI,
         calculate_diffusion_coefficient,
         calculate_shear_rate,
-        resolve_time_step,
         safe_sinc,
         trapezoid_cumsum,
     )
 
     # Pre-compute physics factors
-    dt = resolve_time_step(dt, t1_unique)
     wavevector_q_squared_half_dt = 0.5 * (q**2) * dt
     sinc_prefactor = 0.5 / PI * q * L * dt
 

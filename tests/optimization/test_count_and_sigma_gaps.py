@@ -1,6 +1,5 @@
 """Parameter counts, per-row sigma, dropped chunks, the time step and sigma uniformity."""
 
-import copy
 import logging
 import threading
 import time
@@ -14,9 +13,6 @@ from nlsq import CurveFit
 from nlsq.result.optimize_warning import OptimizeWarning
 
 from tests.optimization import _hybrid_streaming_fixtures as small
-from tests.optimization._heterodyne_fixtures import (
-    make_cfgmgr_and_data,
-)
 from tests.optimization.test_fixed_parameters_integration import (
     _PHYSICAL_BY_MODE,
     DT,
@@ -32,17 +28,11 @@ from tests.optimization.test_observed_row_count import (
     _residual_sigma,
     _wrapper_inputs,
 )
-from xpcsjax.cli.plot_families import simulated
-from xpcsjax.cli.plot_families.postfit import _save_fit_comparison_only
 from xpcsjax.config import ConfigManager
 from xpcsjax.config.parameter_registry import AnalysisMode
-from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
 from xpcsjax.optimization.nlsq import core as core_module
-from xpcsjax.optimization.nlsq import fit_nlsq
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
-from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
-from xpcsjax.optimization.nlsq.fit_computation import compute_theoretical_fits
 from xpcsjax.optimization.nlsq.multistart import (
     MultiStartConfig,
     MultiStartResult,
@@ -59,8 +49,6 @@ from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
     create_stratified_chunks,
 )
 from xpcsjax.optimization.nlsq.wrapper_out_of_core_route import run_out_of_core_route
-from xpcsjax.service.fit_quality import compute_fit_quality
-from xpcsjax.viz import nlsq_plots
 
 # --- Out-of-core: one parameter count with a fixed parameter ------------------
 
@@ -557,53 +545,8 @@ def test_multistart_does_not_raise_when_every_start_only_dropped_chunks():
     assert result.to_optimization_result().convergence_status == "partial"
 
 
-# --- One time-step rule when dt is missing ------------------------------------
-
-_STEP = 0.25  # neither of the removed 0.001 and 0.1 fallbacks
-
-
 class _Captured(BaseException):
     """Stops a fit once the value under test is known."""
-
-
-def _warned(caplog):
-    return [r.getMessage() for r in caplog.records if "dt is missing" in r.getMessage()]
-
-
-def test_resolve_time_step_rule(caplog):
-    from xpcsjax.core.physics_utils import resolve_time_step
-
-    t = np.array([0.6, 0.2, 0.4, 0.2])  # unsorted, repeated
-    assert resolve_time_step(0.5, t) == 0.5 and not _warned(caplog)
-    assert resolve_time_step(None, t) == pytest.approx(0.2)
-    assert len(_warned(caplog)) == 1 and "not uniform" not in _warned(caplog)[0]
-    # Non-uniform: the smallest spacing, and the warning says so.
-    assert resolve_time_step(None, np.array([0.1, 0.2, 0.5])) == pytest.approx(0.1)
-    assert "not uniform" in _warned(caplog)[-1]
-    for bad in (None, np.array([]), np.array([0.1, 0.1]), np.array([0.1, np.nan])):
-        with pytest.raises(ValueError, match="dt is missing"):
-            resolve_time_step(None, bad)
-    for dt in (0.0, -1.0, np.inf, np.nan):
-        with pytest.raises(ValueError, match="dt must be"):
-            resolve_time_step(dt, t)
-
-
-def _timed_inputs(dt):
-    """Wrapper inputs on a ``_STEP`` axis; ``dt`` is on the data or nowhere."""
-    data, config, physical = _wrapper_inputs(
-        "laminar_flow",
-        np.full((3, 20, 20), 0.01),
-        {"nlsq": {"anti_degeneracy": {"per_angle_mode": "individual"}}},
-    )
-    assert "dt" not in str(sorted(config.config.get("analyzer_parameters", {})))
-    assert "experimental_data" not in config.config
-    data.t1 = data.t2 = np.arange(1, 21) * _STEP
-    data.dt = dt
-    if dt is None:
-        del data.dt
-    truth = np.array([*[0.3] * 3, *[1.0] * 3, *physical])
-    width = 0.5 * np.abs(truth) + 1e-3
-    return data, config, truth, (truth - width, truth + width)
 
 
 def _as_dict(data):
@@ -619,255 +562,6 @@ def _as_dict(data):
     if hasattr(data, "dt"):
         raw["dt"] = data.dt
     return raw
-
-
-def _stratified_residuals(dt, *, jitted):
-    data = _tagged([0.0, 45.0, 90.0])
-    data.t1 = data.t2 = np.arange(1, _N_T + 1) * _STEP
-    data.dt = dt
-    chunked = create_stratified_chunks(_stratify(data), 20)
-    names = list(_PHYSICAL_BY_MODE["laminar_flow"])
-    params = np.array([*[0.3] * 6, *_PHYSICAL_BY_MODE["laminar_flow"].values()])
-    if jitted:
-        return np.asarray(StratifiedResidualFunctionJIT(chunked, True, names)(params))
-    eager = create_stratified_residual_function(
-        stratified_data=chunked,
-        per_angle_scaling=True,
-        physical_param_names=names,
-        logger=None,
-        validate=False,
-    )
-    return np.asarray(eager(params))
-
-
-def _route_out_of_core(dt):
-    data, config, truth, bounds = _timed_inputs(dt)
-    result = run_out_of_core_route(
-        stratified_data=None,
-        data=data,
-        per_angle_scaling=True,
-        physical_param_names=list(_PHYSICAL_BY_MODE["laminar_flow"]),
-        initial_params=truth * 1.02,
-        bounds=bounds,
-        logger=logging.getLogger(__name__),
-        config=config,
-        analysis_mode=AnalysisMode("laminar_flow"),
-        n_points=data.g2.size,
-        n_phi=3,
-        resolved_physical=None,
-        start_time=time.time(),
-        strategy_reason="forced",
-        recovery_tag="out_of_core_delegation",
-    )
-    return np.asarray(result.parameters)
-
-
-def _route_wrapper(dt):
-    data, config, _, _ = _timed_inputs(dt)
-    # The wrapper takes the compact [contrast, offset, *physical] vector.
-    truth = np.array([0.3, 1.0, *_PHYSICAL_BY_MODE["laminar_flow"].values()])
-    width = 0.5 * np.abs(truth) + 1e-3
-    result = wrapper_module.NLSQWrapper().fit(
-        data,
-        config,
-        initial_params=truth * 1.02,
-        bounds=(truth - width, truth + width),
-        analysis_mode="laminar_flow",
-    )
-    assert getattr(data, "dt", None) == dt  # the caller's object is untouched
-    return np.asarray(result.parameters)
-
-
-def _route_adapter(dt):
-    data, config, truth, bounds = _timed_inputs(dt)
-    result = NLSQAdapter().fit(
-        data,
-        config,
-        initial_params=truth * 1.02,
-        bounds=bounds,
-        analysis_mode=AnalysisMode("laminar_flow"),
-    )
-    return np.asarray(result.parameters)
-
-
-def _route_fit(dt, **nlsq):
-    data, config, _, _ = _timed_inputs(dt)
-    config.config["optimization"]["nlsq"].update(nlsq)
-    raw = _as_dict(data)
-    keys = set(raw)
-    result = fit_nlsq_jax(raw, config)
-    assert set(raw) == keys
-    return np.asarray(result.parameters)
-
-
-def _route_multistart(dt):
-    multi_start = {"enable": True, "n_starts": 2, "n_workers": 1}
-    return _route_fit(dt, multi_start=multi_start)
-
-
-_ROUTES = {
-    "jit": lambda dt: _stratified_residuals(dt, jitted=True),
-    "eager": lambda dt: _stratified_residuals(dt, jitted=False),
-    "out_of_core": _route_out_of_core,
-    "wrapper": _route_wrapper,
-    "adapter": _route_adapter,
-    "fit": _route_fit,
-    "multistart": _route_multistart,
-}
-
-
-@pytest.mark.parametrize("route", sorted(_ROUTES))
-def test_every_route_derives_the_same_time_step(caplog, route):
-    given = _ROUTES[route](_STEP)
-    assert not _warned(caplog)
-    derived = _ROUTES[route](None)
-
-    np.testing.assert_allclose(derived, given, rtol=1e-8)
-    assert len(_warned(caplog)) == 1
-
-
-def test_cmaes_derives_the_time_step(monkeypatch, caplog):
-    def model_at_start(self, model_func, xdata, p0, **kwargs):
-        raise _Captured(np.asarray(model_func(xdata, *p0)))
-
-    monkeypatch.setattr(core_module.CMAESWrapper, "_run_nlsq_refinement", model_at_start)
-    models = []
-    for dt in (_STEP, None):
-        data, config, _, _ = _timed_inputs(dt)
-        config.config["optimization"]["nlsq"]["cmaes"] = {"enable": True, "auto_select": False}
-        with pytest.raises(_Captured) as seen:
-            core_module.fit_nlsq_cmaes(_as_dict(data), config)
-        models.append(seen.value.args[0])
-        assert len(_warned(caplog)) == (dt is None)
-
-    np.testing.assert_allclose(models[1], models[0], rtol=1e-12)
-
-
-def test_two_component_fit_derives_dt_from_the_data(monkeypatch, caplog):
-    config, data = make_cfgmgr_and_data(3, 12)
-    del config.config["analyzer_parameters"]["dt"]
-    data["t1"] = np.arange(12) * _STEP
-    original = HeterodyneModel.from_config.__func__
-
-    def stop(cls, cfg):
-        raise _Captured(original(cls, cfg).dt)
-
-    monkeypatch.setattr(HeterodyneModel, "from_config", classmethod(stop))
-    with pytest.raises(_Captured) as seen:
-        fit_nlsq(data, config)
-
-    assert seen.value.args[0] == pytest.approx(_STEP)
-    assert len(_warned(caplog)) == 1
-    assert "dt" not in config.config["analyzer_parameters"]
-
-
-def test_two_component_model_keeps_its_default_and_a_fit_passes_dt():
-    from xpcsjax.core.physics_utils import config_with_time_step
-
-    config, data = make_cfgmgr_and_data(3, 12)
-    bare = copy.deepcopy(config.config)
-    del bare["analyzer_parameters"]["dt"]
-    # No fit data: the public constructor keeps its default.
-    assert HeterodyneModel.from_config(bare).dt == 1.0
-
-    filled = config_with_time_step(bare, {"t1": np.arange(12) * _STEP})
-    assert HeterodyneModel.from_config(filled).dt == pytest.approx(_STEP)
-    assert config_with_time_step(filled, {"t1": np.arange(12.0)}) is filled
-
-    assert config_with_time_step(bare, data) is bare  # no dt and no axis here
-    with pytest.raises(ValueError, match="dt is missing"):
-        config_with_time_step(bare, {"t1": np.array([_STEP])})
-
-
-@pytest.mark.parametrize("data_given", [True, False])
-def test_simulated_plot_takes_dt_from_loaded_data_only(monkeypatch, tmp_path, data_given):
-    config, data = make_cfgmgr_and_data(3, 12)
-    del config.config["analyzer_parameters"]["dt"]
-    data["t1"] = np.arange(12) * _STEP
-
-    def stop(model, params, phi, t1, t2, **kwargs):
-        raise _Captured(kwargs["dt"])
-
-    monkeypatch.setattr(simulated, "_evaluate_model_c2", stop)
-    with pytest.raises(_Captured) as seen:
-        simulated._plot_simulated_from_config(
-            config, 0.3, 1.0, "0", tmp_path, data if data_given else None
-        )
-
-    # From a config alone the previous default stays.
-    assert seen.value.args[0] == pytest.approx(_STEP if data_given else 1.0)
-
-
-def _after_fit_inputs(mode):
-    """A config without ``dt``, its fit data on the ``_STEP`` axis, and a result."""
-    if mode == "two_component":
-        config, data = make_cfgmgr_and_data(3, 12)
-        del config.config["analyzer_parameters"]["dt"]
-        data["t1"] = data["t2"] = np.arange(12) * _STEP
-        # The result plots require a gap in every mode.
-        config.config["analyzer_parameters"]["geometry"] = {"stator_rotor_gap": L}
-        n_params = len(config.get_model().parameter_names) + 6
-    else:
-        timed, config, truth, _ = _timed_inputs(None)
-        config.config["analyzer_parameters"] = {
-            "scattering": {"wavevector_q": Q},
-            "geometry": {"stator_rotor_gap": L},
-        }
-        data = _as_dict(timed)
-        n_params = truth.size
-    result = types.SimpleNamespace(
-        parameters=np.ones(n_params), reduced_chi_squared=1.0, nlsq_diagnostics={}
-    )
-    return config, data, result
-
-
-@pytest.mark.parametrize("mode", ["laminar_flow", "two_component"])
-@pytest.mark.parametrize("view", ["fit_quality", "result_plots", "comparison_plots"])
-def test_views_of_a_fit_derive_dt_from_its_data(monkeypatch, caplog, tmp_path, view, mode):
-    config, data, result = _after_fit_inputs(mode)
-
-    def stop(model, result, data, config, *args, **kwargs):
-        raise _Captured(config["analyzer_parameters"]["dt"])
-
-    monkeypatch.setattr(nlsq_plots, "_evaluate_c2_per_angle", stop)
-    calls = {
-        "fit_quality": lambda: compute_fit_quality(result, data, config),
-        "result_plots": lambda: nlsq_plots.generate_nlsq_plots(
-            config.get_model(), result, data, config, tmp_path, parallel=False
-        ),
-        "comparison_plots": lambda: _save_fit_comparison_only(config, data, result, tmp_path),
-    }
-    with pytest.raises(_Captured) as seen:
-        calls[view]()
-
-    assert seen.value.args[0] == pytest.approx(_STEP)
-    assert len(_warned(caplog)) == 1
-    assert "dt" not in config.config["analyzer_parameters"]  # caller's config untouched
-
-
-@pytest.mark.parametrize("n_times", [12, 1])
-def test_theoretical_fits_derive_dt_from_the_data(n_times):
-    t = np.arange(1, n_times + 1) * _STEP
-    data = {
-        "phi_angles_list": np.array([0.0, 90.0]),
-        "c2_exp": np.ones((2, n_times, n_times)),
-        "t1": t,
-        "t2": t,
-    }
-    physical = list(_PHYSICAL_BY_MODE["laminar_flow"].values())
-    result = types.SimpleNamespace(parameters=np.array([0.3, 0.3, 1.0, 1.0, *physical]))
-    metadata = {"L": L, "q": Q}
-    if n_times == 1:
-        with pytest.raises(ValueError, match="dt is missing"):
-            compute_theoretical_fits(result, data, metadata)
-        return
-
-    derived = compute_theoretical_fits(result, data, metadata)
-    given = compute_theoretical_fits(result, data, {**metadata, "dt": _STEP})
-
-    np.testing.assert_allclose(
-        derived["c2_theoretical_raw"], given["c2_theoretical_raw"], rtol=1e-12
-    )
 
 
 # --- Tiny heteroscedastic sigma -----------------------------------------------

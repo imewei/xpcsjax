@@ -20,7 +20,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from xpcsjax.core.physics_nlsq import compute_g2_scaled
-from xpcsjax.core.physics_utils import resolve_time_step
 from xpcsjax.utils.logging import get_logger
 
 
@@ -502,7 +501,14 @@ class StratifiedResidualFunction:
         for residual.py). The closures capture stable values (t1_unique, q, L, dt)
         while physical_params is passed as an explicit argument.
         """
-        dt_value = resolve_time_step(self._chunk_dt, np.asarray(self._t1_unique_global))
+        if self._chunk_dt is None:
+            self.logger.warning(
+                "StratifiedResidualFunction: dt not set (chunk_dt is None); "
+                "using dt=0.001 s as fallback. Physics factors may be incorrect."
+            )
+            dt_value = 0.001
+        else:
+            dt_value = self._chunk_dt
 
         # Per-angle scaling: physical_params, phi, contrast, offset all vary
         def _g2_per_angle(

@@ -20,19 +20,13 @@ Key Functions:
 - _create_time_integral_matrix_impl_jax: Trapezoidal cumulative integral matrix
 """
 
-from typing import Any
-
 import jax.numpy as jnp
-import numpy as np
 from jax import jit
 
 # safe_exp is canonical in math_primitives so the homodyne and heterodyne paths
 # cannot silently diverge on the overflow clip limit. Re-exported here for
 # backward compatibility with existing `from physics_utils import safe_exp`.
 from xpcsjax.core.math_primitives import safe_exp  # noqa: F401
-from xpcsjax.utils.logging import get_logger
-
-logger = get_logger(__name__)
 
 # Physical and mathematical constants
 PI = jnp.pi
@@ -294,96 +288,6 @@ def trapezoid_cumsum(values: jnp.ndarray) -> jnp.ndarray:
     trap_avg = 0.5 * (values[:-1] + values[1:])
     cumsum_trap = jnp.cumsum(trap_avg)
     return jnp.concatenate([jnp.array([0.0], dtype=values.dtype), cumsum_trap])
-
-
-# =============================================================================
-# TIME STEP
-# =============================================================================
-
-
-def resolve_time_step(dt: Any, t: Any) -> float:
-    """Return ``dt``, or the smallest spacing of the time axis ``t`` when missing.
-
-    Call once per fit and pass the value on: each derivation logs a warning.
-
-    Parameters
-    ----------
-    dt : float or None
-        The explicit time step (data or config); it wins when given.
-    t : array-like or None
-        Time axis. It may be unsorted, repeated or a meshgrid: its distinct
-        values are sorted. On a non-uniform axis the smallest spacing is used
-        and the warning says so, because no single step describes such an axis.
-
-    Raises
-    ------
-    ValueError
-        If ``dt`` is not positive and finite, or it is missing and ``t`` does
-        not hold at least two distinct, finite times.
-    """
-    if dt is not None:
-        dt = float(dt)
-        if not (np.isfinite(dt) and dt > 0):
-            raise ValueError(f"dt must be positive and finite, got {dt}")
-        return dt
-    times = np.empty(0) if t is None else np.unique(np.asarray(t, dtype=np.float64))
-    if times.size < 2 or not np.all(np.isfinite(times)):
-        raise ValueError(
-            "dt is missing and cannot be derived: the time axis needs at least "
-            "two distinct, finite times"
-        )
-    steps = np.diff(times)
-    step = float(steps.min())
-    note = ""
-    if steps.max() - step > 1e-3 * step:
-        note = f"; the axis is not uniform (spacings up to {steps.max():.6g}), so set dt"
-    logger.warning("dt is missing; derived dt=%.6g from the time axis spacing%s", step, note)
-    return step
-
-
-def config_time_step(config: Any) -> Any:
-    """Return the configured ``dt``, or None.
-
-    Looks, in order, in ``analyzer_parameters`` (flat, then its legacy
-    ``temporal`` block), ``temporal``, ``experimental_data`` and the top level.
-    ``config`` is a ``ConfigManager`` or its dict.
-    """
-    cfg = getattr(config, "config", config)
-    if not isinstance(cfg, dict):
-        return None
-    analyzer = cfg.get("analyzer_parameters")
-    analyzer = analyzer if isinstance(analyzer, dict) else {}
-    nested, temporal = analyzer.get("temporal"), cfg.get("temporal")
-    for section in (analyzer, nested, temporal, cfg.get("experimental_data"), cfg):
-        if isinstance(section, dict) and section.get("dt") is not None:
-            return section["dt"]
-    return None
-
-
-def config_with_time_step(config: dict[str, Any], data: Any) -> dict[str, Any]:
-    """Return ``config``, or a copy carrying the time step of ``data``.
-
-    For fits and for views computed from a fit's data. A configured ``dt``
-    (:func:`config_time_step`) wins; otherwise ``data["dt"]``, otherwise the
-    spacing of ``data["t1"]`` or ``data["t"]``. ``config`` is returned
-    unchanged when neither it nor ``data`` offers one: the caller's own rule
-    for a missing ``dt`` then applies.
-
-    Raises
-    ------
-    ValueError
-        If ``data`` has a time axis that no step can be derived from.
-    """
-    analyzer = config.get("analyzer_parameters") or {}
-    if analyzer.get("dt") is not None:
-        return config
-    dt = config_time_step(config)
-    if dt is None:
-        dt = data.get("dt")
-    t = data.get("t1", data.get("t"))
-    if dt is None and t is None:
-        return config
-    return {**config, "analyzer_parameters": {**analyzer, "dt": resolve_time_step(dt, t)}}
 
 
 # =============================================================================
