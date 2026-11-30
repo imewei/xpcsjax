@@ -69,7 +69,7 @@ def _masked_sigma():
     return sigma
 
 
-def _fit(monkeypatch, route, sigma, n_tile):
+def _fit(monkeypatch, route, sigma, n_tile, mode="laminar_flow"):
     """Run the real stratified route on a small dataset with every cell repeated."""
     anti_degeneracy, streaming, tag = _ROUTES[route]
     standard = StrategyDecision(
@@ -80,7 +80,7 @@ def _fit(monkeypatch, route, sigma, n_tile):
         reason="forced",
     )
     monkeypatch.setattr(wrapper_module, "select_nlsq_strategy", lambda *a, **k: standard)
-    raw = _synthetic_data("laminar_flow", n_t=_N_T, n_phi=_N_PHI)
+    raw = _synthetic_data(mode, n_t=_N_T, n_phi=_N_PHI)
     t = np.arange(1, _N_T + 1) * DT
     phi, t1, t2 = (np.tile(a.ravel(), n_tile) for a in np.meshgrid(raw["phi"], t, t, indexing="ij"))
     g2 = np.asarray(raw["g2"])
@@ -107,16 +107,16 @@ def _fit(monkeypatch, route, sigma, n_tile):
             "gauss_newton_max_iterations": 3,
         }
     config = ConfigManager(
-        config_override=_config("laminar_flow", extra_top={"optimization": {"nlsq": nlsq}})
+        config_override=_config(mode, extra_top={"optimization": {"nlsq": nlsq}})
     )
-    truth = np.array([0.3, 1.0, *TRUE_PHYSICAL_LAMINAR.values()])
+    truth = np.array([0.3, 1.0, *_PHYSICAL_BY_MODE[mode].values()])
     width = 0.5 * np.abs(truth) + 1e-3
     result = run_stratified_ls_route(
         wrapper_module.NLSQWrapper(),
         stratified_data=stratified,
         data=raw,
         per_angle_scaling=True,
-        analysis_mode=AnalysisMode.LAMINAR_FLOW,
+        analysis_mode=AnalysisMode(mode),
         config=config,
         initial_params=truth * 1.02,
         bounds=(truth - width, truth + width),
@@ -205,7 +205,18 @@ def _assert_nothing_reported(result):
     assert np.all(np.isnan(result.uncertainties))
 
 
-def test_static_fit_keeps_the_row_count():
+def test_static_stratified_fit_keeps_the_row_count(monkeypatch):
+    sigma, n_tile = _masked_sigma(), 3
+    n_params = 2 * _N_PHI + len(_PHYSICAL_BY_MODE["static_anisotropic"])
+
+    result = _fit(monkeypatch, "stratified", sigma, n_tile, mode="static_anisotropic")
+
+    assert result.reduced_chi_squared * (n_tile * sigma.size - n_params) == pytest.approx(
+        result.chi_squared, rel=1e-12
+    )
+
+
+def test_fit_result_without_an_observed_count_keeps_the_row_count():
     """The observed count is a laminar_flow rule; other callers pass nothing."""
     result = wrapper_module.NLSQWrapper()._create_fit_result(
         popt=np.ones(2),
