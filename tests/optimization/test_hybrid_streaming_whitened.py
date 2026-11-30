@@ -147,6 +147,16 @@ def test_dependent_columns_keep_the_start(n_rows, rate):
     np.testing.assert_array_equal(start, p0)
 
 
+def test_non_finite_data_keeps_the_start():
+    x, y = _data()
+    y = y.copy()
+    y[3] = np.nan
+    p0 = np.array([0.1, 1.0, 0.2])
+    start, used = hw.averaged_scaling_start(_model, x, y, p0, None, chunk_size=7)
+    assert not used
+    np.testing.assert_array_equal(start, p0)
+
+
 @pytest.mark.parametrize(
     "popt, start, end, reason",
     [
@@ -202,7 +212,8 @@ def test_covariance_matches_the_normal_equations():
     r = np.asarray(_full_residual(model, x, y)(p))
     expected = np.linalg.inv(J.T @ J) * (r @ r) / (len(y) - 5)
     # 40 = 3 * 13 + 1: the last chunk is a single row.
-    got = hw.data_covariance(model, x, y, np.asarray(p), n_params_effective=5, chunk_size=13)
+    got, why = hw.data_covariance(model, x, y, np.asarray(p), n_params_effective=5, chunk_size=13)
+    assert why is None
     np.testing.assert_allclose(got, expected, rtol=1e-8)
 
 
@@ -216,8 +227,16 @@ def _root_rate(x_batch, contrast, offset, rate):
     return jnp.squeeze(offset + contrast * jnp.sqrt(rate) * x[:, 1])
 
 
-@pytest.mark.parametrize("case", ["dependent", "non_finite", "infinite_jacobian", "too_few_rows"])
-def test_covariance_is_unknown_when_it_cannot_be_certified(case):
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("dependent", "rank-deficient Jacobian"),
+        ("non_finite", "non-finite Jacobian or cost"),
+        ("infinite_jacobian", "non-finite Jacobian or cost"),
+        ("too_few_rows", "too few rows"),
+    ],
+)
+def test_covariance_is_unknown_when_it_cannot_be_certified(case, reason):
     x, y = _noisy(5 if case == "too_few_rows" else 40)
     model = {"dependent": _summed, "infinite_jacobian": _root_rate}.get(case, _model)
     # At rate 0 _root_rate has finite values and a non-finite derivative.
@@ -225,8 +244,9 @@ def test_covariance_is_unknown_when_it_cannot_be_certified(case):
     if case == "non_finite":
         y = y.copy()
         y[0] = np.nan
-    got = hw.data_covariance(model, x, y, p, n_params_effective=5, chunk_size=13)
+    got, why = hw.data_covariance(model, x, y, p, n_params_effective=5, chunk_size=13)
     assert got.shape == (3, 3) and np.all(np.isnan(got))
+    assert why == reason
 
 
 def test_chunked_gradient_matches_half_the_cost():

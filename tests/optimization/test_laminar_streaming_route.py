@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import yaml
+from nlsq import HybridStreamingConfig
 from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
 
 import xpcsjax
@@ -111,6 +112,19 @@ def _spy_on_solver(monkeypatch):
     return calls
 
 
+def _spy_on_result(monkeypatch):
+    """Record what the wrapper hands its result builder."""
+    seen = {}
+    original = wrapper_module.NLSQWrapper._create_fit_result
+
+    def spy(self, *args, **kwargs):
+        seen.update(kwargs)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_create_fit_result", spy)
+    return seen
+
+
 def _assert_fitted_rows(call, sigma):
     """The solver saw every off-diagonal row above the sigma floor, once per tile."""
     x = np.asarray(call["data_source"][0]).astype(int)
@@ -192,6 +206,8 @@ def test_rows_below_the_sigma_floor_stay_out_of_fit_and_covariance(monkeypatch):
     (call,) = calls
     _assert_fitted_rows(call, sigma)
     assert covariance_rows == [len(call["data_source"][1])]
+    dropped = np.count_nonzero((sigma <= 1e-10) & ~np.eye(10, dtype=bool)[None]) * 4000
+    assert stream.streaming_diagnostics["n_rows_dropped_sigma"] == dropped > 0
     # No uncertainty comparison: on these tiled rows stratified subtracts each
     # excluded cell once, not once per row (#93), so its count is about 5% high.
     _assert_matches(stream, strat, uncertainties=False)
@@ -201,6 +217,8 @@ def test_shared_sigma_slab_weights_the_reported_chi_squared(monkeypatch):
     # No stratified reference: it mis-gathers a shared grid (see the spec's Limits).
     stream = _fit(monkeypatch, _uneven(1), n_phi=3)
     assert stream.recovery_actions == _STREAMED
+    # layer 3 is configured on, but adds no penalty on this route
+    assert stream.nlsq_diagnostics["regularization_active"] is False
     _assert_cost_is_reported(stream)
 
 
@@ -267,16 +285,47 @@ def test_unusable_result_falls_back_with_the_reason(monkeypatch, scale, cause):
     [
         (True, "Cost change below tolerance", "converged"),
         (False, "Maximum iterations reached", "max_iter"),
-        (False, "Phase failed", "failed"),
+        (False, "Gauss-Newton stalled", "failed"),
     ],
 )
 def test_status_reaches_the_result(monkeypatch, success, reason, status):
+    built = _spy_on_result(monkeypatch)
     _fake_optimizer(monkeypatch, _echo(success=success, convergence_reason=reason, status=0))
     result = _fit(monkeypatch, _uniform(3))
     assert result.recovery_actions == _STREAMED
+    assert built["n_params_effective"] == 2 * 3 + 6  # averaged; D_offset is fixed
     assert result.convergence_status == status
     assert result.streaming_diagnostics["convergence_reason"] == reason
     assert result.streaming_diagnostics["solver_status"] == 0
+
+
+def test_failed_phase_falls_back_with_the_solver_message(monkeypatch, caplog):
+    message = "Fell back to best known parameters (MemoryError: out of memory)"
+    _fake_optimizer(
+        monkeypatch,
+        _echo(success=False, convergence_reason="Phase failed", status=0, message=message),
+    )
+    result = _fit(monkeypatch, _uniform(3))
+    assert result.recovery_actions == _STRATIFIED
+    reason = result.device_info["fallback_reason"]
+    assert "RuntimeError" in reason and message in reason
+    (warning,) = [
+        r for r in caplog.records if "Hybrid streaming optimization failed" in r.getMessage()
+    ]
+    assert warning.exc_info is not None  # the traceback is logged
+
+
+def test_reduced_chi_squared_uses_the_covariance_parameter_count(monkeypatch):
+    def fail(**kwargs):
+        raise ValueError("no quantiles")
+
+    monkeypatch.setattr(hs, "_compute_quantile_per_angle_scaling", fail)
+    built = _spy_on_result(monkeypatch)
+    _fake_optimizer(monkeypatch, _echo(success=True))
+    result = _fit(monkeypatch, _uniform(3), anti_degeneracy={"per_angle_mode": "constant"})
+    assert result.recovery_actions == _STREAMED
+    # the pair is optimized after all, next to the six free physical parameters
+    assert built["n_params_effective"] == 2 + 6
 
 
 def test_dependent_parameters_report_unknown_uncertainties(monkeypatch):
@@ -291,7 +340,7 @@ def test_dependent_parameters_report_unknown_uncertainties(monkeypatch):
     assert result.recovery_actions == _STREAMED
     assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
     uncertainties = np.asarray(result.uncertainties)
-    assert np.isnan(uncertainties).any()
+    assert np.isnan(np.delete(uncertainties, [8, 10])).all()
     np.testing.assert_array_equal(uncertainties[[8, 10]], 0.0)  # D_offset, beta: fixed
 
 
@@ -354,13 +403,19 @@ def test_constant_mode_streams_the_stratified_frozen_scaling(monkeypatch, uneven
 
         monkeypatch.setattr(target, name, spy)
 
+    built = _spy_on_result(monkeypatch)
     record("streaming", hs, "_compute_quantile_per_angle_scaling")
     record("stratified", parameter_utils, "compute_quantile_per_angle_scaling")
     kwargs = {"anti_degeneracy": {"per_angle_mode": "constant"}}
     stream = _fit(monkeypatch, _uniform(3), **kwargs)
+    assert built["n_params_effective"] == 6  # frozen scaling; D_offset is fixed
     strat = _fit(monkeypatch, _uniform(3), route="stratified", **kwargs)
     assert stream.recovery_actions == _STREAMED
     assert stream.convergence_status == "converged"
+    physical = np.asarray(stream.uncertainties)[6:]  # D_offset is its third slot
+    free = np.delete(physical, 2)
+    assert np.all(np.isfinite(free) & (free > 0))
+    assert physical[2] == 0
     (call,) = calls
     _assert_fitted_rows(call, _uniform(3))
     for ours, theirs in zip(frozen["streaming"], frozen["stratified"], strict=True):
@@ -372,10 +427,31 @@ def test_constant_mode_streams_the_stratified_frozen_scaling(monkeypatch, uneven
     assert stream.chi_squared <= strat.chi_squared * (1 + 1e-8)
 
 
-def _direct(monkeypatch, *, mode="auto", bounds=None, names=None, extra_ad=None, hybrid=None):
+class _RecordingLogger(small._NullLogger):
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, msg, *args, **kwargs):
+        self.warnings.append(msg % args if args else msg)
+
+
+def _direct(
+    monkeypatch,
+    *,
+    mode="auto",
+    bounds=None,
+    names=None,
+    extra_ad=None,
+    hybrid=None,
+    reply=None,
+    logger=None,
+    sigma_edits=None,
+):
     """Call the strategy on a small dataset with a fake solver."""
     data, n_phi = small._laminar_dataset(n_phi=3, n_t=5)
     data.sigma = np.random.default_rng(7).uniform(0.01, 0.03, (n_phi, 5, 5))
+    for cell, value in (sigma_edits or {}).items():
+        data.sigma[cell] = value
     names = names or small._PHYSICAL_NAMES
     values = {
         "D0": 1000.0,
@@ -390,7 +466,7 @@ def _direct(monkeypatch, *, mode="auto", bounds=None, names=None, extra_ad=None,
     if bounds is None:  # ``names`` is always a prefix of the physical names
         full = small._constant_mode_initial_and_bounds(n_phi)[1]
         bounds = tuple(b[: 2 * n_phi + len(names)] for b in full)
-    seen = _fake_optimizer(monkeypatch, _echo())
+    seen = _fake_optimizer(monkeypatch, reply or _echo())
     monkeypatch.setattr(hs, "HYBRID_STREAMING_AVAILABLE", True)
     monkeypatch.setattr(hs, "HybridStreamingConfig", lambda **kw: kw)
     popt, _, info = hs.fit_with_stratified_hybrid_streaming(
@@ -399,7 +475,7 @@ def _direct(monkeypatch, *, mode="auto", bounds=None, names=None, extra_ad=None,
         physical_param_names=names,
         initial_params=p0,
         bounds=bounds,
-        logger=small._NullLogger(),
+        logger=logger or small._NullLogger(),
         hybrid_config=hybrid or {},
         anti_degeneracy_config={"per_angle_mode": mode, **(extra_ad or {})},
     )
@@ -426,10 +502,132 @@ def test_constant_mode_uses_the_widest_bounds_and_keeps_the_frozen_values(monkey
     assert popt[0] > upper[0]  # a per-angle clip would have moved it
 
 
-def test_averaged_start_is_labelled(monkeypatch):
+@pytest.mark.parametrize(
+    "rejected, method",
+    [(False, "weighted_least_squares_start"), (True, "quantile_estimation_averaged")],
+    ids=["kept", "rejected"],
+)
+def test_averaged_start_reaches_the_solver_and_is_labelled(monkeypatch, rejected, method):
+    quantiles, starts = [], []
+    quantile = hs._compute_quantile_per_angle_scaling
+    solve = whitened.averaged_scaling_start
+
+    def quantile_spy(**kwargs):
+        quantiles.append(quantile(**kwargs))
+        return quantiles[-1]
+
+    def start_spy(model_fn, x, y, params, bounds, **kwargs):
+        if rejected:
+            out = params.copy(), False
+        else:
+            out = solve(model_fn, x, y, params, bounds, **kwargs)
+        starts.append(out[0])
+        return out
+
+    monkeypatch.setattr(hs, "_compute_quantile_per_angle_scaling", quantile_spy)
+    monkeypatch.setattr(whitened, "averaged_scaling_start", start_spy)
     seen, _, info, _ = _direct(monkeypatch)
     assert seen["sigma"] is None
-    assert info["anti_degeneracy"]["averaged"]["method"] == "weighted_least_squares_start"
+    assert info["anti_degeneracy"]["averaged"]["method"] == method
+    (scaling,), (start,) = quantiles, starts
+    np.testing.assert_array_equal(seen["p0"], start)
+    fallback = [np.mean(scaling[0]), np.mean(scaling[1])]
+    if rejected:
+        np.testing.assert_allclose(seen["p0"][:2], fallback, rtol=1e-12)
+    else:
+        assert not np.allclose(seen["p0"][:2], fallback)
+
+
+def _bounds():
+    return tuple(b.copy() for b in small._constant_mode_initial_and_bounds(3)[1])
+
+
+def test_start_and_result_are_projected_onto_the_bounds(monkeypatch):
+    lower, upper = _bounds()
+    upper[7] = 0.4  # alpha, which starts at 0.5; index 3 in the solver's vector
+
+    def beyond(p0):
+        x = p0.copy()
+        x[3] = 5.0
+        return _echo(success=True)(x)
+
+    seen, popt, _, _ = _direct(monkeypatch, bounds=(lower, upper), reply=beyond)
+    assert seen["p0"][3] == 0.4
+    assert popt[7] == 0.4
+
+
+@pytest.mark.parametrize(
+    "mode, quantiles_fail, expected",
+    [("auto", False, 2 * 3 + 7), ("constant", False, 7), ("constant", True, 2 + 7)],
+    ids=["averaged", "constant", "constant_without_quantiles"],
+)
+def test_covariance_and_info_share_the_parameter_count(monkeypatch, mode, quantiles_fail, expected):
+    if quantiles_fail:
+
+        def fail(**kwargs):
+            raise ValueError("no quantiles")
+
+        monkeypatch.setattr(hs, "_compute_quantile_per_angle_scaling", fail)
+    counts = []
+    covariance = whitened.data_covariance
+
+    def spy(*args, **kwargs):
+        counts.append(kwargs["n_params_effective"])
+        return covariance(*args, **kwargs)
+
+    monkeypatch.setattr(whitened, "data_covariance", spy)
+    _, _, info, _ = _direct(monkeypatch, mode=mode)
+    assert counts == [expected]
+    assert info["n_params_effective"] == expected
+
+
+def test_custom_groups_with_layer_3_off_are_whitened(monkeypatch):
+    seen, _, info, _ = _direct(
+        monkeypatch,
+        extra_ad={"regularization": {"enable": False}},
+        hybrid={"group_variance_indices": [[0, 2]]},
+    )
+    assert seen["sigma"] is None
+    assert info["whitened"] is True
+
+
+def test_rows_dropped_for_sigma_are_reported(monkeypatch):
+    log = _RecordingLogger()
+    edits = {(0, 0, 1): 0.0, (1, 2, 3): np.inf}
+    _, _, info, _ = _direct(monkeypatch, sigma_edits=edits, logger=log)
+    assert info["hybrid_streaming_diagnostics"]["n_rows_dropped_sigma"] == 2
+    assert any("Dropped 2 rows (3.33%" in w for w in log.warnings)
+
+    clean = _RecordingLogger()
+    _, _, info, _ = _direct(monkeypatch, logger=clean)
+    assert info["hybrid_streaming_diagnostics"]["n_rows_dropped_sigma"] == 0
+    assert not any("Dropped" in w for w in clean.warnings)
+
+
+def test_unknown_covariance_log_names_the_reason(monkeypatch):
+    lower, upper = _bounds()
+    lower[9] = upper[9] = 0.0  # gamma_dot_t0 held at 0, so beta has no effect
+    log = _RecordingLogger()
+    _, _, info, _ = _direct(monkeypatch, bounds=(lower, upper), logger=log)
+    assert info["covariance_is_placeholder"] is True
+    (warning,) = [w for w in log.warnings if "covariance" in w]
+    assert "unknown (rank-deficient Jacobian)" in warning
+    assert "singular or non-positive" not in warning
+
+
+def test_the_streaming_optimizer_refuses_sigma():
+    """The premise of the other routes' fallback: NLSQ raises a ``RuntimeError``."""
+    x = np.linspace(0.0, 1.0, 8)
+    optimizer = AdaptiveHybridStreamingOptimizer(HybridStreamingConfig(enable_checkpoints=False))
+    with pytest.raises(NotImplementedError, match="sigma"):
+        optimizer.fit(
+            data_source=(x, x),
+            func=lambda x, a: a * x,
+            p0=np.ones(1),
+            sigma=np.ones(8),
+            verbose=0,
+        )
+    assert issubclass(NotImplementedError, RuntimeError)
 
 
 @pytest.mark.parametrize(
@@ -459,7 +657,7 @@ def test_other_routes_keep_the_flat_sigma(monkeypatch, case):
     x = np.asarray(seen["data_source"][0]).astype(int)
     np.testing.assert_array_equal(seen["data_source"][1], data.g2_flat)
     np.testing.assert_array_equal(seen["sigma"], data.sigma[x[:, 0], x[:, 1], x[:, 2]])
-    assert "convergence_status" not in info
+    assert "whitened" not in info and "convergence_status" not in info
 
 
 def _t2_on_its_own_axis(data):
@@ -516,6 +714,8 @@ def test_frozen_scaling_has_no_monitor(monkeypatch):
 
 
 def test_monitor_that_saw_nothing_is_not_reported(monkeypatch):
-    seen, _, info, _ = _direct(monkeypatch)
+    log = _RecordingLogger()
+    seen, _, info, _ = _direct(monkeypatch, logger=log)
     assert seen["callback"] is not None
     assert "gradient_monitor" not in info["anti_degeneracy"]
+    assert any("recorded no observation" in w for w in log.warnings)

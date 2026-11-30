@@ -388,7 +388,7 @@ def run_stratified_ls_route(
 
                 # Compute final residuals for result creation
                 residual_data = stratified_data
-                if "convergence_status" in info:  # only the whitened route sets it
+                if info.get("whitened"):
                     # The evaluator mis-gathers a sigma shared by all angles and
                     # masks every residual when sigma is None.
                     grid = getattr(stratified_data, "sigma", None)
@@ -470,7 +470,8 @@ def run_stratified_ls_route(
                     streaming_diagnostics=info.get("hybrid_streaming_diagnostics"),
                     stratification_diagnostics=stratification_diagnostics,
                     diagnostics_payload=None,
-                    n_params_effective=_hs_n_params_effective,
+                    # The whitened route publishes the count its covariance used.
+                    n_params_effective=info.get("n_params_effective", _hs_n_params_effective),
                     anti_degeneracy_info=info.get("anti_degeneracy"),
                     covariance_is_placeholder=_info_cov_placeholder(info),
                 )
@@ -506,7 +507,8 @@ def run_stratified_ls_route(
             except (ValueError, RuntimeError, MemoryError, OSError) as e:
                 logger.warning(
                     f"Hybrid streaming optimization failed: {e}\n"
-                    f"Falling back to stratified least-squares..."
+                    f"Falling back to stratified least-squares...",
+                    exc_info=True,
                 )
                 streaming_fallback_reason = f"hybrid streaming: {type(e).__name__}: {e}"
                 # Fall through to stratified least-squares

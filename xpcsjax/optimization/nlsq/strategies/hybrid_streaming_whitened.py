@@ -16,6 +16,7 @@ import numpy as np
 from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
 from xpcsjax.optimization.nlsq.data_prep import sigma_in_sorted_phi_order
+from xpcsjax.optimization.nlsq.results import ConvergenceStatus
 
 # A row is not observed if its sigma is at or below this floor, or not finite.
 _SIGMA_FLOOR = 1e-10
@@ -267,11 +268,11 @@ def check_streaming_result(popt: np.ndarray, start_cost: float, end_cost: float)
     Parameters
     ----------
     popt : np.ndarray
-        Fitted parameters.
+        The solver's vector, before projection onto the bounds.
     start_cost : float
         :func:`weighted_cost` at the start.
     end_cost : float
-        :func:`weighted_cost` at ``popt``.
+        :func:`weighted_cost` at the projected vector.
 
     Raises
     ------
@@ -294,7 +295,7 @@ def data_covariance(
     *,
     n_params_effective: int,
     chunk_size: int,
-) -> np.ndarray:
+) -> tuple[np.ndarray, str | None]:
     """Return the Gauss-Newton covariance of the data residual at ``params``.
 
     Parameters
@@ -314,10 +315,12 @@ def data_covariance(
 
     Returns
     -------
-    np.ndarray
+    covariance : np.ndarray
         ``(p, p)`` matrix ``inv(J.T @ J) * cost / (n - n_params_effective)``; all
         NaN (unknown) if the Jacobian or cost is non-finite, no degree of freedom
         is left, or the Jacobian is rank-deficient.
+    unknown_reason : str or None
+        Which of these made the matrix unknown; ``None`` if it was computed.
     """
     q = jnp.asarray(params, dtype=jnp.float64)
 
@@ -338,15 +341,17 @@ def data_covariance(
         jac, residual = np.asarray(jac), np.asarray(residual)
         # rank_deficient_covariance returns None for a non-finite matrix.
         if not np.isfinite(jac).all():
-            return unknown
+            return unknown, "non-finite Jacobian or cost"
         cost += float(residual @ residual)
         r_factor = np.linalg.qr(np.vstack([r_factor, jac]), mode="r")
-    if not np.isfinite(cost) or n <= n_params_effective:
-        return unknown
+    if not np.isfinite(cost):
+        return unknown, "non-finite Jacobian or cost"
+    if n <= n_params_effective:
+        return unknown, "too few rows"
     if rank_deficient_covariance(r_factor, cost=cost / 2, n_data=n, pair=None) is not None:
-        return unknown
+        return unknown, "rank-deficient Jacobian"
     inverse = np.linalg.inv(r_factor)
-    return inverse @ inverse.T * cost / (n - n_params_effective)
+    return inverse @ inverse.T * cost / (n - n_params_effective), None
 
 
 def half_cost_gradient(
@@ -390,7 +395,7 @@ def half_cost_gradient(
     return gradient
 
 
-def streaming_convergence_status(result: Mapping[str, Any]) -> str:
+def streaming_convergence_status(result: Mapping[str, Any]) -> ConvergenceStatus:
     """Return the status of an NLSQ streaming result.
 
     Parameters
@@ -401,7 +406,7 @@ def streaming_convergence_status(result: Mapping[str, Any]) -> str:
 
     Returns
     -------
-    str
+    ConvergenceStatus
         ``"converged"``, ``"max_iter"`` or ``"failed"``.
     """
     if result.get("success"):

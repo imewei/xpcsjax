@@ -504,7 +504,16 @@ def fit_with_stratified_hybrid_streaming(
     Raises
     ------
     RuntimeError
-        If ``AdaptiveHybridStreamingOptimizer`` is not available.
+        If ``AdaptiveHybridStreamingOptimizer`` is not available; on the
+        whitened route (see Notes), also if a solver phase failed or the result
+        is rejected (non-finite, or costlier than its start).
+    ValueError
+        If the data or configuration cannot be used, e.g. every point is on the
+        diagonal, or on the whitened route ``t1`` and ``t2`` do not share one
+        time axis or ``sigma`` does not fit the data grid.
+    NLSQNoObservationsError
+        On the whitened route, if no row is left to fit. It is not one of the
+        errors the wrapper's fallback catches.
 
     Notes
     -----
@@ -517,9 +526,11 @@ def fit_with_stratified_hybrid_streaming(
     ``laminar_flow`` with per-angle scaling in ``averaged`` or ``constant`` mode,
     and no custom ``group_variance_indices`` under L3, takes the whitened route:
     data and model are divided by sigma, no L5 weighting is applied, the result
-    is checked against the start's cost, and ``info["convergence_status"]`` is
-    set. L4 is fed by the solver callback and reported only if it observed
-    something; a frozen scaling builds no monitor.
+    is checked against the start's cost, and ``info["whitened"]``,
+    ``info["convergence_status"]`` and ``info["n_params_effective"]`` are set.
+    L3 adds no penalty there and is reported inactive. L4 is fed by the solver
+    callback and reported only if it observed something; a frozen scaling builds
+    no monitor.
     """
     if not HYBRID_STREAMING_AVAILABLE:
         raise RuntimeError(
@@ -1098,8 +1109,10 @@ def fit_with_stratified_hybrid_streaming(
     # apply the same non_diagonal_mask.
     sigma: np.ndarray | None = None
     inv_sigma: np.ndarray | None = None
+    n_rows_dropped_sigma = 0
     if whitened_route:
         # sigma stays None: the data are divided here and the model further below.
+        n_rows_in = len(y_data)
         x_data, y_data, inv_sigma = whitened.whiten_observations(
             x_data,
             y_data,
@@ -1111,6 +1124,13 @@ def fit_with_stratified_hybrid_streaming(
             ),
             chunk_size=chunk_size,
         )
+        n_rows_dropped_sigma = n_rows_in - len(y_data)
+        if n_rows_dropped_sigma:
+            logger.warning(
+                f"Dropped {n_rows_dropped_sigma:,} rows "
+                f"({100 * n_rows_dropped_sigma / n_rows_in:.2f}% of the off-diagonal rows) "
+                "whose sigma is at or below the floor or not finite"
+            )
     elif getattr(stratified_data, "sigma", None) is not None:
         sigma_3d = np.asarray(stratified_data.sigma, dtype=np.float64)
         # sigma_3d's axis-0 follows the RAW (loader-order) phi array, not the
@@ -1274,6 +1294,7 @@ def fit_with_stratified_hybrid_streaming(
 
     used_least_squares_start = False
     start_cost = end_cost = float("nan")
+    covariance_unknown_reason: str | None = None
     if whitened_route:
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
         if fit_bounds is not None:
@@ -1361,8 +1382,9 @@ def fit_with_stratified_hybrid_streaming(
                 # TRACED weight table (via `weights=`) so phi0 updates reach
                 # the jitted gradient. Passing the already sigma-divided
                 # residuals means sum(w * r**2) becomes sum(w * (r/sigma)**2)
-                # -- both layers combined, matching the sibling plain-path
-                # branch's optimizer.fit(sigma=sigma, ...).
+                # -- both layers combined. The plain branch differs: sigma is
+                # None on the whitened route; other routes pass it, NLSQ refuses
+                # it and the caller falls back.
                 assert shear_weighter_local is not None
                 weighted_loss = shear_weighter_local.apply_weights_to_loss(
                     residuals_sw, phi_indices_jax, weights=shear_w
@@ -1520,11 +1542,9 @@ def fit_with_stratified_hybrid_streaming(
                 gradient_monitor,
                 whitened.half_cost_gradient(active_model_fn, x_data, y_data, chunk_size=chunk_size),
             )
-        # Standard hybrid streaming optimization path. sigma (Finding #4,
-        # 2026-07-23 PR #15 review) is threaded through here to match
-        # heterodyne_hybrid_streaming.py's equivalent plain-path call --
-        # previously silently dropped despite the design spec's premise that
-        # this parity already held.
+        # Standard hybrid streaming optimization path. sigma is None on the
+        # whitened route; other routes pass it, NLSQ refuses it and the caller
+        # falls back.
         result = optimizer.fit(
             data_source=(x_data, y_data),
             func=active_model_fn,
@@ -1562,6 +1582,9 @@ def fit_with_stratified_hybrid_streaming(
     logger.info("=" * 80)
 
     if whitened_route:
+        # NLSQ returns, rather than raises, an exception from either of its phases.
+        if result.get("convergence_reason") == "Phase failed":
+            raise RuntimeError(f"streaming solver phase failed: {result.get('message')}")
         # Project once, so the cost, covariance and returned vector share one point.
         raw = np.asarray(result["x"], dtype=np.float64)
         result["x"] = raw if fit_bounds is None else np.clip(raw, *fit_bounds)
@@ -1570,15 +1593,15 @@ def fit_with_stratified_hybrid_streaming(
         )
         # The unprojected vector: projection turns an infinity into a bound.
         whitened.check_streaming_result(raw, start_cost, end_cost)
+        # One count for the covariance here and the wrapper's reduced chi-squared.
+        n_params_effective = 2 * n_phi + _n_phys_free if use_averaged_scaling else len(result["x"])
         # NLSQ's covariance counts input rows; replace it before it is finalized.
-        result["pcov"] = whitened.data_covariance(
+        result["pcov"], covariance_unknown_reason = whitened.data_covariance(
             active_model_fn,
             x_data,
             y_data,
             result["x"],
-            n_params_effective=(
-                2 * n_phi + _n_phys_free if use_averaged_scaling else len(result["x"])
-            ),
+            n_params_effective=n_params_effective,
             chunk_size=chunk_size,
         )
 
@@ -1602,10 +1625,14 @@ def fit_with_stratified_hybrid_streaming(
         result.get("covariance_is_placeholder", False) or _hs_cov_placeholder
     )
     if _hs_cov_placeholder and not result.get("covariance_is_placeholder", False):
+        if covariance_unknown_reason is not None:
+            problem = f"unknown ({covariance_unknown_reason})"
+        else:
+            problem = "absent" if _hs_raw_pcov is None else "singular or non-positive"
         logger.warning(
             "Hybrid-streaming covariance is %s; reporting NaN uncertainties "
             "(covariance_is_placeholder=True).",
-            "absent" if _hs_raw_pcov is None else "singular or non-positive",
+            problem,
         )
 
     # Restore fixed physical parameters into the full-length popt/pcov BEFORE
@@ -1778,7 +1805,9 @@ def fit_with_stratified_hybrid_streaming(
         "covariance_is_placeholder": covariance_is_placeholder_final,
     }
     if whitened_route:
-        # Never info["status"]: a failed phase returns 0, which the wrapper regrades.
+        info["whitened"] = True
+        info["n_params_effective"] = n_params_effective
+        # Never info["status"]: an iteration-limit stop returns 0, which the wrapper regrades.
         info["convergence_status"] = whitened.streaming_convergence_status(result)
         info["convergence_reason"] = result.get("convergence_reason")
         info["hybrid_streaming_diagnostics"] = {
@@ -1787,6 +1816,7 @@ def fit_with_stratified_hybrid_streaming(
             "convergence_reason": result.get("convergence_reason"),
             "weighted_cost": end_cost,
             "start_weighted_cost": start_cost,
+            "n_rows_dropped_sigma": n_rows_dropped_sigma,
         }
 
     # Add anti-degeneracy defense diagnostics
@@ -1833,7 +1863,8 @@ def fit_with_stratified_hybrid_streaming(
         }
     if hierarchical_optimizer is not None:
         info["anti_degeneracy"]["hierarchical"] = hierarchical_optimizer.get_diagnostics()
-    if adaptive_regularizer is not None:
+    # Its penalty is zero on the whitened route, so it is not reported as active there.
+    if adaptive_regularizer is not None and not whitened_route:
         info["anti_degeneracy"]["regularization"] = adaptive_regularizer.get_diagnostics()
     if gradient_monitor is not None:
         if not whitened_route:
@@ -1841,6 +1872,11 @@ def fit_with_stratified_hybrid_streaming(
         elif gradient_monitor.history:
             info["anti_degeneracy"]["gradient_monitor"] = gradient_monitor_diagnostics(
                 gradient_monitor
+            )
+        else:
+            logger.warning(
+                "Gradient monitor was fed but recorded no observation; "
+                "no gradient_monitor block is reported"
             )
     if shear_weighter is not None:
         info["anti_degeneracy"]["shear_weighting"] = shear_weighter.get_diagnostics()
