@@ -15,11 +15,10 @@ import numpy as np
 
 from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
+from xpcsjax.optimization.nlsq.data_prep import SIGMA_FLOOR, observed_sigma_mask
 from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid as full_sigma_grid
 from xpcsjax.optimization.nlsq.results import ConvergenceStatus
 
-# A row is not observed if its sigma is at or below this floor, or not finite.
-_SIGMA_FLOOR = 1e-10
 # Relative cost increase over the start that is still put down to round-off.
 _COST_RTOL = 1e-9
 
@@ -62,15 +61,13 @@ def whiten_observations(
     inv_sigma = None
     if sigma_grid is not None:
         inv_sigma = np.divide(
-            1.0, sigma_grid, out=np.zeros(sigma_grid.shape), where=sigma_grid > _SIGMA_FLOOR
+            1.0, sigma_grid, out=np.zeros(sigma_grid.shape), where=sigma_grid > SIGMA_FLOOR
         )
 
         def observed(rows: slice) -> tuple[tuple[np.ndarray, ...], np.ndarray]:
             x = x_data[rows]
             cells = x[:, 0], x[:, 1], x[:, 2]
-            sigma = sigma_grid[cells]
-            # An infinite sigma gives a row no weight, so it is not an observation.
-            return cells, np.isfinite(sigma) & (sigma > _SIGMA_FLOOR)
+            return cells, observed_sigma_mask(sigma_grid[cells])
 
         # Count first, so the kept rows are only ever held once.
         chunks = [slice(lo, lo + chunk_size) for lo in range(0, len(y_data), chunk_size)]
@@ -87,7 +84,7 @@ def whiten_observations(
     if len(y_data) == 0:
         raise NLSQNoObservationsError(
             "no observations: no off-diagonal row has a finite sigma above the floor",
-            {"sigma_floor": _SIGMA_FLOOR},
+            {"sigma_floor": SIGMA_FLOOR},
         )
     return x_data, y_data, inv_sigma
 

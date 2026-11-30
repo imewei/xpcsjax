@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.data_prep import count_residual_rows
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 from xpcsjax.optimization.nlsq.strategies.chunking import (
     calculate_adaptive_chunk_size,
@@ -527,7 +528,8 @@ def fit_with_out_of_core_accumulation(
             return active_step
         return jnp.zeros(n_params).at[jnp.asarray(free_idx)].set(active_step)
 
-    n_diag_rows = int(np.count_nonzero(np.asarray(t1_flat) == np.asarray(t2_flat)))
+    # The kernel zero-masks the diagonal and gives a +inf sigma no weight.
+    n_observed = count_residual_rows(t1_flat, t2_flat, sigma_flat, diagonal_tol=1e-15)
 
     def _pcov_from_active_jtj(active_JtJ: Any, chi2: float, count: int) -> tuple[np.ndarray, bool]:
         """Invert the free-submatrix Hessian into a full-length covariance.
@@ -540,20 +542,19 @@ def fit_with_out_of_core_accumulation(
         directions as exactly 0.0 variance) but returned as all-NaN with
         ``is_placeholder=True``.
         """
-        # s² DOF: the kernel zero-masks the t1 == t2 rows, so they are not
-        # observations, and a fixed parameter is not estimated (same rule as
-        # stratified_ls.py).
+        # s² DOF: only the rows with a residual are observations, and a fixed
+        # parameter is not estimated (same rule as stratified_ls.py).
         n_fixed = 0 if free_idx is None else n_params - len(free_idx)
-        s2 = float(chi2) / max((count - n_diag_rows) - (n_params_effective - n_fixed), 1)
+        dof = n_observed - (n_params_effective - n_fixed)
         matrix = np.array(active_JtJ)
         n_active = matrix.shape[0]
-        inverse = _inverse_normal_matrix(matrix, count)
-        active_pcov = None if inverse is None else s2 * inverse
+        inverse = _inverse_normal_matrix(matrix, count) if dof > 0 else None
+        active_pcov = None if inverse is None else float(chi2) / dof * inverse
         active_pcov, _, is_placeholder = finalize_covariance(active_pcov, n_active)
         if is_placeholder:
             log.warning(
-                "Singular or non-positive J^T J in OOC; reporting NaN uncertainties "
-                "(covariance_is_placeholder=True)."
+                "%s in OOC; reporting NaN uncertainties (covariance_is_placeholder=True).",
+                "Singular or non-positive J^T J" if dof > 0 else "No observed degrees of freedom",
             )
         if free_idx is None:
             return active_pcov, is_placeholder
@@ -747,6 +748,7 @@ def fit_with_out_of_core_accumulation(
                             {
                                 "covariance_is_placeholder": bool(_cov_ph),
                                 "chi_squared": float(conv_chi2),
+                                "n_observed": n_observed,
                                 "iterations": i + 1,
                                 "convergence_status": status,
                                 "message": f"Out-of-Core {status} (xtol+ftol)",
@@ -814,6 +816,7 @@ def fit_with_out_of_core_accumulation(
         convergence_status = "max_iter"
     info = {
         "chi_squared": float(total_chi2),
+        "n_observed": n_observed,
         "iterations": i + 1,
         "convergence_status": convergence_status,
         "message": "Out-of-Core accumulation completed",

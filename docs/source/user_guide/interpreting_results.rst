@@ -126,7 +126,17 @@ The reduced statistic is:
    \chi^2_\nu \;=\; \frac{\chi^2}{N - p}
 
 where :math:`N` is the number of independent residuals included in
-the fit and :math:`p` the active parameter count.
+the fit and :math:`p` the active parameter count. Some ``laminar_flow`` routes
+set residuals to zero and leave those rows out of :math:`N`:
+
+* stratified least squares and streaming: :math:`N` counts the rows off the
+  diagonal whose :math:`\sigma` is finite and above 1e-10;
+* the in-memory fit on angle-stratified data: the rows off the diagonal;
+* out-of-core: the rows off the diagonal whose :math:`\sigma` is not ``+inf``.
+
+On these routes, if :math:`N \le p` the value is ``NaN``, ``quality_flag`` is
+``"unknown"`` and the covariance is a placeholder. The static modes count every
+row.
 
 Reading the value:
 

@@ -94,7 +94,12 @@ class OptimizationResult:
     chi_squared : float
         Sum of squared residuals at the optimum.
     reduced_chi_squared : float
-        ``chi_squared / (n_data - n_params)``.
+        ``chi_squared / (n_data - n_params)``. The ``laminar_flow`` routes that
+        zero some residuals leave those rows out of ``n_data`` and report
+        ``NaN`` when no degrees of freedom are left: stratified least squares
+        and streaming count the rows off the diagonal with a finite sigma above
+        1e-10; the in-memory fit on angle-stratified data and the out-of-core
+        fit count the rows off the diagonal whose sigma is not ``+inf``.
     convergence_status : {'converged', 'max_iter', 'failed', 'partial'}
         Terminal optimizer state. ``'partial'`` denotes a degraded path that
         produced usable parameters without a full convergence guarantee.

@@ -252,6 +252,11 @@ class SingleStartResult:
     jacobian: NDArray[np.float64] | None = None
 
 
+def _rank_chi2(result: SingleStartResult) -> float:
+    """Ranking key: a NaN chi-squared sorts last (``min`` would keep a leading NaN)."""
+    return np.inf if np.isnan(result.chi_squared) else result.chi_squared
+
+
 @dataclass
 class MultiStartResult:
     """Aggregated results from multi-start optimization.
@@ -314,7 +319,9 @@ class MultiStartResult:
 
         # Determine quality flag based on chi-squared
         quality_flag: QualityFlag
-        if best.reduced_chi_squared < 2.0:
+        if np.isnan(best.reduced_chi_squared):
+            quality_flag = "unknown"
+        elif best.reduced_chi_squared < 2.0:
             quality_flag = "good"
         elif best.reduced_chi_squared < 10.0:
             quality_flag = "marginal"
@@ -749,7 +756,7 @@ def detect_degeneracy(
         (degeneracy_detected, n_unique_basins, basin_labels)
     """
     # Filter successful results
-    successful = [r for r in results if r.success]
+    successful = [r for r in results if r.success and not np.isnan(r.chi_squared)]
     if len(successful) < 2:
         return False, 1, None
 
@@ -1065,7 +1072,7 @@ def run_multistart_nlsq(
             )
 
         best = (
-            min(results, key=lambda r: r.chi_squared)
+            min(results, key=_rank_chi2)
             if results
             else SingleStartResult(
                 start_idx=0,
@@ -1077,7 +1084,7 @@ def run_multistart_nlsq(
             )
         )
     else:
-        best = min(successful, key=lambda r: r.chi_squared)
+        best = min(successful, key=_rank_chi2)
         logger.info(f"Successful optimizations: {len(successful)}/{len(results)}")
         if failed:
             logger.warning(f"Failed optimizations: {len(failed)}")
@@ -1097,7 +1104,7 @@ def run_multistart_nlsq(
         )
         logger.info("-" * 40)
         success_idx = [i for i, r in enumerate(results) if r.success]
-        success_idx.sort(key=lambda i: results[i].chi_squared)
+        success_idx.sort(key=lambda i: _rank_chi2(results[i]))
         n_improved = 0
         for i in success_idx[: config.refine_top_k]:
             original = results[i]
@@ -1114,7 +1121,7 @@ def run_multistart_nlsq(
             if (
                 refined is not None
                 and refined.success
-                and refined.chi_squared < original.chi_squared
+                and _rank_chi2(refined) < _rank_chi2(original)
             ):
                 refined.start_idx = original.start_idx
                 refined.initial_params = original.initial_params
@@ -1123,7 +1130,7 @@ def run_multistart_nlsq(
         logger.info("PHASE 5: %d/%d refined result(s) improved", n_improved, config.refine_top_k)
         successful = [r for r in results if r.success]
         if successful:
-            best = min(successful, key=lambda r: r.chi_squared)
+            best = min(successful, key=_rank_chi2)
 
     # Degeneracy detection
     degeneracy_detected, n_unique_basins, basin_labels = detect_degeneracy(

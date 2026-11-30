@@ -44,12 +44,26 @@ from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnost
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
 )
+from xpcsjax.optimization.nlsq.strategies.stratified_ls import _n_contributing_rows
 
 if TYPE_CHECKING:
     from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
     from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
 
 __all__ = ["run_stratified_ls_route"]
+
+
+def _laminar_observed_rows(
+    analysis_mode: AnalysisMode, stratified_data: Any, chunked_data: Any, info: dict
+) -> int | None:
+    """Observed rows of a ``laminar_flow`` fit; ``None`` keeps the row count."""
+    if analysis_mode != AnalysisMode.LAMINAR_FLOW:
+        return None
+    # Stratified LS publishes the count its covariance used; streaming does not.
+    n_observed = info.get("n_observed")
+    if n_observed is None:
+        n_observed = _n_contributing_rows(stratified_data, chunked_data.sigma)
+    return n_observed
 
 
 def run_stratified_ls_route(
@@ -403,6 +417,9 @@ def run_stratified_ls_route(
                 )
                 final_residuals = residual_fn(popt)
                 n_data = len(final_residuals)
+                n_observed = _laminar_observed_rows(
+                    analysis_mode, stratified_data, chunked_data, info
+                )
 
                 # Get execution time
                 execution_time = time.time() - start_time
@@ -469,6 +486,7 @@ def run_stratified_ls_route(
                     n_params_effective=info.get("n_params_effective", _hs_n_params_effective),
                     anti_degeneracy_info=info.get("anti_degeneracy"),
                     covariance_is_placeholder=_info_cov_placeholder(info),
+                    n_data_observed=n_observed,
                 )
 
                 # A fixed physical parameter's true covariance diagonal is
@@ -488,6 +506,11 @@ def run_stratified_ls_route(
                 result.uncertainties = zero_fixed_uncertainties(
                     result.uncertainties, resolved_physical
                 )
+
+                # Not a fallback: this branch is a result of the streaming tier.
+                if info.get("not_streamed_reason"):
+                    result.device_info["data_streamed"] = False
+                    result.device_info["not_streamed_reason"] = info["not_streamed_reason"]
 
                 logger.info("=" * 80)
                 logger.info("HYBRID STREAMING OPTIMIZATION COMPLETE")
@@ -558,6 +581,7 @@ def run_stratified_ls_route(
         )
         final_residuals = residual_fn(popt)
         n_data = len(final_residuals)
+        n_observed = _laminar_observed_rows(analysis_mode, stratified_data, chunked_data, info)
 
         # Get execution time
         execution_time = time.time() - start_time
@@ -617,9 +641,12 @@ def run_stratified_ls_route(
             streaming_diagnostics=None,
             stratification_diagnostics=stratification_diagnostics,
             diagnostics_payload=None,
-            n_params_effective=_sls_n_params_effective,
+            # The count the covariance used; the config token can disagree
+            # (e.g. a disabled controller fits the dense vector).
+            n_params_effective=info.get("n_params_effective", _sls_n_params_effective),
             anti_degeneracy_info=info.get("anti_degeneracy"),
             covariance_is_placeholder=_info_cov_placeholder(info),
+            n_data_observed=n_observed,
         )
 
         # A fixed physical parameter's true covariance diagonal is

@@ -26,7 +26,11 @@ from xpcsjax.optimization.nlsq.anti_degeneracy_controller import (
     AntiDegeneracyController,
 )
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, gauss_newton_covariance
-from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid
+from xpcsjax.optimization.nlsq.data_prep import (
+    full_sigma_grid,
+    observed_sigma_mask,
+    row_blocks,
+)
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
     restore_by_mask_jax,
@@ -173,25 +177,59 @@ def create_stratified_chunks(
 
 
 def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
-    """Count the rows that carry a residual.
+    """Count the observed rows: off the diagonal, with a finite sigma above the floor.
 
-    The residual engine zero-masks every row with ``|t1 - t2| <= 1e-15`` and every
-    cell whose sigma is ``<= 1e-10`` (residual_jit.py), so neither is an
-    observation for the covariance dof. The two masks are intersected on the
-    ``(t1, t2)`` grid, which is exact for separate t1 / t2 axes as well.
+    The residual engine zero-masks every other row, so it carries no degree of
+    freedom. Rows are counted, not grid cells: a repeated cell counts every time.
+
+    Parameters
+    ----------
+    stratified_data : Any
+        Object with flat ``t1_flat``, ``t2_flat`` and ``phi_flat`` rows. Without
+        ``phi_flat`` the rows are taken to be the cells of ``sigma`` in order.
+    sigma : array-like, optional
+        The ``(n_phi, n_t1, n_t2)`` grid in sorted-angle order that the engine
+        gathers from, or one ``(n_t1, n_t2)`` grid shared by all angles. Defaults
+        to ``stratified_data.sigma``; ``None`` means unit sigma.
+
+    Returns
+    -------
+    int
+        Number of observed rows.
     """
     t1 = np.asarray(stratified_data.t1_flat)
     t2 = np.asarray(stratified_data.t2_flat)
-    n_valid = int(np.count_nonzero(np.abs(t1 - t2) > 1e-15))
+    blocks = row_blocks(t1.size)
     if sigma is None:
         sigma = getattr(stratified_data, "sigma", None)
+    axes: tuple[np.ndarray, ...] = ()  # row values that index the sigma grid
+    grids: list[np.ndarray] = []  # their sorted unique values
     if sigma is not None:
-        t1_axis, t2_axis = np.unique(t1), np.unique(t2)
-        off_diag = np.abs(t1_axis[:, None] - t2_axis[None, :]) > 1e-15
-        bad = ~(np.asarray(sigma) > 1e-10)
-        if bad.ndim == 3 and bad.shape[1:] == off_diag.shape:
-            n_valid -= int(np.count_nonzero(bad & off_diag[None]))
-    return n_valid
+        sigma = np.asarray(sigma)
+        phi = getattr(stratified_data, "phi_flat", None)
+        if phi is None:
+            sigma = np.broadcast_to(sigma.reshape(-1), t1.shape)
+        else:
+            axes = (t1, t2) if sigma.ndim == 2 else (np.asarray(phi), t1, t2)
+        for axis in axes:
+            grid = axis[:0]
+            for block in blocks:
+                grid = np.union1d(grid, axis[block])
+            grids.append(grid)
+    count = 0
+    for block in blocks:
+        observed = np.abs(t1[block] - t2[block]) > 1e-15
+        if sigma is not None:
+            if axes:
+                cells = tuple(
+                    np.searchsorted(grid, axis[block])
+                    for grid, axis in zip(grids, axes, strict=True)
+                )
+                observed &= observed_sigma_mask(sigma[cells])
+            else:
+                observed &= observed_sigma_mask(sigma[block])
+        count += int(np.count_nonzero(observed))
+    return count
 
 
 def fit_with_stratified_least_squares(
@@ -911,7 +949,6 @@ def fit_with_stratified_least_squares(
     # Compute final residuals first (needed for both cost and covariance scaling)
     final_residuals = _solver_residual_fn(popt)
     final_cost = float(np.sum(final_residuals**2))
-    n_data = len(final_residuals)
     n_params = len(popt)
 
     # Effective parameter count for DOF in s^2 computation.
@@ -928,13 +965,6 @@ def fit_with_stratified_least_squares(
     else:
         n_params_effective = n_params
 
-    # Use actual data point count, not padded length from StratifiedResidualFunction.
-    # StratifiedResidualFunctionJIT exposes ``n_real_points`` (not
-    # ``n_total_points`` — that name doesn't exist on it, so this hasattr
-    # guard always fell through to the zero-padded ``n_data``, inflating the
-    # DOF denominator and underestimating reported uncertainties).
-    n_data_real = residual_fn.n_real_points if hasattr(residual_fn, "n_real_points") else n_data
-
     # Compute covariance matrix from Jacobian.
     #
     # ONE rule, shared with every heterodyne path (covariance.py): a covariance
@@ -947,6 +977,9 @@ def fit_with_stratified_least_squares(
     # covariance, before the fixed-slot / scaling-mode expansion below injects
     # its structural zero rows.
     _cov_is_placeholder = False
+    # Observations only: the engine zero-masks every other row (covariance.py
+    # module docstring), so it carries no DOF.
+    n_observed = _n_contributing_rows(stratified_data, chunked_data.sigma)
     if _lam_cov_placeholder:
         # Accepted L2 hierarchical branch: the alternating solve produces no
         # Gauss-Newton covariance and the baseline ``result["pcov"]`` is stale
@@ -956,6 +989,15 @@ def fit_with_stratified_least_squares(
         log.warning(
             "No covariance on the accepted execute_layers L2 branch; reporting "
             "NaN uncertainties (covariance_is_placeholder=True)."
+        )
+    elif n_observed <= n_params_effective:
+        pcov = np.full((len(popt), len(popt)), np.nan)
+        _cov_is_placeholder = True
+        log.warning(
+            "No observed degrees of freedom (%d observed rows, %d parameters); "
+            "reporting NaN uncertainties (covariance_is_placeholder=True).",
+            n_observed,
+            n_params_effective,
         )
     elif "pcov" in result and result["pcov"] is not None:
         pcov, _, _cov_is_placeholder = finalize_covariance(np.asarray(result["pcov"]), len(popt))
@@ -988,10 +1030,7 @@ def fit_with_stratified_least_squares(
                 pcov = gauss_newton_covariance(
                     np.asarray(final_residuals),
                     J,
-                    # Observations only: the engine zero-masks the t1 == t2 rows
-                    # (covariance.py module docstring), so they carry no DOF.
-                    n_valid=_n_contributing_rows(stratified_data, chunked_data.sigma)
-                    or int(n_data_real),
+                    n_valid=n_observed,
                     n_params=int(n_params_effective),
                     loss="linear",
                 )
@@ -1006,8 +1045,8 @@ def fit_with_stratified_least_squares(
             del J
 
         log.info(
-            f"Covariance scaling: s^2={final_cost / max(n_data_real - n_params_effective, 1):.6e} "
-            f"(n_data={n_data_real}, n_params_effective={n_params_effective})"
+            f"Covariance scaling: s^2={final_cost / (n_observed - n_params_effective):.6e} "
+            f"(n_observed={n_observed}, n_params_effective={n_params_effective})"
         )
 
     # Restore fixed physical parameters into the full-length popt/pcov BEFORE
@@ -1198,6 +1237,9 @@ def fit_with_stratified_least_squares(
         "cost_reduction": cost_reduction,
         "optimization_time": optimization_time,
         "method": "stratified_least_squares",
+        # The covariance's parameter count; the wrapper's reduced chi-squared uses it.
+        "n_params_effective": int(n_params_effective),
+        "n_observed": n_observed,
     }
     if anti_degeneracy_info:
         info["anti_degeneracy"] = anti_degeneracy_info

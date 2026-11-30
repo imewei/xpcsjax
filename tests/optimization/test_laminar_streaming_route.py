@@ -208,9 +208,7 @@ def test_rows_below_the_sigma_floor_stay_out_of_fit_and_covariance(monkeypatch):
     assert covariance_rows == [len(call["data_source"][1])]
     dropped = np.count_nonzero((sigma <= 1e-10) & ~np.eye(10, dtype=bool)[None]) * 4000
     assert stream.streaming_diagnostics["n_rows_dropped_sigma"] == dropped > 0
-    # No uncertainty comparison: on these tiled rows stratified subtracts each
-    # excluded cell once, not once per row (#93), so its count is about 5% high.
-    _assert_matches(stream, strat, uncertainties=False)
+    _assert_matches(stream, strat)
 
 
 def test_shared_sigma_slab_weights_the_reported_chi_squared(monkeypatch):

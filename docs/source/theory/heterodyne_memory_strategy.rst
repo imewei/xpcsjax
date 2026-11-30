@@ -229,6 +229,13 @@ per-angle scaling switched off, custom ``group_variance_indices`` under layer 3,
 and unequal time axes. The layer 2 (hierarchical) branch weights its own loss.
 ``device_info`` records ``fallback_occurred`` and ``fallback_reason``.
 
+The layer 2 branch does not stream: it computes its loss on all data at once.
+``device_info`` then records ``data_streamed`` (``False``) and
+``not_streamed_reason``, without ``fallback_occurred``, and a warning is logged.
+
+Some weak-shear ``averaged`` fits end at the iteration limit and report
+``max_iter``.
+
 Diagnostics
 ~~~~~~~~~~~
 

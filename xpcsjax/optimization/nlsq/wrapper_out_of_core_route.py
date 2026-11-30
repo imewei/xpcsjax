@@ -38,6 +38,7 @@ from xpcsjax.optimization.nlsq.result_helpers import (
 )
 from xpcsjax.optimization.nlsq.results import (
     OptimizationResult,
+    QualityFlag,
     quality_flag_from_reduced_chi2,
 )
 from xpcsjax.optimization.nlsq.strategies.out_of_core import (
@@ -107,19 +108,6 @@ def run_out_of_core_route(
     )
 
     execution_time = time.time() - start_time
-    is_placeholder = _info_cov_placeholder(info)
-    pcov, uncertainties = _uncertainties_from_pcov(pcov, len(popt), is_placeholder=is_placeholder)
-
-    # A fixed physical parameter's true covariance diagonal is exactly 0
-    # (out_of_core.py's masked pcov build never writes a nonzero value
-    # there); keep the reported uncertainty exactly 0.0 there even on a
-    # placeholder (NaN) covariance.
-    if resolved_physical is not None and not resolved_physical.free_mask.all():
-        n_physical = len(resolved_physical.physical_names)
-        uncertainties = np.array(uncertainties, dtype=float)
-        for i, free in enumerate(resolved_physical.free_mask):
-            if not free:
-                uncertainties[-n_physical + i] = 0.0
 
     # Effective DOF for reduced chi-squared: in averaged/constant mode the
     # optimizer works on a compressed param vector but the true model DOF is
@@ -146,8 +134,31 @@ def run_out_of_core_route(
             # covariance the same way). Those fitted slots are degrees of freedom.
             n_params_effective = None
     dof = n_params_effective if n_params_effective is not None else len(popt)
-    reduced_chi2 = info.get("chi_squared", 0.0) / max(1, n_points - dof)
-    quality_flag = quality_flag_from_reduced_chi2(reduced_chi2)
+    # laminar_flow counts the rows that carry a residual, as the covariance does.
+    n_observed = info.get("n_observed") if analysis_mode == AnalysisMode.LAMINAR_FLOW else None
+    no_observed_dof = n_observed is not None and n_observed <= dof
+    quality_flag: QualityFlag
+    if no_observed_dof:
+        reduced_chi2 = np.nan
+        quality_flag = "unknown"
+    else:
+        n_rows = n_points if n_observed is None else n_observed
+        reduced_chi2 = info.get("chi_squared", 0.0) / max(1, n_rows - dof)
+        quality_flag = quality_flag_from_reduced_chi2(reduced_chi2)
+
+    is_placeholder = _info_cov_placeholder(info) or no_observed_dof
+    pcov, uncertainties = _uncertainties_from_pcov(pcov, len(popt), is_placeholder=is_placeholder)
+
+    # A fixed physical parameter's true covariance diagonal is exactly 0
+    # (out_of_core.py's masked pcov build never writes a nonzero value
+    # there); keep the reported uncertainty exactly 0.0 there even on a
+    # placeholder (NaN) covariance.
+    if resolved_physical is not None and not resolved_physical.free_mask.all():
+        n_physical = len(resolved_physical.physical_names)
+        uncertainties = np.array(uncertainties, dtype=float)
+        for i, free in enumerate(resolved_physical.free_mask):
+            if not free:
+                uncertainties[-n_physical + i] = 0.0
 
     return OptimizationResult(
         parameters=popt,

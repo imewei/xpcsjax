@@ -24,6 +24,7 @@ from xpcsjax.optimization.nlsq.adaptive_regularization import (
 )
 from xpcsjax.optimization.nlsq.config import HybridRecoveryConfig
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.data_prep import observed_sigma_mask
 from xpcsjax.optimization.nlsq.gradient_monitor import (
     build_gradient_collapse_callback,
     gradient_monitor_diagnostics,
@@ -68,6 +69,12 @@ except ImportError:
     HYBRID_STREAMING_AVAILABLE = False
     AdaptiveHybridStreamingOptimizer = None
     HybridStreamingConfig = None
+
+
+_LAYER2_NOT_STREAMED = (
+    "Layer 2 (hierarchical) optimization computes the loss on all data at once; "
+    "the data were not streamed."
+)
 
 
 def _sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
@@ -1330,6 +1337,7 @@ def fit_with_stratified_hybrid_streaming(
         # Use hierarchical two-stage optimization
         logger.info("=" * 60)
         logger.info("ANTI-DEGENERACY EXECUTION: Hierarchical Two-Stage Optimization")
+        logger.warning(_LAYER2_NOT_STREAMED)
 
         # Pre-extract phi indices for shear weighting (x_data[:, 0] contains phi indices)
         phi_indices_jax = jnp.asarray(x_data[:, 0])  # already int32 (B2)
@@ -1458,8 +1466,13 @@ def fit_with_stratified_hybrid_streaming(
         # Compute covariance from Hessian of loss function (BUG-15 fix)
         # Gauss-Newton approximation: H ≈ 2 * J^T J for least-squares loss
         # So pcov = s² * inv(J^T J) ≈ 2 * s² * inv(H)
+        # laminar_flow counts the observed rows: the diagonal is already
+        # filtered out, and a masked sigma adds nothing to the loss.
         n_hier_data = len(y_data)
+        if is_laminar_flow and sigma is not None:
+            n_hier_data = int(np.count_nonzero(observed_sigma_mask(sigma)))
         n_hier_params = len(hier_result.x)
+        no_observed_dof = is_laminar_flow and n_hier_data <= n_hier_params
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
         try:
             popt_jax = jnp.asarray(hier_result.x)
@@ -1475,7 +1488,14 @@ def fit_with_stratified_hybrid_streaming(
             H = None
 
         covariance_is_placeholder = False
-        if H is not None:
+        if no_observed_dof:
+            logger.error(
+                f"No observed degrees of freedom ({n_hier_data} observed rows, "
+                f"{n_hier_params} parameters); covariance is a NaN placeholder."
+            )
+            pcov_hier = np.full((n_hier_params, n_hier_params), np.nan)
+            covariance_is_placeholder = True
+        elif H is not None:
             try:
                 # An indefinite Hessian inverts without error; treat it like a
                 # singular one (no real covariance exists at such a point).
@@ -1820,6 +1840,8 @@ def fit_with_stratified_hybrid_streaming(
             "n_rows_dropped_sigma": n_rows_dropped_sigma,
         }
 
+    if use_hierarchical:
+        info["not_streamed_reason"] = _LAYER2_NOT_STREAMED
     # Add anti-degeneracy defense diagnostics
     info["anti_degeneracy"] = {
         "per_angle_mode": anti_degeneracy_components["per_angle_mode"],

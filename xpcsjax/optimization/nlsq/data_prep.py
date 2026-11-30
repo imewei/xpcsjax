@@ -109,6 +109,53 @@ def sigma_in_sorted_phi_order(sigma: np.ndarray, phi_raw: Any) -> np.ndarray:
     return sigma[order]
 
 
+# A row is not observed if its sigma is at or below this floor, or not finite.
+SIGMA_FLOOR = 1e-10
+
+
+def observed_sigma_mask(sigma: Any) -> np.ndarray:
+    """Return True where ``sigma`` marks an observation: finite and above the floor."""
+    sigma = np.asarray(sigma)
+    # An infinite sigma gives a row no weight, so it is not an observation either.
+    return np.isfinite(sigma) & (sigma > SIGMA_FLOOR)
+
+
+# Rows per block for the row counts, so they add no full-length temporary arrays.
+COUNT_BLOCK_ROWS = 1_000_000
+
+
+def row_blocks(n_rows: int) -> list[slice]:
+    """Return the slices that cover ``n_rows`` in blocks of :data:`COUNT_BLOCK_ROWS`."""
+    return [slice(i, i + COUNT_BLOCK_ROWS) for i in range(0, n_rows, COUNT_BLOCK_ROWS)]
+
+
+def count_residual_rows(t1: Any, t2: Any, sigma: Any = None, *, diagonal_tol: float) -> int:
+    """Count the rows that carry a residual: off the diagonal, sigma not ``+inf``.
+
+    For the objectives that zero-mask only those rows (out-of-core, and the
+    wrapper's per-point stratified branch). They keep a row with a sigma at or
+    below :data:`SIGMA_FLOOR`, so it is counted here.
+
+    Parameters
+    ----------
+    t1, t2 : array_like
+        Flat time values, one per row.
+    sigma : array_like or None, optional
+        Flat sigma, one per row.
+    diagonal_tol : float
+        The objective masks the rows with ``|t1 - t2| <= diagonal_tol``.
+    """
+    t1, t2 = np.asarray(t1), np.asarray(t2)
+    sigma = None if sigma is None else np.asarray(sigma)
+    count = 0
+    for block in row_blocks(t1.size):
+        carried = np.abs(t1[block] - t2[block]) > diagonal_tol
+        if sigma is not None:
+            carried &= ~np.isposinf(sigma[block])
+        count += int(np.count_nonzero(carried))
+    return count
+
+
 def full_sigma_grid(
     sigma: Any, phi_raw: Any, *, n_phi: int, n_t: int, n_t2: int | None = None
 ) -> np.ndarray | None:
