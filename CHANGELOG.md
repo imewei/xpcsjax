@@ -26,6 +26,10 @@ the rendered documentation.
   `"unknown"` and `covariance_is_placeholder` (the stratified covariance does so
   in the static modes too). Static-mode reduced chi-squared, and the in-memory,
   sequential, CMA-ES, `NLSQAdapter` and out-of-core fits, are unchanged.
+- **A layer 2 (hierarchical) streaming result says it was not streamed** (#88).
+  That branch computes its loss on all data at once. `device_info` now records
+  `data_streamed: false` and `not_streamed_reason`, and a warning is logged.
+  Routing and results are unchanged.
 - **The unidentifiable `f0` / `f2` uncertainties are now marked wherever they
   appear** (#85). When both are free, `parameters.json` and `nlsq_result.json`
   add `"uncertainty_identifiable": false` to those two entries,

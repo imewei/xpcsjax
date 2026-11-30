@@ -71,6 +71,12 @@ except ImportError:
     HybridStreamingConfig = None
 
 
+_LAYER2_NOT_STREAMED = (
+    "Layer 2 (hierarchical) optimization computes the loss on all data at once; "
+    "the data were not streamed."
+)
+
+
 def _sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
     """Per-point residuals divided by sigma, EXCLUDING invalid points.
 
@@ -1331,6 +1337,7 @@ def fit_with_stratified_hybrid_streaming(
         # Use hierarchical two-stage optimization
         logger.info("=" * 60)
         logger.info("ANTI-DEGENERACY EXECUTION: Hierarchical Two-Stage Optimization")
+        logger.warning(_LAYER2_NOT_STREAMED)
 
         # Pre-extract phi indices for shear weighting (x_data[:, 0] contains phi indices)
         phi_indices_jax = jnp.asarray(x_data[:, 0])  # already int32 (B2)
@@ -1833,6 +1840,8 @@ def fit_with_stratified_hybrid_streaming(
             "n_rows_dropped_sigma": n_rows_dropped_sigma,
         }
 
+    if use_hierarchical:
+        info["not_streamed_reason"] = _LAYER2_NOT_STREAMED
     # Add anti-degeneracy defense diagnostics
     info["anti_degeneracy"] = {
         "per_angle_mode": anti_degeneracy_components["per_angle_mode"],

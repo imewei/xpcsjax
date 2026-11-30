@@ -501,6 +501,11 @@ def run_stratified_ls_route(
                     result.uncertainties, resolved_physical
                 )
 
+                # Not a fallback: this branch is a result of the streaming tier.
+                if info.get("not_streamed_reason"):
+                    result.device_info["data_streamed"] = False
+                    result.device_info["not_streamed_reason"] = info["not_streamed_reason"]
+
                 logger.info("=" * 80)
                 logger.info("HYBRID STREAMING OPTIMIZATION COMPLETE")
                 logger.info(
