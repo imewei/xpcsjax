@@ -17,7 +17,7 @@ from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
 from xpcsjax.optimization.nlsq.data_prep import sigma_in_sorted_phi_order
 
-# A row with sigma at or below this floor is not observed.
+# A row is not observed if its sigma is at or below this floor, or not finite.
 _SIGMA_FLOOR = 1e-10
 # Relative cost increase over the start that is still put down to round-off.
 _COST_RTOL = 1e-9
@@ -88,7 +88,8 @@ def whiten_observations(
     y_kept : np.ndarray
         Their data divided by sigma.
     inv_sigma : np.ndarray or None
-        ``1 / sigma`` on the grid, zero at or below the floor.
+        ``1 / sigma`` on the grid, zero at or below the floor and where sigma
+        is not finite.
 
     Raises
     ------
@@ -100,17 +101,29 @@ def whiten_observations(
         inv_sigma = np.divide(
             1.0, sigma_grid, out=np.zeros(sigma_grid.shape), where=sigma_grid > _SIGMA_FLOOR
         )
-        x_parts, y_parts = [x_data[:0]], [y_data[:0]]
-        for lo in range(0, len(y_data), chunk_size):
-            x = x_data[lo : lo + chunk_size]
+
+        def observed(rows: slice) -> tuple[tuple[np.ndarray, ...], np.ndarray]:
+            x = x_data[rows]
             cells = x[:, 0], x[:, 1], x[:, 2]
-            keep = sigma_grid[cells] > _SIGMA_FLOOR
-            x_parts.append(x[keep])
-            y_parts.append(y_data[lo : lo + chunk_size][keep] * inv_sigma[cells][keep])
-        x_data, y_data = np.concatenate(x_parts), np.concatenate(y_parts)
+            sigma = sigma_grid[cells]
+            # An infinite sigma gives a row no weight, so it is not an observation.
+            return cells, np.isfinite(sigma) & (sigma > _SIGMA_FLOOR)
+
+        # Count first, so the kept rows are only ever held once.
+        chunks = [slice(lo, lo + chunk_size) for lo in range(0, len(y_data), chunk_size)]
+        n_kept = sum(int(np.count_nonzero(observed(rows)[1])) for rows in chunks)
+        x_kept = np.empty((n_kept, x_data.shape[1]), x_data.dtype)
+        y_kept = np.empty(n_kept, np.result_type(y_data.dtype, inv_sigma.dtype))
+        end = 0
+        for rows in chunks:
+            cells, keep = observed(rows)
+            start, end = end, end + int(np.count_nonzero(keep))
+            x_kept[start:end] = x_data[rows][keep]
+            y_kept[start:end] = y_data[rows][keep] * inv_sigma[cells][keep]
+        x_data, y_data = x_kept, y_kept
     if len(y_data) == 0:
         raise NLSQNoObservationsError(
-            "no observations: no off-diagonal row has sigma above the floor",
+            "no observations: no off-diagonal row has a finite sigma above the floor",
             {"sigma_floor": _SIGMA_FLOOR},
         )
     return x_data, y_data, inv_sigma

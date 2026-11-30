@@ -35,6 +35,22 @@ def test_rows_at_or_below_the_floor_are_dropped():
     np.testing.assert_array_equal(y, np.arange(1.0, 7.0))
 
 
+def test_rows_with_infinite_sigma_are_dropped():
+    x, y = _rows(10), np.arange(1.0, 11.0)
+    sigma = np.ones((1, 10, 10))
+    for row, value in ((1, np.inf), (6, np.inf), (7, 0.5)):  # across two chunks
+        sigma[0, x[row, 1], x[row, 2]] = value
+    x_kept, y_kept, _ = hw.whiten_observations(x, y, sigma, chunk_size=4)
+    np.testing.assert_array_equal(x_kept, x[[0, 2, 3, 4, 5, 7, 8, 9]])
+    np.testing.assert_allclose(y_kept, [1.0, 3.0, 4.0, 5.0, 6.0, 16.0, 9.0, 10.0])
+    assert (x_kept.dtype, y_kept.dtype) == (x.dtype, y.dtype)
+
+
+def test_all_infinite_sigma_raises():
+    with pytest.raises(NLSQNoObservationsError):
+        hw.whiten_observations(_rows(6), np.ones(6), np.full((1, 10, 10), np.inf), chunk_size=4)
+
+
 def test_shared_sigma_slab_serves_every_angle():
     slab = np.arange(1.0, 101.0).reshape(1, 10, 10)
     for given in (slab, slab[0]):
