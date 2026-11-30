@@ -13,6 +13,26 @@ the rendered documentation.
 
 ### Changed
 
+- **One rule for a missing time step `dt` in fits.** An explicit `dt` (data or
+  configuration) still wins. When there is none, every fitting route now derives
+  it from the smallest spacing of the distinct times, logs one warning per fit,
+  and raises `ValueError` when it cannot (fewer than two distinct times, or a
+  non-finite time). A non-uniform axis gets the same smallest spacing, and the
+  warning says that the axis is not uniform. This replaces 0.001 s (stratified
+  and out-of-core residuals), 0.1 s (CMA-ES) and 1.0 s (`two_component` fits),
+  so parameters and chi-squared change in fits that relied on those values.
+  A `two_component` fit with no configured `dt` and no `data["dt"]`, `"t1"` or
+  `"t"` still uses the model default of 1.0 s, with its warning.
+  `use_adapter=True` fits without `dt` now use the data's time
+  axis. A configured `dt` is also read from `analyzer_parameters.temporal`,
+  `temporal`, `experimental_data` and the top level. The missing-`dt` warning of
+  the in-memory fit is now a log record, not a Python `UserWarning`.
+  Views computed from a fit's data (fit quality, result plots, fit-comparison
+  plots, `compute_theoretical_fits`, and simulated plots with loaded data) derive
+  a missing `dt` the same way when the data has a time axis; they used to fail,
+  or to use 1.0 s.
+  Not changed: `HeterodyneModel.from_config` and `HeterodynePhysicsAdapter` keep
+  their defaults, as does a simulated plot made from a configuration alone.
 - **A fit whose chunked solver dropped chunks is reported as not converged.**
   This concerns `laminar_flow` and static fits large enough for NLSQ's chunked
   solver (1,000,000 residual rows or more) on the error-recovery path, when

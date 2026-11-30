@@ -1736,6 +1736,9 @@ def generate_nlsq_plots(
             f"c2_exp.shape {c2_exp.shape} does not match (n_phi, n_t1, n_t2) {expected_shape}"
         )
 
+    from xpcsjax.core.physics_utils import config_with_time_step
+
+    config_dict = config_with_time_step(config_dict, data)  # a missing dt comes from the data
     ap = config_dict.get("analyzer_parameters") or {}
     q = (ap.get("scattering") or {}).get("wavevector_q")
     if _is_homodyne_family(model):

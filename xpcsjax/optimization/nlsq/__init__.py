@@ -724,6 +724,7 @@ def _fit_nlsq_heterodyne(
     import numpy as _np
 
     from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
+    from xpcsjax.core.physics_utils import config_with_time_step
     from xpcsjax.optimization.nlsq.heterodyne_config import (
         NLSQConfig as _HeterodyneNLSQConfig,
     )
@@ -737,7 +738,7 @@ def _fit_nlsq_heterodyne(
     # is always present here.
     yaml_dict = config.config
 
-    model = HeterodyneModel.from_config(yaml_dict)
+    model = HeterodyneModel.from_config(config_with_time_step(yaml_dict, data))
 
     # NLSQConfig.from_dict expects a flat NLSQ section (max_iterations,
     # enable_cmaes, recovery, …). Production YAMLs nest it under

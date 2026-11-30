@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from xpcsjax.core.physics_utils import resolve_time_step
 from xpcsjax.optimization.nlsq.model_adapter import (
     HomodynePointEvaluator,
     PointEvaluator,
@@ -135,14 +136,12 @@ class StratifiedResidualFunctionJIT:
         # Model-agnostic point evaluator. The engine evaluates the physics surface
         # through self._evaluator.eval_points(...) instead of hard-coding
         # compute_g2_scaled. When no evaluator is injected we build the homodyne
-        # default from THIS object's q/L/dt. dt uses the SAME 0.001 fallback the
-        # call sites applied (dt_value), so threading is bit-identical.
-        dt_value = self.dt if self.dt is not None else 0.001
+        # default from THIS object's q/L/dt, deriving a missing dt once here.
         self._evaluator: PointEvaluator = evaluator or HomodynePointEvaluator(
             analysis_mode="laminar_flow",
             q=self.q,
             L=self.L,
-            dt=dt_value,
+            dt=resolve_time_step(self.dt, np.concatenate([c.t1 for c in self.chunks])),
         )
 
         self.phi_unique, self.t1_unique, self.t2_unique = self._extract_unique_values()
@@ -446,8 +445,7 @@ class StratifiedResidualFunctionJIT:
             # gather. Preserved verbatim for homodyne (laminar_flow) parity.
 
             # Compute theoretical g2 using vectorized computation
-            # NOTE: Warning for dt=None is emitted in __call__ (outside JIT trace)
-            # dt is sourced via self._evaluator (built with the same 0.001 fallback).
+            # dt is sourced via self._evaluator (resolved once in __init__).
             if self.use_fixed_scaling or self.per_angle_scaling:
                 # Vectorize over phi with corresponding contrast/offset
                 def compute_for_angle(
@@ -597,11 +595,6 @@ class StratifiedResidualFunctionJIT:
             padding. Padding zeros do not affect the optimization but increase
             the array size.
         """
-        if self.dt is None:
-            self.logger.warning(
-                "StratifiedResidualFunctionJIT: dt is None; "
-                "using dt=0.001 s as fallback. Physics factors may be incorrect."
-            )
         params_jax = jnp.asarray(params, dtype=jnp.float64)
         residuals_jax = self._residual_fn_jit(params_jax)
         return cast(jnp.ndarray, residuals_jax)  # Keep as JAX array for JIT compatibility

@@ -560,6 +560,7 @@ def compute_consistent_per_angle_init(
     from xpcsjax.core.physics_utils import (
         calculate_diffusion_coefficient,
         calculate_shear_rate,
+        resolve_time_step,
         safe_sinc,
         trapezoid_cumsum,
     )
@@ -604,6 +605,7 @@ def compute_consistent_per_angle_init(
 
     # Precompute time-dependent quantities (same for all angles)
     t_values = np.asarray(t1_unique)
+    dt = resolve_time_step(dt, t_values)
     D_t = calculate_diffusion_coefficient(t_values, D0, alpha, D_offset)
     D_cumsum = np.asarray(trapezoid_cumsum(D_t))
     wavevector_q_squared_half_dt = 0.5 * (q**2) * dt

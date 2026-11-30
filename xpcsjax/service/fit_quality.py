@@ -109,6 +109,7 @@ def compute_fit_quality(
     # path if a matplotlib-free fit worker ever matters. The evaluator is the
     # fit-time model for every mode (heterodyne: the stateful HeterodyneModel
     # the fit ran), so the metric and the plots see the same surface.
+    from xpcsjax.core.physics_utils import config_with_time_step
     from xpcsjax.viz.nlsq_plots import _evaluate_c2_per_angle
 
     cfg = config_manager.get_config()
@@ -122,6 +123,7 @@ def compute_fit_quality(
             f"c2_exp has {c2_exp.shape[0]} angles but phi_angles_list has {phi_angles.size}"
         )
     n_phi = int(phi_angles.size)
+    cfg = config_with_time_step(cfg, data)  # a missing dt comes from the data
 
     # Heterodyne: build the fit-time model ONCE and reuse it for every angle
     # (the evaluator would otherwise rebuild it per call).

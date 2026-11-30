@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from xpcsjax.core.physics_utils import config_time_step, resolve_time_step
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import count_residual_rows
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
@@ -280,15 +281,10 @@ def fit_with_out_of_core_accumulation(
     # Extract physics constants from data (full homodyne physics)
     q_val = float(data.q)
     L_val = float(data.L)
-    dt_raw = getattr(data, "dt", cfg_dict.get("dt", None))
+    dt_raw = getattr(data, "dt", None)
     if dt_raw is None:
-        log.warning(
-            "_fit_with_stratified_least_squares (OOC): dt not found in data or config; "
-            "using dt=0.001 s as fallback."
-        )
-        dt_val = 0.001
-    else:
-        dt_val = float(dt_raw)
+        dt_raw = config_time_step(cfg_dict)
+    dt_val = resolve_time_step(dt_raw, t1_flat)
 
     # Extract global unique time arrays for meshgrid construction.
     # IMPORTANT: t1 and t2 must remain separate -- merging them into a single

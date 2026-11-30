@@ -86,7 +86,6 @@ References
 
 import contextlib
 import copy
-import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -117,6 +116,7 @@ except ImportError:
 import logging
 
 from xpcsjax.utils.logging import get_logger
+from xpcsjax.core.physics_utils import config_time_step, resolve_time_step
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
@@ -403,23 +403,6 @@ def _safe_reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) ->
     """
     dof = n_data - n_params
     return chi_squared / dof if dof > 0 else float("inf")
-
-
-def _resolve_time_step(data: Any) -> float:
-    """Return ``data.dt``, or the smallest ``t1`` spacing when it is missing."""
-    dt = getattr(data, "dt", None)
-    if dt is not None:
-        dt = float(dt)
-        # Validate dt before JIT compilation (avoid JAX tracing issues)
-        if dt <= 0:
-            raise ValueError(f"dt must be positive, got {dt}")
-        if not np.isfinite(dt):
-            raise ValueError(f"dt must be finite, got {dt}")
-        return dt
-    t1_unique = np.unique(np.asarray(data.t1))
-    dt = float(np.min(np.diff(t1_unique))) if len(t1_unique) > 1 else 0.001
-    warnings.warn(f"data.dt missing; derived dt={dt:.6g} from t1 spacing", stacklevel=3)
-    return dt
 
 
 def _extract_n_points(data: Any) -> int:
@@ -871,6 +854,10 @@ class NLSQWrapper(NLSQAdapterBase):
             if np.shape(sigma) != np.shape(g2):
                 data = copy.copy(data)
                 data.sigma = sigma_on_data_grid(sigma, np.shape(g2))
+        # One time step for every route below; the caller's object is untouched.
+        if getattr(data, "dt", None) is None and getattr(data, "t1", None) is not None:
+            data = copy.copy(data)
+            data.dt = resolve_time_step(config_time_step(config), data.t1)
 
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
@@ -1829,7 +1816,11 @@ class NLSQWrapper(NLSQAdapterBase):
                 stratified_data.t1_flat,
                 stratified_data.t2_flat,
                 sigma_for_solver,
-                diagonal_tol=1e-6 * _resolve_time_step(stratified_data),
+                diagonal_tol=1e-6
+                * resolve_time_step(
+                    getattr(stratified_data, "dt", None),
+                    getattr(stratified_data, "t1_flat", None),
+                ),
             )
 
         return self._post_process_results(
@@ -3706,7 +3697,7 @@ class NLSQWrapper(NLSQAdapterBase):
         L = float(data.L)
 
         # Get dt from data — required for compute_g2_scaled (float, not Optional).
-        dt = _resolve_time_step(data)
+        dt = resolve_time_step(getattr(data, "dt", None), data.t1)
 
         # Pre-compute phi_unique for per-angle parameter mapping
         phi_unique = jnp.asarray(np.unique(np.asarray(phi)))
