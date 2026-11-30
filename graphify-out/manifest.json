@@ -1302,9 +1302,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py": {
-    "mtime": 1796029829.2023745,
-    "seen": 1796031490.9026794,
-    "ast_hash": "a0d8bcf52d9eeb8e7c1b39f25488e043",
+    "mtime": 1796031507.4695199,
+    "seen": 1796032400.7080486,
+    "ast_hash": "2c3a01d5a7c98747061b751e3bb59f71",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/heterodyne_hybrid_streaming.py": {
@@ -2028,9 +2028,9 @@
     "semantic_hash": ""
   },
   "docs/source/theory/heterodyne_memory_strategy.rst": {
-    "mtime": 1796018253.2492342,
-    "seen": 1796018524.5352232,
-    "ast_hash": "35a906c1d4e2a536a17a6dd4543c601c",
+    "mtime": 1796031507.4695199,
+    "seen": 1796032400.7081585,
+    "ast_hash": "c72de15ca1f22ff92812a09fcdcdb6ce",
     "semantic_hash": ""
   },
   "docs/source/theory/index.rst": {
@@ -3822,9 +3822,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper_stratified_route.py": {
-    "mtime": 1796029825.7723813,
-    "seen": 1796031490.9026904,
-    "ast_hash": "3df749ed23839217de26d1a012204f52",
+    "mtime": 1796031507.4695199,
+    "seen": 1796032400.7080605,
+    "ast_hash": "3f3a41d53ae0c2f2a5c36837e845d7b4",
     "semantic_hash": ""
   },
   "tests/optimization/test_rank_deficient_covariance.py": {
@@ -4206,8 +4206,8 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_layer2_not_streamed.py": {
-    "mtime": 1796030130.6518521,
-    "seen": 1796031490.9023829,
+    "mtime": 1796031507.4695199,
+    "seen": 1796032400.70777,
     "ast_hash": "de58c5853f5e1b43210b7500eefaa72e",
     "semantic_hash": ""
   },
