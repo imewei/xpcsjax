@@ -1,5 +1,6 @@
 """Unit tests for the whitened laminar streaming passes."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -128,3 +129,93 @@ def test_dependent_columns_keep_the_start(n_rows, rate):
     start, used = hw.averaged_scaling_start(_model, x, y, p0, None, chunk_size=7)
     assert not used
     np.testing.assert_array_equal(start, p0)
+
+
+@pytest.mark.parametrize(
+    "popt, start, end, reason",
+    [
+        ([np.nan], 100.0, 1.0, "non-finite"),
+        ([1.0], 100.0, np.inf, "non-finite"),
+        ([1.0], np.nan, 1.0, "non-finite"),
+        ([1.0], 100.0, 100.0 * (1 + 2e-9), "exceeds"),
+    ],
+)
+def test_bad_results_are_rejected(popt, start, end, reason):
+    with pytest.raises(RuntimeError, match=f"streaming result rejected: .*{reason}"):
+        hw.check_streaming_result(np.array(popt), start, end)
+
+
+@pytest.mark.parametrize("end", [50.0, 100.0, 100.0 * (1 + 0.5e-9)])
+def test_cost_within_tolerance_is_accepted(end):
+    hw.check_streaming_result(np.array([1.0]), 100.0, end)
+
+
+@pytest.mark.parametrize(
+    "result, status",
+    [
+        ({"success": True, "convergence_reason": "Gradient norm below tolerance"}, "converged"),
+        ({"success": False, "convergence_reason": "Maximum iterations reached"}, "max_iter"),
+        ({"success": False, "convergence_reason": "Phase failed", "status": 0}, "failed"),
+        ({"success": False}, "failed"),
+    ],
+)
+def test_status_comes_from_the_top_level_reason(result, status):
+    assert hw.streaming_convergence_status(result) == status
+
+
+def _noisy(n=40):
+    x, y = _data(n)
+    return x, y + np.random.default_rng(0).normal(0.0, 1e-3, n)
+
+
+def _weighted():
+    """40 noisy rows with a different weight on each, through the whitened model."""
+    x, y = _noisy()
+    inv = np.linspace(1.0, 3.0, 100).reshape(1, 10, 10)
+    return hw.whiten_model(_model, inv), x, y * inv[x[:, 0], x[:, 1], x[:, 2]]
+
+
+def _full_residual(model, x, y):
+    return lambda p: jnp.asarray(y) - model(x, *p)
+
+
+def test_covariance_matches_the_normal_equations():
+    model, x, y = _weighted()
+    p = jnp.array([0.3, 0.8, 0.2])
+    J = np.asarray(jax.jacfwd(_full_residual(model, x, y))(p))
+    r = np.asarray(_full_residual(model, x, y)(p))
+    expected = np.linalg.inv(J.T @ J) * (r @ r) / (len(y) - 5)
+    # 40 = 3 * 13 + 1: the last chunk is a single row.
+    got = hw.data_covariance(model, x, y, np.asarray(p), n_params_effective=5, chunk_size=13)
+    np.testing.assert_allclose(got, expected, rtol=1e-8)
+
+
+def _summed(x_batch, a, b, offset):
+    x = jnp.atleast_2d(x_batch)
+    return jnp.squeeze(offset + (a + b) * x[:, 1])
+
+
+def _root_rate(x_batch, contrast, offset, rate):
+    x = jnp.atleast_2d(x_batch)
+    return jnp.squeeze(offset + contrast * jnp.sqrt(rate) * x[:, 1])
+
+
+@pytest.mark.parametrize("case", ["dependent", "non_finite", "infinite_jacobian", "too_few_rows"])
+def test_covariance_is_unknown_when_it_cannot_be_certified(case):
+    x, y = _noisy(5 if case == "too_few_rows" else 40)
+    model = {"dependent": _summed, "infinite_jacobian": _root_rate}.get(case, _model)
+    # At rate 0 _root_rate has finite values and a non-finite derivative.
+    p = np.array([0.3, 0.8, 0.0 if case == "infinite_jacobian" else 0.2])
+    if case == "non_finite":
+        y = y.copy()
+        y[0] = np.nan
+    got = hw.data_covariance(model, x, y, p, n_params_effective=5, chunk_size=13)
+    assert got.shape == (3, 3) and np.all(np.isnan(got))
+
+
+def test_chunked_gradient_matches_half_the_cost():
+    model, x, y = _weighted()
+    p = np.array([0.1, 1.0, 0.3])
+    half_cost = lambda q: 0.5 * jnp.sum(_full_residual(model, x, y)(q) ** 2)  # noqa: E731
+    got = hw.half_cost_gradient(model, x, y, chunk_size=13)(p)
+    np.testing.assert_allclose(got, np.asarray(jax.grad(half_cost)(jnp.asarray(p))), rtol=1e-12)

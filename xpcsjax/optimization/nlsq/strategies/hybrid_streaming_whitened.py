@@ -6,17 +6,21 @@ unweighted problem. Rows are ``(phi_idx, t1_idx, t2_idx)`` grid indices.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from xpcsjax.optimization.exceptions import NLSQNoObservationsError
+from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
 from xpcsjax.optimization.nlsq.data_prep import sigma_in_sorted_phi_order
 
 # A row with sigma at or below this floor is not observed.
 _SIGMA_FLOOR = 1e-10
+# Relative cost increase over the start that is still put down to round-off.
+_COST_RTOL = 1e-9
 
 
 def full_sigma_grid(sigma: Any, phi_raw: Any, *, n_phi: int, n_t: int) -> np.ndarray | None:
@@ -242,3 +246,153 @@ def averaged_scaling_start(
         return start, False
     start[:2] = pair
     return start, True
+
+
+def check_streaming_result(popt: np.ndarray, start_cost: float, end_cost: float) -> None:
+    """Reject a result that is non-finite or costs more than its start.
+
+    Parameters
+    ----------
+    popt : np.ndarray
+        Fitted parameters.
+    start_cost : float
+        :func:`weighted_cost` at the start.
+    end_cost : float
+        :func:`weighted_cost` at ``popt``.
+
+    Raises
+    ------
+    RuntimeError
+        If the result is rejected.
+    """
+    if not (np.isfinite(popt).all() and np.isfinite(start_cost) and np.isfinite(end_cost)):
+        raise RuntimeError("streaming result rejected: non-finite parameter or cost")
+    if end_cost > start_cost * (1 + _COST_RTOL):
+        raise RuntimeError(
+            f"streaming result rejected: cost {end_cost} exceeds the start's {start_cost}"
+        )
+
+
+def data_covariance(
+    model_fn: Callable[..., Any],
+    x: np.ndarray,
+    y: np.ndarray,
+    params: np.ndarray,
+    *,
+    n_params_effective: int,
+    chunk_size: int,
+) -> np.ndarray:
+    """Return the Gauss-Newton covariance of the data residual at ``params``.
+
+    Parameters
+    ----------
+    model_fn : callable
+        The whitened model.
+    x : np.ndarray
+        Grid indices, shape ``(n, 3)``.
+    y : np.ndarray
+        Whitened data, shape ``(n,)``.
+    params : np.ndarray
+        Parameter vector of ``model_fn``, shape ``(p,)``.
+    n_params_effective : int
+        Parameter count of the degrees of freedom, at least ``p``.
+    chunk_size : int
+        Rows per pass.
+
+    Returns
+    -------
+    np.ndarray
+        ``(p, p)`` matrix ``inv(J.T @ J) * cost / (n - n_params_effective)``; all
+        NaN (unknown) if the Jacobian or cost is non-finite, no degree of freedom
+        is left, or the Jacobian is rank-deficient.
+    """
+    q = jnp.asarray(params, dtype=jnp.float64)
+
+    @jax.jit
+    def linearize(q: Any, rows: Any, data: Any) -> tuple[Any, Any]:
+        def residual(q: Any) -> tuple[Any, Any]:
+            r = data - jnp.ravel(model_fn(rows, *q))
+            return r, r
+
+        return jax.jacfwd(residual, has_aux=True)(q)
+
+    n = len(y)
+    unknown = np.full((q.size, q.size), np.nan)
+    r_factor = np.empty((0, q.size))
+    cost = 0.0
+    for lo in range(0, n, chunk_size):
+        jac, residual = linearize(q, x[lo : lo + chunk_size], y[lo : lo + chunk_size])
+        jac, residual = np.asarray(jac), np.asarray(residual)
+        # rank_deficient_covariance returns None for a non-finite matrix.
+        if not np.isfinite(jac).all():
+            return unknown
+        cost += float(residual @ residual)
+        r_factor = np.linalg.qr(np.vstack([r_factor, jac]), mode="r")
+    if not np.isfinite(cost) or n <= n_params_effective:
+        return unknown
+    if rank_deficient_covariance(r_factor, cost=cost / 2, n_data=n, pair=None) is not None:
+        return unknown
+    inverse = np.linalg.inv(r_factor)
+    return inverse @ inverse.T * cost / (n - n_params_effective)
+
+
+def half_cost_gradient(
+    model_fn: Callable[..., Any],
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    chunk_size: int,
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Return the gradient of half of :func:`weighted_cost`.
+
+    Parameters
+    ----------
+    model_fn : callable
+        The whitened model.
+    x : np.ndarray
+        Grid indices, shape ``(n, 3)``.
+    y : np.ndarray
+        Whitened data, shape ``(n,)``.
+    chunk_size : int
+        Rows per pass.
+
+    Returns
+    -------
+    callable
+        ``gradient(params) -> np.ndarray`` of shape ``(p,)``.
+    """
+
+    def half_cost(q: Any, rows: Any, data: Any) -> Any:
+        return 0.5 * jnp.sum((data - jnp.ravel(model_fn(rows, *q))) ** 2)
+
+    block_gradient = jax.jit(jax.grad(half_cost))
+
+    def gradient(params: np.ndarray) -> np.ndarray:
+        q = jnp.asarray(params, dtype=jnp.float64)
+        total = np.zeros(q.shape)
+        for lo in range(0, len(y), chunk_size):
+            total += np.asarray(block_gradient(q, x[lo : lo + chunk_size], y[lo : lo + chunk_size]))
+        return total
+
+    return gradient
+
+
+def streaming_convergence_status(result: Mapping[str, Any]) -> str:
+    """Return the status of an NLSQ streaming result.
+
+    Parameters
+    ----------
+    result : mapping
+        The optimizer's result; only its top-level ``success`` and
+        ``convergence_reason`` are read.
+
+    Returns
+    -------
+    str
+        ``"converged"``, ``"max_iter"`` or ``"failed"``.
+    """
+    if result.get("success"):
+        return "converged"
+    if result.get("convergence_reason") == "Maximum iterations reached":
+        return "max_iter"
+    return "failed"
