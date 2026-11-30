@@ -410,6 +410,8 @@ optimization:
     # PER-ANGLE MODE — controls how (contrast, offset) varies with angle:
     #   "auto"        Quantile-init averaged + jointly optimized   →  7 + 2 = 9 params
     #                 (auto-selects when n_phi >= constant_scaling_threshold)
+    #                 Hybrid streaming starts "auto" from a weighted
+    #                 least-squares pair instead, if that pair costs less.
     #   "constant"    Per-angle (β, o) FROZEN from quantile        →  7 params
     #   "individual"  Separate per-angle (β_k, o_k), optimized     →  7 + 2·n_phi
     #                 (prone to absorption; avoid for many angles)
@@ -489,6 +491,7 @@ optimization:
       # diffusion fit (otherwise D0/alpha lose signal).
       # update_frequency=50 re-computes weights using the current phi0
       # estimate every 50 L-BFGS iterations.
+      # NOT applied to large "averaged"/"constant" fits that stream.
       shear_weighting:
         enable: true                       # L5 — laminar_flow ONLY
         alpha: 1.0                         # 1.0 = linear |cos| weighting

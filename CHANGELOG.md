@@ -86,10 +86,12 @@ the rendered documentation.
   `group_variance_indices` while layer 3 is on, and one time axis shared by `t1`
   and `t2` with no two times within 1e-15 of each other) no longer fall back to
   in-memory stratified least-squares because they carry `sigma`: data and model
-  are divided by `sigma`. Shear weighting is not applied on this path, and
-  layer 3, though reported on when enabled, adds no penalty.
+  are divided by `sigma`, and rows with `sigma` at or below 1e-10 or not finite
+  are dropped with a warning. Shear weighting is not applied on this path, and
+  layer 3 adds no penalty there, so it is reported inactive.
   Uncertainties are rank-checked and reported as unknown when they cannot be
-  determined. A fit that stops at the iteration limit reports `max_iter`.
+  determined. A fit that stops at the iteration limit reports `max_iter`; one
+  whose solver phase fails falls back to stratified least-squares.
   Results can differ from the stratified ones. In design-stage measurements on
   synthetic data, peak memory was lower than the in-memory solver's, but it
   still grows with the data. Streaming fits that do fall back now record

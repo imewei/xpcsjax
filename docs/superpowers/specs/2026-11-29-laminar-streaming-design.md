@@ -87,12 +87,15 @@ groups can switch it on, and the stratified solve has no such term.
    `convergence_reason`:
    - success: `converged`;
    - `Maximum iterations reached`: `max_iter`, set directly;
-   - any other unsuccessful stop, including `Phase failed`: `failed`.
+   - any other unsuccessful stop: `failed`.
 
-   The raw status and reason go to the diagnostics. Raw status 0 must not reach
-   the wrapper's regrading rule, because a failed phase returns 0 too.
+   A `Phase failed` result gets no status: it raises with NLSQ's message and the
+   fit falls back to stratified least squares (decided 2026-11-29). The raw status
+   and reason go to the diagnostics. Raw status 0 must not reach the wrapper's
+   regrading rule, because an iteration-limit stop returns 0 too.
 7. **Layer 5** is off on this branch: NLSQ residual weighting is disabled and the
-   diagnostics carry the inactive marker. The layer 2 branch keeps it.
+   diagnostics carry the inactive marker. The layer 2 branch keeps it. Layer 3
+   adds no penalty on this branch, so it is reported inactive.
 8. **Layer 4.** When a scaling pair is optimized (`averaged`, or `constant` after
    a failed quantile estimate), pass the monitor as `callback=`. Its gradient is
    that of half the weighted cost over the observed rows, in the solver's reduced
@@ -172,7 +175,9 @@ NLSQ holds the whole input as `float64` and returns full residuals, and most of
 the peak is reached before the solver call. The numbers include the probe's own
 full-size copies, leave out the covariance pass, and use a 10 x 10 time grid, so
 the `sigma` grid was tiny; a real one is as large as the data. A `MemoryError`
-still falls back to the hungrier stratified solver, as today.
+still falls back to the hungrier stratified solver: NLSQ returns one raised
+inside a phase as `Phase failed`, which raises, and one raised elsewhere reaches
+the fallback handler as today.
 
 ## Evidence for the inputs
 
@@ -213,7 +218,8 @@ than `1e-9` relative and NLSQ's uncertainties to the 3 digits compared.
 - Dependent parameters (`beta` fixed at 0), non-finite input and too few rows
   give unknown uncertainties.
 - A dependent or costlier scaling solve keeps the current start.
-- Converged, iteration limit and failed phase give the three statuses.
+- Converged and iteration limit give their statuses; a failed phase falls back
+  with the solver's message.
 - `individual` mode, a static mode and custom group indices fall back as today.
 - Layer 5 reports the inactive marker; layer 4 on and off give identical results
   and its block reports its observations.
