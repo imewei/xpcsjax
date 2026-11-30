@@ -1136,7 +1136,8 @@ class NLSQWrapper(NLSQAdapterBase):
         sigma_for_solver = self._prepare_sigma_data(stratified_data, n_data)
         if sigma_for_solver is not None:
             _sigma_min, _sigma_max = float(sigma_for_solver.min()), float(sigma_for_solver.max())
-            if np.isclose(_sigma_min, _sigma_max):
+            # Relative only: the default atol (1e-8) calls any tiny sigma uniform.
+            if np.isclose(_sigma_min, _sigma_max, atol=0.0):
                 sigma_for_solver = None
             else:
                 logger.info(

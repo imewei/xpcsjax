@@ -868,3 +868,59 @@ def test_theoretical_fits_derive_dt_from_the_data(n_times):
     np.testing.assert_allclose(
         derived["c2_theoretical_raw"], given["c2_theoretical_raw"], rtol=1e-12
     )
+
+
+# --- Tiny heteroscedastic sigma -----------------------------------------------
+
+
+@pytest.mark.parametrize("uniform", [False, True])
+def test_sigma_uniformity_is_relative_to_its_size(monkeypatch, uniform):
+    sigma = np.full((3, 20, 20), 1e-9)
+    sigma[:, ::2] *= 1 + 1e-7 if uniform else 2.0
+    data, config, physical = _wrapper_inputs(
+        "laminar_flow",
+        sigma,
+        {
+            "stratification": {"enabled": True, "target_chunk_size": 100},
+            "nlsq": {"anti_degeneracy": {"per_angle_mode": "individual"}},
+        },
+    )
+    given = []
+    original = wrapper_module.curve_fit
+
+    def spy(*args, **kwargs):
+        given.append(kwargs.get("sigma"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(wrapper_module, "curve_fit", spy)
+    truth = np.array([0.3, 1.0, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+    result = wrapper_module.NLSQWrapper().fit(
+        data,
+        config,
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        analysis_mode="laminar_flow",
+    )
+
+    assert given
+    if uniform:
+        assert all(s is None for s in given)
+    else:
+        assert sorted(np.unique(given[0])) == [1e-9, 2e-9]
+        assert result.chi_squared > 1e10  # (residual / sigma)^2, not the raw SSR
+
+
+def test_adapter_warns_that_tiny_heteroscedastic_sigma_is_dropped(monkeypatch, caplog):
+    sigma = np.full((3, 20, 20), 1e-9)
+    sigma[:, ::2] *= 2.0
+    data, config, _ = _wrapper_inputs("laminar_flow", sigma, {})
+
+    def stop(*args, **kwargs):
+        raise _Captured
+
+    monkeypatch.setattr(core_module, "NLSQAdapter", stop)
+    with pytest.raises(_Captured):
+        fit_nlsq_jax(_as_dict(data), config, use_adapter=True)
+
+    assert "sigma weighting" in caplog.text

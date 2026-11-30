@@ -13,6 +13,14 @@ the rendered documentation.
 
 ### Changed
 
+- **A very small `sigma` that varies is no longer treated as uniform.** The
+  `laminar_flow` and static in-memory (including angle-stratified data), large and
+  recovery solves dropped `sigma`
+  when its minimum and maximum differed by less than about 1e-8, whatever its
+  size. They now compare the spread with the size of `sigma` (relative tolerance
+  1e-5), so such a fit is weighted: parameters, chi-squared and uncertainties
+  change. `sigma` that is uniform within that tolerance behaves as before. The
+  `use_adapter=True` warning that `sigma` is dropped now also appears for it.
 - **One rule for a missing time step `dt` in fits.** An explicit `dt` (data or
   configuration) still wins. When there is none, every fitting route now derives
   it from the smallest spacing of the distinct times, logs one warning per fit,
