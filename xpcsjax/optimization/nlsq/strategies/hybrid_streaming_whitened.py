@@ -23,6 +23,13 @@ from xpcsjax.optimization.nlsq.results import ConvergenceStatus
 _COST_RTOL = 1e-9
 
 
+def _weight_cells(x: Any, ndim: int) -> tuple[Any, ...]:
+    """Index of each row's weight: its grid cell, or its row number if 1-D."""
+    if ndim == 1:
+        return (x[..., 3],)
+    return tuple(x[..., i] for i in range(3))
+
+
 def whiten_observations(
     x_data: np.ndarray,
     y_data: np.ndarray,
@@ -35,11 +42,13 @@ def whiten_observations(
     Parameters
     ----------
     x_data : np.ndarray
-        Integer grid indices, shape ``(n, 3)``.
+        Integer grid indices, shape ``(n, 3)``, plus a fourth column with the
+        row's position in ``sigma_grid`` when that is one value per row.
     y_data : np.ndarray
         Data values, shape ``(n,)``.
     sigma_grid : np.ndarray or None
-        A :func:`full_sigma_grid` result; ``None`` means unit weights.
+        A :func:`full_sigma_grid` result, or 1-D per-row sigma (repeated
+        angles); ``None`` means unit weights.
     chunk_size : int
         Rows per pass.
 
@@ -50,8 +59,8 @@ def whiten_observations(
     y_kept : np.ndarray
         Their data divided by sigma.
     inv_sigma : np.ndarray or None
-        ``1 / sigma`` on the grid, zero at or below the floor and where sigma
-        is not finite.
+        ``1 / sigma``, shaped as ``sigma_grid``, zero at or below the floor and
+        where sigma is not finite.
 
     Raises
     ------
@@ -65,8 +74,7 @@ def whiten_observations(
         )
 
         def observed(rows: slice) -> tuple[tuple[np.ndarray, ...], np.ndarray]:
-            x = x_data[rows]
-            cells = x[:, 0], x[:, 1], x[:, 2]
+            cells = _weight_cells(x_data[rows], sigma_grid.ndim)
             return cells, observed_sigma_mask(sigma_grid[cells])
 
         # Count first, so the kept rows are only ever held once.
@@ -97,7 +105,7 @@ def whiten_model(model_fn: Callable[..., Any], inv_sigma: np.ndarray | None) -> 
     model_fn : callable
         ``model_fn(x_batch, *params)``.
     inv_sigma : np.ndarray or None
-        The grid from :func:`whiten_observations`.
+        The weights from :func:`whiten_observations`.
 
     Returns
     -------
@@ -111,7 +119,7 @@ def whiten_model(model_fn: Callable[..., Any], inv_sigma: np.ndarray | None) -> 
     def weighted_model(x_batch: Any, *params: Any) -> Any:
         model = model_fn(x_batch, *params)
         # NLSQ passes the indices as float64.
-        cells = tuple(x_batch[..., i].astype(jnp.int32) for i in range(3))
+        cells = tuple(i.astype(jnp.int32) for i in _weight_cells(x_batch, weights.ndim))
         return model * weights[cells].reshape(jnp.shape(model))
 
     return weighted_model

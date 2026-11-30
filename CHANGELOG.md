@@ -13,6 +13,17 @@ the rendered documentation.
 
 ### Changed
 
+- **A repeated phi angle keeps its own `sigma`.** When one angle was measured
+  more than once and `sigma` differs between the measurements, some rows were
+  weighted with another measurement's `sigma`: in stratified least squares, the
+  in-memory fit on angle-stratified data, sequential fits and non-whitened
+  streaming (half the rows for angles [0, 45, 45, 90], up to three quarters when
+  unsorted). Whitened streaming raised `ValueError` instead and the fit fell
+  back to stratified least squares. Each row now uses its own measurement's
+  `sigma`, so fitted parameters, chi-squared,
+  uncertainties and the observed-row count change in those fits, and whitened
+  streaming now runs. Fits with unique angles are unchanged. Repeated angles
+  still share one contrast and offset.
 - **Out-of-core divides reduced chi-squared by the parameter count its
   covariance used.** With fixed physical parameters it still counted them, so
   reduced chi-squared was too high by (n - p_free) / (n - p_all). It now drops

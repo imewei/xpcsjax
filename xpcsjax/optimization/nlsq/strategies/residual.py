@@ -87,6 +87,10 @@ class StratifiedResidualFunction:
         # but self.sigma is never referenced outside __init__.
         self._sigma_jax = jnp.asarray(sigma_array)
         del sigma_array  # Allow GC of the intermediate numpy copy
+        # Repeated angles: one sigma per row in chunk order, used instead of a
+        # gather from the grid.
+        rows = getattr(stratified_data, "sigma_rows", None)
+        self._sigma_rows_jax = None if rows is None else jnp.asarray(rows)
         self.per_angle_scaling = per_angle_scaling
         self.physical_param_names = physical_param_names
         self.logger = logger or get_logger(__name__)
@@ -632,8 +636,11 @@ class StratifiedResidualFunction:
         g2_theory_all = g2_theory_flat[self.flat_indices_all]
 
         # Get sigma values for ALL points (single indexing operation)
-        sigma_flat = sigma_full.reshape(-1)
-        sigma_all = sigma_flat[self.flat_indices_all]
+        if self._sigma_rows_jax is not None:
+            sigma_all = self._sigma_rows_jax
+        else:
+            sigma_flat = sigma_full.reshape(-1)
+            sigma_all = sigma_flat[self.flat_indices_all]
 
         # Compute ALL residuals — mask out zero-sigma points entirely
         EPS = 1e-10

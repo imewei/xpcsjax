@@ -64,6 +64,8 @@ class StratifiedChunkedData:
 
     chunks: list[Any]
     sigma: Any
+    # One sigma per row in chunk order (repeated angles only); replaces ``sigma``.
+    sigma_rows: Any = None
 
 
 def create_stratified_chunks(
@@ -173,7 +175,7 @@ def create_stratified_chunks(
             )
             chunks.append(chunk)
 
-    return StratifiedChunkedData(chunks, sigma)
+    return StratifiedChunkedData(chunks, sigma, getattr(stratified_data, "sigma_rows", None))
 
 
 def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
@@ -190,7 +192,8 @@ def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
     sigma : array-like, optional
         The ``(n_phi, n_t1, n_t2)`` grid in sorted-angle order that the engine
         gathers from, or one ``(n_t1, n_t2)`` grid shared by all angles. Defaults
-        to ``stratified_data.sigma``; ``None`` means unit sigma.
+        to ``stratified_data.sigma``; ``None`` means unit sigma. Ignored when
+        ``stratified_data.sigma_rows`` holds one sigma per row.
 
     Returns
     -------
@@ -200,13 +203,16 @@ def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
     t1 = np.asarray(stratified_data.t1_flat)
     t2 = np.asarray(stratified_data.t2_flat)
     blocks = row_blocks(t1.size)
-    if sigma is None:
+    rows = getattr(stratified_data, "sigma_rows", None)
+    if rows is not None:
+        sigma = rows  # repeated angles: one per row, nothing to gather
+    elif sigma is None:
         sigma = getattr(stratified_data, "sigma", None)
     axes: tuple[np.ndarray, ...] = ()  # row values that index the sigma grid
     grids: list[np.ndarray] = []  # their sorted unique values
     if sigma is not None:
         sigma = np.asarray(sigma)
-        phi = getattr(stratified_data, "phi_flat", None)
+        phi = None if rows is not None else getattr(stratified_data, "phi_flat", None)
         if phi is None:
             sigma = np.broadcast_to(sigma.reshape(-1), t1.shape)
         else:

@@ -2,20 +2,40 @@
 
 import logging
 import time
+import types
 
+import jax
 import numpy as np
 import pytest
 
-from tests.optimization.test_fixed_parameters_integration import _PHYSICAL_BY_MODE
+from tests.optimization import _hybrid_streaming_fixtures as small
+from tests.optimization.test_fixed_parameters_integration import (
+    _PHYSICAL_BY_MODE,
+    DT,
+    L,
+    Q,
+    _config,
+    _synthetic_data,
+)
+from tests.optimization.test_laminar_streaming_route import _echo, _fake_optimizer
 from tests.optimization.test_observed_row_count import (
     _N_PHI,
     _carried_rows,
     _residual_sigma,
     _wrapper_inputs,
 )
+from xpcsjax.config import ConfigManager
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies import out_of_core
+from xpcsjax.optimization.nlsq.strategies.residual import create_stratified_residual_function
+from xpcsjax.optimization.nlsq.strategies.residual_jit import StratifiedResidualFunctionJIT
+from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
+    _n_contributing_rows,
+    create_stratified_chunks,
+)
 from xpcsjax.optimization.nlsq.wrapper_out_of_core_route import run_out_of_core_route
 
 # --- Out-of-core: one parameter count with a fixed parameter ------------------
@@ -76,3 +96,227 @@ def test_out_of_core_does_not_count_a_fixed_parameter(monkeypatch, mode):
         result.chi_squared / (_carried_rows(sigma) - n_free) * inverses[-1],
         rtol=1e-12,
     )
+
+
+# --- Repeated angles: every row keeps its own measurement's sigma -------------
+
+_ORDERS = [[0.0, 45.0, 45.0, 90.0], [90.0, 45.0, 0.0, 45.0]]
+_N_T = 6
+
+
+def _tagged(phi_raw, *, mask=True):
+    """Data whose slab ``k`` has g2 = 1 + k/10 and sigma = (k + 1)/100."""
+    k = np.arange(len(phi_raw))[:, None, None] * np.ones((1, _N_T, _N_T))
+    sigma = 0.01 * (k + 1)
+    if mask:
+        sigma[-1, 0, 1:4] = 0.0  # masked cells in the last measurement only
+    t = np.arange(1, _N_T + 1) * DT
+    return types.SimpleNamespace(
+        phi=np.asarray(phi_raw), t1=t, t2=t, g2=1.0 + 0.1 * k, sigma=sigma, q=Q, L=L, dt=DT
+    )
+
+
+def _true_sigma(data, g2_rows, t1_idx, t2_idx):
+    slab = np.rint((np.asarray(g2_rows) - 1.0) / 0.1).astype(int)
+    return data.sigma[slab, t1_idx, t2_idx]
+
+
+def _stratify(data, **stratification):
+    config = ConfigManager(
+        config_override=_config(
+            "laminar_flow",
+            extra_top={
+                "optimization": {
+                    "stratification": {"enabled": True, "target_chunk_size": 20, **stratification}
+                }
+            },
+        )
+    )
+    return wrapper_module.NLSQWrapper()._apply_stratification_if_needed(
+        data, True, config, logging.getLogger(__name__)
+    )
+
+
+@pytest.mark.parametrize("use_index_based", [False, True])
+@pytest.mark.parametrize("phi_raw", _ORDERS)
+def test_repeated_angle_rows_read_their_own_sigma(phi_raw, use_index_based):
+    data = _tagged(phi_raw)
+    stratified = _stratify(data, use_index_based=use_index_based)
+    t1_idx = np.searchsorted(data.t1, stratified.t1_flat)
+    t2_idx = np.searchsorted(data.t2, stratified.t2_flat)
+    g2 = np.asarray(stratified.g2_flat)
+    want = _true_sigma(data, g2, t1_idx, t2_idx)
+    observed = (t1_idx != t2_idx) & (want > 0)
+
+    per_point = wrapper_module.NLSQWrapper()._prepare_sigma_data(stratified, g2.size)
+    np.testing.assert_array_equal(per_point, want)
+    assert _n_contributing_rows(stratified) == np.count_nonzero(observed)
+
+    chunked = create_stratified_chunks(stratified, 20)
+    assert _n_contributing_rows(stratified, chunked.sigma) == np.count_nonzero(observed)
+    names = list(_PHYSICAL_BY_MODE["laminar_flow"])
+    # Contrast and offset 0 make the theory 0, so a residual is g2 / sigma.
+    params = np.array([*[0.0] * 6, *_PHYSICAL_BY_MODE["laminar_flow"].values()])
+    expected = np.divide(g2, want, out=np.zeros_like(g2), where=observed)
+    jitted = StratifiedResidualFunctionJIT(chunked, True, names)
+    np.testing.assert_allclose(
+        np.asarray(jitted(params))[np.asarray(jitted.mask).ravel()], expected, rtol=1e-12
+    )
+    eager = create_stratified_residual_function(
+        stratified_data=chunked,
+        per_angle_scaling=True,
+        physical_param_names=names,
+        logger=None,
+        validate=False,
+    )
+    np.testing.assert_allclose(np.asarray(eager(params)), expected, rtol=1e-12)
+
+
+def test_unique_angles_carry_no_per_row_sigma():
+    stratified = _stratify(_tagged([90.0, 45.0, 0.0]))
+    assert getattr(stratified, "sigma_rows", None) is None
+    assert getattr(create_stratified_chunks(stratified, 20), "sigma_rows", None) is None
+
+
+@pytest.mark.parametrize("phi_raw", _ORDERS)
+def test_sequential_repeated_angle_rows_read_their_own_sigma(monkeypatch, phi_raw):
+    data = _tagged(phi_raw, mask=False)
+    config = ConfigManager(
+        config_override=_config(
+            "laminar_flow",
+            extra_top={"optimization": {"stratification": {"force_sequential_fallback": True}}},
+        )
+    )
+    physical = list(_PHYSICAL_BY_MODE["laminar_flow"].values())
+    truth = np.array([0.3, 1.0, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+    original = wrapper_module.optimize_per_angle_sequential
+    seen, residuals, chi_squared = [], [], []
+
+    def spy(**kwargs):
+        inner = kwargs["residual_func"]
+        residuals.append(inner)
+        flat = np.array(kwargs["initial_params"], dtype=float)
+        flat[:6] = 0.0  # contrast and offset 0: a residual is g2 / sigma
+
+        def checked(params, phi, t1, t2, g2, *sigma):
+            out = inner(params, phi, t1, t2, g2, *sigma)
+            if not isinstance(out, jax.core.Tracer):  # the eager call per angle
+                used = g2 / np.asarray(inner(flat, phi, t1, t2, g2, *sigma)) - 1e-10
+                t1_idx, t2_idx = np.searchsorted(data.t1, t1), np.searchsorted(data.t2, t2)
+                seen.append((used, _true_sigma(data, g2, t1_idx, t2_idx)))
+            return out
+
+        return original(**{**kwargs, "residual_func": checked})
+
+    reduced = wrapper_module._safe_reduced_chi_squared
+    monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", spy)
+    monkeypatch.setattr(
+        wrapper_module,
+        "_safe_reduced_chi_squared",
+        lambda chi2, *args: chi_squared.append(chi2) or reduced(chi2, *args),
+    )
+
+    result = wrapper_module.NLSQWrapper().fit(
+        data,
+        config,
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        analysis_mode="laminar_flow",
+    )
+
+    assert seen
+    for used, want in seen:
+        np.testing.assert_allclose(used, want, rtol=1e-6)
+    # The reported chi-squared weights each row by its own sigma too.
+    phi, t1, t2 = (a.ravel() for a in np.meshgrid(data.phi, data.t1, data.t2, indexing="ij"))
+    unweighted = residuals[0](
+        result.parameters, phi, t1, t2, data.g2.ravel(), np.ones(data.g2.size)
+    )
+    assert chi_squared[-1] == pytest.approx(
+        np.sum((np.asarray(unweighted) / data.sigma.ravel()) ** 2), rel=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "anti_degeneracy",
+    [
+        {"per_angle_mode": "auto"},  # whitened
+        {"per_angle_mode": "individual", "hierarchical": {"enable": False}},
+    ],
+    ids=["whitened", "plain"],
+)
+@pytest.mark.parametrize("phi_raw", _ORDERS)
+def test_streaming_repeated_angle_rows_read_their_own_sigma(monkeypatch, phi_raw, anti_degeneracy):
+    data = _tagged(phi_raw)
+    stratified = _stratify(data)
+    seen = _fake_optimizer(monkeypatch, _echo())
+    monkeypatch.setattr(hs, "HYBRID_STREAMING_AVAILABLE", True)
+    monkeypatch.setattr(hs, "HybridStreamingConfig", lambda **kw: kw)
+    names = small._PHYSICAL_NAMES
+    initial, bounds = small._constant_mode_initial_and_bounds(3)
+
+    hs.fit_with_stratified_hybrid_streaming(
+        stratified_data=stratified,
+        per_angle_scaling=True,
+        physical_param_names=names,
+        initial_params=initial,
+        bounds=bounds,
+        logger=small._NullLogger(),
+        hybrid_config={},
+        anti_degeneracy_config=anti_degeneracy,
+    )
+
+    x, y = (np.asarray(a) for a in seen["data_source"])
+    t1_idx, t2_idx = x[:, 1].astype(int), x[:, 2].astype(int)
+    if anti_degeneracy["per_angle_mode"] == "auto":
+        # Contrast 0 and offset 1 make the model 1, so the whitened model is 1/sigma.
+        weight = np.asarray(seen["func"](x, 0.0, 1.0, *seen["p0"][2:]))
+        used, g2 = 1.0 / weight, y / weight
+    else:
+        used, g2 = np.asarray(seen["sigma"]), y
+    np.testing.assert_allclose(used, _true_sigma(data, g2, t1_idx, t2_idx), rtol=1e-12)
+    off_diagonal = len(phi_raw) * _N_T * (_N_T - 1)
+    assert y.size == off_diagonal - (3 if anti_degeneracy["per_angle_mode"] == "auto" else 0)
+
+
+@pytest.mark.parametrize("per_angle_mode", ["auto", "individual"])
+def test_streaming_real_solve_with_a_repeated_angle(per_angle_mode):
+    """The whitened solver and the layer 2 loss weigh rows as the residuals do."""
+    raw = _synthetic_data("laminar_flow", n_t=_N_T, n_phi=3)
+    slabs = [0, 1, 1, 2]
+    data = _tagged(np.asarray(raw["phi"])[slabs], mask=False)
+    data.g2 = np.asarray(raw["g2"])[slabs]
+    stratified = _stratify(data)
+    physical = _PHYSICAL_BY_MODE["laminar_flow"]
+    truth = np.array([*[0.3] * 3, *[1.0] * 3, *physical.values()])
+    width = 0.5 * np.abs(truth) + 1e-3
+
+    popt, _, info = hs.fit_with_stratified_hybrid_streaming(
+        stratified_data=stratified,
+        per_angle_scaling=True,
+        physical_param_names=list(physical),
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        logger=small._NullLogger(),
+        hybrid_config={},
+        # Layer 3 off: the layer 2 loss is then the plain sum of squares.
+        anti_degeneracy_config={
+            "per_angle_mode": per_angle_mode,
+            "regularization": {"enable": False},
+        },
+    )
+
+    residuals = create_stratified_residual_function(
+        stratified_data=create_stratified_chunks(stratified, 20),
+        per_angle_scaling=True,
+        physical_param_names=list(physical),
+        logger=None,
+        validate=False,
+    )(popt)
+    cost = (
+        info["hybrid_streaming_diagnostics"]["weighted_cost"]
+        if per_angle_mode == "auto"
+        else info["final_loss"]
+    )
+    assert cost == pytest.approx(float(np.sum(np.asarray(residuals) ** 2)), rel=1e-8)

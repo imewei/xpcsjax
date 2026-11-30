@@ -1118,19 +1118,25 @@ def fit_with_stratified_hybrid_streaming(
     sigma: np.ndarray | None = None
     inv_sigma: np.ndarray | None = None
     n_rows_dropped_sigma = 0
+    # Set when an angle repeats: one sigma per row (pre-filter order), because a
+    # grid indexed by angle cannot tell two measurements at one angle apart.
+    sigma_rows = getattr(stratified_data, "sigma_rows", None)
     if whitened_route:
         # sigma stays None: the data are divided here and the model further below.
         n_rows_in = len(y_data)
-        x_data, y_data, inv_sigma = whitened.whiten_observations(
-            x_data,
-            y_data,
-            whitened.full_sigma_grid(
+        if sigma_rows is None:
+            sigma_weights = whitened.full_sigma_grid(
                 getattr(stratified_data, "sigma", None),
                 getattr(stratified_data, "phi_raw", None),
                 n_phi=n_phi,
                 n_t=len(t1_unique),
-            ),
-            chunk_size=chunk_size,
+            )
+        else:
+            # The model needs each row's weight: give x the row number as well.
+            sigma_weights = np.asarray(sigma_rows, dtype=np.float64)[non_diagonal_mask]
+            x_data = np.column_stack([x_data, np.arange(n_rows_in, dtype=np.int32)])
+        x_data, y_data, inv_sigma = whitened.whiten_observations(
+            x_data, y_data, sigma_weights, chunk_size=chunk_size
         )
         n_rows_dropped_sigma = n_rows_in - len(y_data)
         if n_rows_dropped_sigma:
@@ -1139,6 +1145,8 @@ def fit_with_stratified_hybrid_streaming(
                 f"({100 * n_rows_dropped_sigma / n_rows_in:.2f}% of the off-diagonal rows) "
                 "whose sigma is at or below the floor or not finite"
             )
+    elif sigma_rows is not None:
+        sigma = np.asarray(sigma_rows, dtype=np.float64)[non_diagonal_mask]
     elif getattr(stratified_data, "sigma", None) is not None:
         sigma_3d = np.asarray(stratified_data.sigma, dtype=np.float64)
         # sigma_3d's axis-0 follows the RAW (loader-order) phi array, not the
