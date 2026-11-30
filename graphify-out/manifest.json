@@ -1302,9 +1302,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py": {
-    "mtime": 1796017032.96463,
-    "seen": 1796017915.2340496,
-    "ast_hash": "c7c4e4e42384510e087be53a07afa704",
+    "mtime": 1796018473.0199647,
+    "seen": 1796018524.5350242,
+    "ast_hash": "1175e8981e6a7397135ac88a9a77a4e4",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/heterodyne_hybrid_streaming.py": {
@@ -2028,9 +2028,9 @@
     "semantic_hash": ""
   },
   "docs/source/theory/heterodyne_memory_strategy.rst": {
-    "mtime": 1796016513.077486,
-    "seen": 1796017915.234277,
-    "ast_hash": "893e8d9603fa2a9820b2d6601281533b",
+    "mtime": 1796018253.2492342,
+    "seen": 1796018524.5352232,
+    "ast_hash": "35a906c1d4e2a536a17a6dd4543c601c",
     "semantic_hash": ""
   },
   "docs/source/theory/index.rst": {
