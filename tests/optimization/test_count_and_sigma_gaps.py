@@ -989,3 +989,23 @@ def test_multistart_reports_a_dropped_start_over_a_lower_failed_one(raise_on_tot
     reported = result.to_optimization_result()
     assert reported.convergence_status == "partial"
     assert reported.recovery_actions == [note]
+
+
+def test_single_start_fit_carries_the_dropped_chunk_flag(monkeypatch):
+    solved = _break_chunk(monkeypatch, "failed")
+    data, config, _ = _large_inputs()
+    physical = _PHYSICAL_BY_MODE["laminar_flow"]
+    config.config["initial_parameters"]["fixed_parameters"] = {"D_offset": physical["D_offset"]}
+    raw = _as_dict(data)
+    assert raw["dt"] == DT
+
+    result = fit_nlsq_jax(raw, config)
+
+    assert solved
+    assert result.convergence_status == "partial"
+    assert result.quality_flag == "unknown"
+    assert [a for a in result.recovery_actions if a.startswith("nlsq_dropped_chunks")]
+    # A fixed parameter is known, flagged fit or not.
+    fixed = len(result.parameters) - len(physical) + list(physical).index("D_offset")
+    assert result.uncertainties[fixed] == 0.0
+    assert np.isnan(np.delete(result.uncertainties, fixed)).all()
