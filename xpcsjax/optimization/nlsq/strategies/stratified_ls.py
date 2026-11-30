@@ -26,7 +26,7 @@ from xpcsjax.optimization.nlsq.anti_degeneracy_controller import (
     AntiDegeneracyController,
 )
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, gauss_newton_covariance
-from xpcsjax.optimization.nlsq.data_prep import sigma_in_sorted_phi_order
+from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
     restore_by_mask_jax,
@@ -102,11 +102,21 @@ def create_stratified_chunks(
         stratified_data.sigma
     )  # 3D array (n_phi, n_t1, n_t2), or None (unweighted unit-sigma sentinel)
     if sigma is not None:
-        # sigma's angle axis follows the raw loader phi order; the residual
-        # engines gather it by sorted-phi index. No-op for ascending phi.
-        sigma = sigma_in_sorted_phi_order(
-            np.asarray(sigma), getattr(stratified_data, "phi_raw", None)
+        # The residual engines gather a full grid by sorted-phi index, and JAX
+        # clamps an out-of-range index instead of raising.
+        phi_raw = getattr(stratified_data, "phi_raw", None)
+        n_phi = np.size(phi_raw) if phi_raw is not None else np.unique(phi_flat).size
+        shape = (
+            n_phi,
+            np.size(getattr(stratified_data, "t1", ())),
+            np.size(getattr(stratified_data, "t2", ())),
         )
+        # A full grid on the object's own time axes needs no sort of every flat row.
+        if np.shape(sigma) == shape and np.size(sigma) == len(g2_flat):
+            n_t1, n_t2 = shape[1:]
+        else:
+            n_t1, n_t2 = np.unique(t1_flat).size, np.unique(t2_flat).size
+        sigma = full_sigma_grid(sigma, phi_raw, n_phi=n_phi, n_t=n_t1, n_t2=n_t2)
     q = stratified_data.q
     L = stratified_data.L
     dt = getattr(stratified_data, "dt", None)
@@ -162,7 +172,7 @@ def create_stratified_chunks(
     return StratifiedChunkedData(chunks, sigma)
 
 
-def _n_contributing_rows(stratified_data: Any) -> int:
+def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
     """Count the rows that carry a residual.
 
     The residual engine zero-masks every row with ``|t1 - t2| <= 1e-15`` and every
@@ -173,7 +183,8 @@ def _n_contributing_rows(stratified_data: Any) -> int:
     t1 = np.asarray(stratified_data.t1_flat)
     t2 = np.asarray(stratified_data.t2_flat)
     n_valid = int(np.count_nonzero(np.abs(t1 - t2) > 1e-15))
-    sigma = getattr(stratified_data, "sigma", None)
+    if sigma is None:
+        sigma = getattr(stratified_data, "sigma", None)
     if sigma is not None:
         t1_axis, t2_axis = np.unique(t1), np.unique(t2)
         off_diag = np.abs(t1_axis[:, None] - t2_axis[None, :]) > 1e-15
@@ -979,7 +990,8 @@ def fit_with_stratified_least_squares(
                     J,
                     # Observations only: the engine zero-masks the t1 == t2 rows
                     # (covariance.py module docstring), so they carry no DOF.
-                    n_valid=_n_contributing_rows(stratified_data) or int(n_data_real),
+                    n_valid=_n_contributing_rows(stratified_data, chunked_data.sigma)
+                    or int(n_data_real),
                     n_params=int(n_params_effective),
                     loss="linear",
                 )

@@ -42,6 +42,24 @@ the rendered documentation.
 
 ### Fixed
 
+- **A `sigma` grid shared by all angles weights every angle** (#94). A grid of
+  shape `(n_t1, n_t2)` or `(1, n_t1, n_t2)` was accepted by the `laminar_flow`
+  and static-mode fits and then misread: the stratified residuals weighted every
+  later angle by the grid's last element, the in-memory fit ignored it and ran
+  unweighted, and the CMA-ES, sequential, out-of-core and unwhitened streaming
+  fits raised `IndexError` (whitened streaming was already correct). It is now
+  broadcast to every angle, so fits given one change value or stop crashing;
+  re-run them. A flattened full grid is still accepted. For a single value, the
+  in-memory fit ignores any uniform `sigma`, before and after this change, so its
+  results do not move; the sequential, out-of-core and CMA-ES fits, which raised
+  `IndexError` on one, now apply it. Any other shape that does not match the data
+  now raises `ValueError`, such as one value per angle
+  `(n_phi, 1, 1)`. This includes layouts holding the right number of values, such
+  as `(n_phi, n_t1 * n_t2)` or `(n_phi, n_t1, n_t2, 1)`, which CMA-ES and the
+  in-memory fit on unstratified data (always the case below 100,000 points under
+  the default `enabled: auto`) weighted correctly before: reshape them to
+  `(n_phi, n_t1, n_t2)`.
+
 - **Out-of-core fits (`laminar_flow` and the static modes) move every parameter**
   (#91). This tier, chosen for datasets too large for memory, could return the
   starting `D0` unchanged, report `converged`, and attach a finite uncertainty

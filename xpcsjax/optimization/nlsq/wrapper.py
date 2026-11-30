@@ -85,6 +85,7 @@ References
 """
 
 import contextlib
+import copy
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -194,8 +195,10 @@ from xpcsjax.optimization.nlsq.transforms import (
 
 # Memory management utilities (extracted to memory.py for reduced complexity)
 from xpcsjax.optimization.nlsq.data_prep import (
+    full_sigma_grid,
     rows_to_sorted_phi_index,
     sigma_in_sorted_phi_order,
+    sigma_on_data_grid,
 )
 from xpcsjax.optimization.nlsq.memory import (
     NLSQStrategy,
@@ -839,6 +842,14 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Start timing
         start_time = time.time()
+
+        # Direct callers skip core's normalization, and the standard path would
+        # fit a sigma it cannot gather as unweighted.
+        sigma, g2 = getattr(data, "sigma", None), getattr(data, "g2", None)
+        if sigma is not None and g2 is not None and not hasattr(data, "phi_flat"):
+            if np.shape(sigma) != np.shape(g2):
+                data = copy.copy(data)
+                data.sigma = sigma_on_data_grid(sigma, np.shape(g2))
 
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
@@ -2344,7 +2355,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         Root-cause fix for the standard/large/streaming curve_fit paths never
         weighting by ``data.sigma`` (only the sequential fallback did). Returns
-        ``None`` when sigma is unavailable or its flattened shape does not
+        ``None`` when sigma is unavailable or its flattened size does not
         match ``n_data`` (defensive: falls back to unweighted rather than
         mis-aligning weights to points).
 
@@ -2359,6 +2370,11 @@ class NLSQWrapper(NLSQAdapterBase):
         -------
         np.ndarray or None
             Per-point sigma, same order as ``ydata``, or ``None``.
+
+        Raises
+        ------
+        ValueError
+            If the data are stratified and sigma does not fit their grid.
         """
         sigma_raw = getattr(data, "sigma", None)
         if sigma_raw is None:
@@ -2371,13 +2387,21 @@ class NLSQWrapper(NLSQAdapterBase):
             # t1_flat / t2_flat carry the reordered, interleaved per-point
             # VALUES. Map each point back onto the sigma grid the same way
             # the sequential fallback's residual_func does.
-            # sigma rows follow data.phi_raw; the indices below are sorted-phi.
-            sigma_3d = sigma_in_sorted_phi_order(
-                np.asarray(sigma_raw, dtype=np.float64), getattr(data, "phi_raw", None)
-            )
             phi_unique = np.asarray(data.phi)
             t1_unique = np.asarray(data.t1)
             t2_unique = np.asarray(data.t2)
+            # sigma rows follow data.phi_raw; the indices below are sorted-phi.
+            phi_raw = getattr(data, "phi_raw", None)
+            sigma_3d = cast(
+                np.ndarray,
+                full_sigma_grid(
+                    sigma_raw,
+                    phi_raw,
+                    n_phi=np.size(phi_unique if phi_raw is None else phi_raw),
+                    n_t=t1_unique.size,
+                    n_t2=t2_unique.size,
+                ),
+            )
             # Round BOTH sides to the same precision before searchsorted —
             # rounding only the query while phi_unique keeps its raw
             # floating-point value shifts every index by +1 whenever the
@@ -2390,10 +2414,7 @@ class NLSQWrapper(NLSQAdapterBase):
             )
             t1_idx = np.searchsorted(t1_unique, np.asarray(data.t1_flat))
             t2_idx = np.searchsorted(t2_unique, np.asarray(data.t2_flat))
-            try:
-                sigma_flat = sigma_3d[phi_idx, t1_idx, t2_idx]
-            except IndexError:
-                return None
+            sigma_flat = sigma_3d[phi_idx, t1_idx, t2_idx]
         else:
             # Non-stratified: sigma has the same (n_phi, n_t1, n_t2) shape as
             # g2 (see core.py's default-sigma construction), so flattening it

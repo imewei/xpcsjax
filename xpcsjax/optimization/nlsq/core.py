@@ -48,6 +48,7 @@ from typing import Any, TypeVar
 import numpy as np
 
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.data_prep import sigma_on_data_grid
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -771,6 +772,10 @@ def _normalize_data_to_object(data: Any, config: Any, logger: Any) -> Any:
             raise ValueError("sigma values must be finite")
         if np.any(sigma_array <= 0):
             raise ValueError("sigma values must be strictly positive")
+        g2 = getattr(obj, "g2", None)
+        # Pre-stratified data holds a flat g2 beside a full sigma grid.
+        if g2 is not None and not hasattr(obj, "phi_flat"):
+            sigma_array = sigma_on_data_grid(sigma_array, np.shape(g2))
         obj.sigma = sigma_array
 
     if isinstance(data, dict):
@@ -904,6 +909,18 @@ def _normalize_data_to_object(data: Any, config: Any, logger: Any) -> Any:
         return data_obj
     _ensure_positive_sigma(data)
     return data
+
+
+def _data_with_sigma_on_grid(data: dict[str, Any]) -> dict[str, Any]:
+    """Return ``data`` with any ``sigma`` on the correlation stack's shape.
+
+    Called before the per-start and CMA-ES ``except`` blocks, so a sigma that
+    does not fit raises instead of becoming a failed result.
+    """
+    if "sigma" not in data:
+        return data
+    c2_shape = np.shape(data["c2_exp" if "c2_exp" in data else "g2"])
+    return {**data, "sigma": sigma_on_data_grid(data["sigma"], c2_shape)}
 
 
 def _validate_data(data: dict[str, Any]) -> None:
@@ -1575,6 +1592,7 @@ def fit_nlsq_multistart(
 
     # Validate data
     _validate_data(data)
+    data = _data_with_sigma_on_grid(data)
 
     # Get analysis mode and parameter setup
     analysis_mode = _get_analysis_mode(config)
@@ -1875,6 +1893,7 @@ def fit_nlsq_cmaes(
 
     # Validate data
     _validate_data(data)
+    data = _data_with_sigma_on_grid(data)
 
     # Get analysis mode and parameter setup
     analysis_mode = _get_analysis_mode(config)
@@ -2022,7 +2041,7 @@ def fit_nlsq_cmaes(
             # This path never goes through `_normalize_data_to_object`, so apply
             # the same boundary guard here: sigma is a divisor of every residual,
             # and a zero/NaN entry silently yields an inf/NaN chi2.
-            sigma = np.asarray(data["sigma"], dtype=np.float64)
+            sigma = data["sigma"]
             if not np.all(np.isfinite(sigma)):
                 raise ValueError("sigma values must be finite")
             if np.any(sigma <= 0):
