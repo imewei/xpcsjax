@@ -245,6 +245,8 @@ template enables it.
   The streaming route broadcasts it, so the two routes disagree on such input.
   Not fixed here. xpcsjax fills a full grid when `sigma` is absent; a slab comes
   only from a caller.
+- A direct caller that passes no `sigma` reads chi-squared 0 from the wrapper's
+  final evaluator, today and after this change. The public path always fills one.
 - Data whose `t1` and `t2` axes differ, or hold distinct values within `1e-15`
   of each other, falls back to stratified, because this branch indexes both on
   the `t1` grid and drops equal indices.
