@@ -460,3 +460,36 @@ def test_degeneracy_check_ignores_a_nan_chi2():
     elsewhere = _start(np.nan)
     elsewhere.final_params = np.full(2, 10.0)
     assert detect_degeneracy([elsewhere, _start(2.0), _start(2.0)])[:2] == (False, 1)
+
+
+# --- One parameter count for the covariance and reduced chi-squared ------------
+
+
+@pytest.mark.parametrize(
+    "anti_degeneracy",
+    [
+        {"enable": False, "per_angle_mode": "constant"},
+        {"enable": False, "per_angle_mode": "auto"},
+        {"per_angle_mode": "constant"},
+    ],
+)
+def test_stratified_covariance_and_reduced_chi2_share_the_parameter_count(
+    monkeypatch, anti_degeneracy
+):
+    """A disabled controller fits the dense vector whatever the mode token says."""
+    monkeypatch.setitem(_ROUTES, "stratified", (anti_degeneracy, False, _ROUTES["stratified"][2]))
+    sigma, n_tile = _masked_sigma(), 3
+    counts = []
+    original = stratified_ls.gauss_newton_covariance
+
+    def spy(*args, **kwargs):
+        counts.append(kwargs["n_params"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(stratified_ls, "gauss_newton_covariance", spy)
+
+    result = _fit(monkeypatch, "stratified", sigma, n_tile)
+
+    assert result.reduced_chi_squared * (
+        _observed_rows(sigma, n_tile) - counts[-1]
+    ) == pytest.approx(result.chi_squared, rel=1e-12)

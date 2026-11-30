@@ -635,7 +635,9 @@ def run_stratified_ls_route(
             streaming_diagnostics=None,
             stratification_diagnostics=stratification_diagnostics,
             diagnostics_payload=None,
-            n_params_effective=_sls_n_params_effective,
+            # The count the covariance used; the config token can disagree
+            # (e.g. a disabled controller fits the dense vector).
+            n_params_effective=info.get("n_params_effective", _sls_n_params_effective),
             anti_degeneracy_info=info.get("anti_degeneracy"),
             covariance_is_placeholder=_info_cov_placeholder(info),
             n_data_observed=n_observed,

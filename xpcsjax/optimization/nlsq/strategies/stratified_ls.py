@@ -1213,6 +1213,8 @@ def fit_with_stratified_least_squares(
         "cost_reduction": cost_reduction,
         "optimization_time": optimization_time,
         "method": "stratified_least_squares",
+        # The covariance's parameter count; the wrapper's reduced chi-squared uses it.
+        "n_params_effective": int(n_params_effective),
     }
     if anti_degeneracy_info:
         info["anti_degeneracy"] = anti_degeneracy_info
