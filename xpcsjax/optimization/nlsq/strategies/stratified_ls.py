@@ -105,13 +105,18 @@ def create_stratified_chunks(
         # The residual engines gather a full grid by sorted-phi index, and JAX
         # clamps an out-of-range index instead of raising.
         phi_raw = getattr(stratified_data, "phi_raw", None)
-        sigma = full_sigma_grid(
-            sigma,
-            phi_raw,
-            n_phi=np.size(phi_raw) if phi_raw is not None else np.unique(phi_flat).size,
-            n_t=np.unique(t1_flat).size,
-            n_t2=np.unique(t2_flat).size,
+        n_phi = np.size(phi_raw) if phi_raw is not None else np.unique(phi_flat).size
+        shape = (
+            n_phi,
+            np.size(getattr(stratified_data, "t1", ())),
+            np.size(getattr(stratified_data, "t2", ())),
         )
+        # A full grid on the object's own time axes needs no sort of every flat row.
+        if np.shape(sigma) == shape and np.size(sigma) == len(g2_flat):
+            n_t1, n_t2 = shape[1:]
+        else:
+            n_t1, n_t2 = np.unique(t1_flat).size, np.unique(t2_flat).size
+        sigma = full_sigma_grid(sigma, phi_raw, n_phi=n_phi, n_t=n_t1, n_t2=n_t2)
     q = stratified_data.q
     L = stratified_data.L
     dt = getattr(stratified_data, "dt", None)
