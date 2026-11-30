@@ -484,3 +484,38 @@ def test_time_axes_the_branch_cannot_index_are_refused(monkeypatch, edit):
     monkeypatch.setattr(small, "_laminar_dataset", edited)
     with pytest.raises(ValueError, match="one time axis"):
         _direct(monkeypatch)
+
+
+def test_gradient_monitor_observes_without_changing_the_fit(monkeypatch):
+    calls = _spy_on_solver(monkeypatch)
+    on = _fit(monkeypatch, _uniform(3), start=_POOR)
+    off = _fit(
+        monkeypatch,
+        _uniform(3),
+        start=_POOR,
+        anti_degeneracy={"gradient_monitoring": {"enable": False}},
+    )
+    assert on.recovery_actions == off.recovery_actions == _STREAMED
+    watched, unwatched = calls
+    assert watched["config"].callback_frequency == 1
+    assert watched.get("callback") is not None and unwatched.get("callback") is None
+    np.testing.assert_array_equal(on.parameters, off.parameters)
+    np.testing.assert_array_equal(on.uncertainties, off.uncertainties)
+    assert on.chi_squared == off.chi_squared
+    assert on.convergence_status == off.convergence_status
+    block = on.nlsq_diagnostics["gradient_monitor"]
+    assert block["n_observations"] > 0
+    assert block["mechanism"] == "per_iteration_gradient_ratio"
+    assert "gradient_monitor" not in off.nlsq_diagnostics
+
+
+def test_frozen_scaling_has_no_monitor(monkeypatch):
+    seen, _, info, _ = _direct(monkeypatch, mode="constant")
+    assert seen.get("callback") is None
+    assert "gradient_monitor" not in info["anti_degeneracy"]
+
+
+def test_monitor_that_saw_nothing_is_not_reported(monkeypatch):
+    seen, _, info, _ = _direct(monkeypatch)
+    assert seen["callback"] is not None
+    assert "gradient_monitor" not in info["anti_degeneracy"]

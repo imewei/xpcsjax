@@ -446,7 +446,12 @@ def configure_streaming_layers(
     # Layer 4: Gradient Collapse Monitor Configuration
     gradient_monitor_enabled = gradient_monitoring_config.get("enable", True)
     gradient_monitor = None
-    if gradient_monitor_enabled and per_angle_scaling:
+    # A whitened solve with frozen scaling has no gradient ratio to watch.
+    if (
+        gradient_monitor_enabled
+        and per_angle_scaling
+        and not (whitened_route and use_fixed_scaling)
+    ):
         # Phase 6: L4 per-angle count comes from the canonical mapper built in the L3
         # block above (same `if per_angle_scaling:` guard). Rebuild defensively in case
         # L3 was skipped (regularization disabled) — it is a cheap pure dataclass.

@@ -24,6 +24,10 @@ from xpcsjax.optimization.nlsq.adaptive_regularization import (
 )
 from xpcsjax.optimization.nlsq.config import HybridRecoveryConfig
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.gradient_monitor import (
+    build_gradient_collapse_callback,
+    gradient_monitor_diagnostics,
+)
 from xpcsjax.optimization.nlsq.hierarchical import (
     HierarchicalOptimizer,
 )
@@ -514,7 +518,8 @@ def fit_with_stratified_hybrid_streaming(
     and no custom ``group_variance_indices`` under L3, takes the whitened route:
     data and model are divided by sigma, no L5 weighting is applied, the result
     is checked against the start's cost, and ``info["convergence_status"]`` is
-    set.
+    set. L4 is fed by the solver callback and reported only if it observed
+    something; a frozen scaling builds no monitor.
     """
     if not HYBRID_STREAMING_AVAILABLE:
         raise RuntimeError(
@@ -816,8 +821,13 @@ def fit_with_stratified_hybrid_streaming(
             f"{max(residual_weights_list):.3f}]"
         )
 
+    # Layer 4 is fed through the solver callback on the whitened route only.
+    feed_gradient_monitor = whitened_route and gradient_monitor is not None
+
     # Create HybridStreamingConfig with 4-layer defense
     optimizer_config = HybridStreamingConfig(
+        # NLSQ calls back every 10th iteration by default.
+        **({"callback_frequency": 1} if feed_gradient_monitor else {}),
         normalize=normalize,
         normalization_strategy=normalization_strategy,
         warmup_iterations=warmup_iterations,
@@ -1503,6 +1513,13 @@ def fit_with_stratified_hybrid_streaming(
         logger.info(f"  Final loss: {hier_result.fun:.6e}")
         logger.info("=" * 60)
     else:
+        callback_kwargs: dict[str, Any] = {}
+        if feed_gradient_monitor:
+            assert gradient_monitor is not None
+            callback_kwargs["callback"] = build_gradient_collapse_callback(
+                gradient_monitor,
+                whitened.half_cost_gradient(active_model_fn, x_data, y_data, chunk_size=chunk_size),
+            )
         # Standard hybrid streaming optimization path. sigma (Finding #4,
         # 2026-07-23 PR #15 review) is threaded through here to match
         # heterodyne_hybrid_streaming.py's equivalent plain-path call --
@@ -1515,6 +1532,7 @@ def fit_with_stratified_hybrid_streaming(
             bounds=fit_bounds,
             sigma=sigma,
             verbose=1,
+            **callback_kwargs,
         )
 
     opt_time = time.perf_counter() - opt_start
@@ -1818,7 +1836,12 @@ def fit_with_stratified_hybrid_streaming(
     if adaptive_regularizer is not None:
         info["anti_degeneracy"]["regularization"] = adaptive_regularizer.get_diagnostics()
     if gradient_monitor is not None:
-        info["anti_degeneracy"]["gradient_monitor"] = gradient_monitor.get_diagnostics()
+        if not whitened_route:
+            info["anti_degeneracy"]["gradient_monitor"] = gradient_monitor.get_diagnostics()
+        elif gradient_monitor.history:
+            info["anti_degeneracy"]["gradient_monitor"] = gradient_monitor_diagnostics(
+                gradient_monitor
+            )
     if shear_weighter is not None:
         info["anti_degeneracy"]["shear_weighting"] = shear_weighter.get_diagnostics()
 
