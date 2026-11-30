@@ -388,16 +388,11 @@ def run_stratified_ls_route(
 
                 # Compute final residuals for result creation
                 residual_data = stratified_data
-                if info.get("whitened"):
-                    # The evaluator mis-gathers a sigma shared by all angles and
-                    # masks every residual when sigma is None.
-                    grid = getattr(stratified_data, "sigma", None)
-                    if grid is None:  # the solve used unit weights
-                        n_t = len(np.unique(stratified_data.t1_flat))
-                        grid = np.ones((n_t, n_t))
-                    grid = np.asarray(grid)
+                if info.get("whitened") and getattr(stratified_data, "sigma", None) is None:
+                    # The solve used unit weights, but the evaluator masks every
+                    # residual when sigma is None.
                     residual_data = copy.copy(stratified_data)
-                    residual_data.sigma = np.broadcast_to(grid, (n_angles, *grid.shape[-2:]))
+                    residual_data.sigma = 1.0
                 chunked_data = wrapper._create_stratified_chunks(residual_data, target_chunk_size)
                 residual_fn = create_stratified_residual_function(
                     stratified_data=chunked_data,

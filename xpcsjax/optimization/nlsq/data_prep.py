@@ -8,8 +8,9 @@ Extracted from wrapper.py as part of refactoring (Dec 2025).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -106,6 +107,85 @@ def sigma_in_sorted_phi_order(sigma: np.ndarray, phi_raw: Any) -> np.ndarray:
     if np.array_equal(order, np.arange(len(order))):
         return sigma
     return sigma[order]
+
+
+def full_sigma_grid(
+    sigma: Any, phi_raw: Any, *, n_phi: int, n_t: int, n_t2: int | None = None
+) -> np.ndarray | None:
+    """Return sigma on the ``(n_phi, n_t, n_t2)`` grid in sorted-angle order.
+
+    Parameters
+    ----------
+    sigma : array_like or None
+        A grid with one slab per angle in the order of ``phi_raw``, the same
+        grid flattened, a single ``(n_t, n_t2)`` or ``(1, n_t, n_t2)`` slab
+        shared by all angles, or a single value.
+    phi_raw : array_like or None
+        Angles in the order of the sigma slabs; ``None`` keeps that order.
+    n_phi : int
+        Number of angles.
+    n_t : int
+        Number of ``t1`` times.
+    n_t2 : int, optional
+        Number of ``t2`` times; ``n_t`` if omitted.
+
+    Returns
+    -------
+    np.ndarray or None
+        The grid, possibly a read-only view; ``None`` if ``sigma`` is ``None``.
+
+    Raises
+    ------
+    ValueError
+        If sigma does not fit the grid.
+    """
+    if sigma is None:
+        return None
+    grid = np.asarray(sigma, dtype=np.float64)
+    shape = (n_phi, n_t, n_t if n_t2 is None else n_t2)
+    if grid.size == 1:
+        return np.broadcast_to(grid.reshape(()), shape)
+    if grid.shape in (shape[1:], (1, *shape[1:])):
+        return np.broadcast_to(grid, shape)
+    if grid.shape == (math.prod(shape),):
+        grid = grid.reshape(shape)
+    if grid.ndim == 3:
+        grid = sigma_in_sorted_phi_order(grid, phi_raw)
+    if grid.shape != shape:
+        raise ValueError(f"sigma has shape {grid.shape}, which does not fit the {shape} grid")
+    return grid
+
+
+def sigma_on_data_grid(sigma: Any, data_shape: tuple[int, ...]) -> np.ndarray:
+    """Return sigma with the data's shape, keeping the caller's angle order.
+
+    Parameters
+    ----------
+    sigma : array_like
+        Any grid :func:`full_sigma_grid` takes, or one of shape ``data_shape``.
+    data_shape : tuple of int
+        Shape of ``g2``: ``(n_phi, n_t1, n_t2)``, or ``(n_t1, n_t2)`` for one angle.
+
+    Returns
+    -------
+    np.ndarray
+        Sigma of shape ``data_shape``, possibly a read-only view.
+
+    Raises
+    ------
+    ValueError
+        If sigma does not fit the data.
+    """
+    grid = np.asarray(sigma, dtype=np.float64)
+    if grid.shape == data_shape:
+        return grid
+    if grid.size == 1:
+        return np.broadcast_to(grid.reshape(()), data_shape)
+    if len(data_shape) not in (2, 3):
+        raise ValueError(f"sigma has shape {grid.shape}, which does not fit data {data_shape}")
+    n_phi, n_t1, n_t2 = (1, *data_shape)[-3:]
+    full = full_sigma_grid(grid, None, n_phi=n_phi, n_t=n_t1, n_t2=n_t2)
+    return cast(np.ndarray, full).reshape(data_shape)
 
 
 def observed_equal_sigma_rows(sigma: np.ndarray) -> np.ndarray:

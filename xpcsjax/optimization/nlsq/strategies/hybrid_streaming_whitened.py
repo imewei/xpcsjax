@@ -15,51 +15,13 @@ import numpy as np
 
 from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
-from xpcsjax.optimization.nlsq.data_prep import sigma_in_sorted_phi_order
+from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid as full_sigma_grid
 from xpcsjax.optimization.nlsq.results import ConvergenceStatus
 
 # A row is not observed if its sigma is at or below this floor, or not finite.
 _SIGMA_FLOOR = 1e-10
 # Relative cost increase over the start that is still put down to round-off.
 _COST_RTOL = 1e-9
-
-
-def full_sigma_grid(sigma: Any, phi_raw: Any, *, n_phi: int, n_t: int) -> np.ndarray | None:
-    """Return sigma on the ``(n_phi, n_t, n_t)`` grid in sorted-angle order.
-
-    Parameters
-    ----------
-    sigma : array_like or None
-        A grid with one slab per angle in the order of ``phi_raw``, or a single
-        ``(n_t, n_t)`` or ``(1, n_t, n_t)`` slab shared by all angles.
-    phi_raw : array_like or None
-        Angles in the order of the sigma slabs.
-    n_phi : int
-        Number of angles.
-    n_t : int
-        Number of times.
-
-    Returns
-    -------
-    np.ndarray or None
-        The grid, possibly a read-only view; ``None`` if ``sigma`` is ``None``.
-
-    Raises
-    ------
-    ValueError
-        If sigma does not fit the grid.
-    """
-    if sigma is None:
-        return None
-    grid = np.asarray(sigma, dtype=np.float64)
-    shape = (n_phi, n_t, n_t)
-    if grid.shape in ((n_t, n_t), (1, n_t, n_t)):
-        return np.broadcast_to(grid, shape)
-    if grid.ndim == 3:
-        grid = sigma_in_sorted_phi_order(grid, phi_raw)
-    if grid.shape != shape:
-        raise ValueError(f"sigma has shape {grid.shape}, which does not fit the {shape} grid")
-    return grid
 
 
 def whiten_observations(

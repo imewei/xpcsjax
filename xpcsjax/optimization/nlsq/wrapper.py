@@ -85,6 +85,7 @@ References
 """
 
 import contextlib
+import copy
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -196,6 +197,7 @@ from xpcsjax.optimization.nlsq.transforms import (
 from xpcsjax.optimization.nlsq.data_prep import (
     rows_to_sorted_phi_index,
     sigma_in_sorted_phi_order,
+    sigma_on_data_grid,
 )
 from xpcsjax.optimization.nlsq.memory import (
     NLSQStrategy,
@@ -839,6 +841,14 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Start timing
         start_time = time.time()
+
+        # Direct callers skip core's normalization, and the standard path would
+        # fit a sigma it cannot gather as unweighted.
+        sigma, g2 = getattr(data, "sigma", None), getattr(data, "g2", None)
+        if sigma is not None and g2 is not None and not hasattr(data, "phi_flat"):
+            if np.shape(sigma) != np.shape(g2):
+                data = copy.copy(data)
+                data.sigma = sigma_on_data_grid(sigma, np.shape(g2))
 
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
