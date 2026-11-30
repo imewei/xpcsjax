@@ -1278,9 +1278,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/out_of_core.py": {
-    "mtime": 1796040956.2870824,
-    "seen": 1796042805.0357256,
-    "ast_hash": "be995057efdc2043823bd121e49a94f9",
+    "mtime": 1796052148.0784552,
+    "seen": 1796052210.6723053,
+    "ast_hash": "f55a971a09ecf557169db98375882d15",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/residual.py": {
@@ -1830,9 +1830,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/interpreting_results.rst": {
-    "mtime": 1796041995.072466,
-    "seen": 1796042805.0358484,
-    "ast_hash": "572c7028288809341e3efb78da390248",
+    "mtime": 1796052159.669446,
+    "seen": 1796052210.6727614,
+    "ast_hash": "81e904e3a95cd0166aa3c8e8b2f71393",
     "semantic_hash": ""
   },
   "docs/source/user_guide/cli.rst": {
@@ -3816,9 +3816,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper_out_of_core_route.py": {
-    "mtime": 1796041968.1034584,
-    "seen": 1796042805.0357325,
-    "ast_hash": "37e86694c42e23d005bab483c03bd453",
+    "mtime": 1796052144.1644585,
+    "seen": 1796052210.6723323,
+    "ast_hash": "d591b3daebfdae8022e6d5af6d426f64",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper_stratified_route.py": {
@@ -4215,6 +4215,12 @@
     "mtime": 1796041958.4844558,
     "seen": 1796042805.0354245,
     "ast_hash": "3f2d0a02df38a73201d3d13a2020d202",
+    "semantic_hash": ""
+  },
+  "tests/optimization/test_count_and_sigma_gaps.py": {
+    "mtime": 1796052130.21447,
+    "seen": 1796052210.6709194,
+    "ast_hash": "810caebcdf6285b1b1c89a66225051cb",
     "semantic_hash": ""
   }
 }
