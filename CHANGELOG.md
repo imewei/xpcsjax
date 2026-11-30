@@ -49,11 +49,11 @@ the rendered documentation.
   unweighted, and the CMA-ES, sequential, out-of-core and unwhitened streaming
   fits raised `IndexError` (whitened streaming was already correct). It is now
   broadcast to every angle, so fits given one change value or stop crashing;
-  re-run them. A single value and a flattened full grid are still accepted. The
-  in-memory fit ignores any uniform `sigma`, before and after this change, so a
-  single value does not move its results; the sequential, out-of-core and CMA-ES
-  fits, which raised `IndexError` on one, now apply it. Any other shape that does
-  not match the data now raises `ValueError`, such as one value per angle
+  re-run them. A flattened full grid is still accepted. For a single value, the
+  in-memory fit ignores any uniform `sigma`, before and after this change, so its
+  results do not move; the sequential, out-of-core and CMA-ES fits, which raised
+  `IndexError` on one, now apply it. Any other shape that does not match the data
+  now raises `ValueError`, such as one value per angle
   `(n_phi, 1, 1)`. This includes layouts holding the right number of values, such
   as `(n_phi, n_t1 * n_t2)` or `(n_phi, n_t1, n_t2, 1)`, which CMA-ES and the
   in-memory fit on unstratified data (always the case below 100,000 points under

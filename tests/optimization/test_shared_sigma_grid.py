@@ -179,6 +179,15 @@ def test_prepare_sigma_data_rejects_a_misfitting_sigma(shape: tuple[int, ...]) -
         NLSQWrapper()._prepare_sigma_data(_pre_stratified(np.ones(shape)), 300)
 
 
+def test_prepare_sigma_data_raises_for_a_time_beyond_the_axis() -> None:
+    # An unweighted fit used to follow instead.
+    data = _pre_stratified(np.ones((3, 10, 10)))
+    data.t1_flat = data.t1_flat.copy()
+    data.t1_flat[0] = data.t1[-1] + 1.0
+    with pytest.raises(IndexError):
+        NLSQWrapper()._prepare_sigma_data(data, 300)
+
+
 def test_fit_nlsq_jax_does_not_fit_a_misfitting_pre_stratified_sigma() -> None:
     cfg = ConfigManager(config_override=_config("laminar_flow"))
     result = fit_nlsq_jax(_pre_stratified(np.ones((3, 1, 1))), cfg, use_adapter=False)
