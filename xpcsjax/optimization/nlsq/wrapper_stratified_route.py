@@ -54,12 +54,16 @@ __all__ = ["run_stratified_ls_route"]
 
 
 def _laminar_observed_rows(
-    analysis_mode: AnalysisMode, stratified_data: Any, chunked_data: Any
+    analysis_mode: AnalysisMode, stratified_data: Any, chunked_data: Any, info: dict
 ) -> int | None:
     """Observed rows of a ``laminar_flow`` fit; ``None`` keeps the row count."""
     if analysis_mode != AnalysisMode.LAMINAR_FLOW:
         return None
-    return _n_contributing_rows(stratified_data, chunked_data.sigma)
+    # Stratified LS publishes the count its covariance used; streaming does not.
+    n_observed = info.get("n_observed")
+    if n_observed is None:
+        n_observed = _n_contributing_rows(stratified_data, chunked_data.sigma)
+    return n_observed
 
 
 def run_stratified_ls_route(
@@ -413,7 +417,9 @@ def run_stratified_ls_route(
                 )
                 final_residuals = residual_fn(popt)
                 n_data = len(final_residuals)
-                n_observed = _laminar_observed_rows(analysis_mode, stratified_data, chunked_data)
+                n_observed = _laminar_observed_rows(
+                    analysis_mode, stratified_data, chunked_data, info
+                )
 
                 # Get execution time
                 execution_time = time.time() - start_time
@@ -575,7 +581,7 @@ def run_stratified_ls_route(
         )
         final_residuals = residual_fn(popt)
         n_data = len(final_residuals)
-        n_observed = _laminar_observed_rows(analysis_mode, stratified_data, chunked_data)
+        n_observed = _laminar_observed_rows(analysis_mode, stratified_data, chunked_data, info)
 
         # Get execution time
         execution_time = time.time() - start_time

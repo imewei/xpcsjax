@@ -26,7 +26,11 @@ from xpcsjax.optimization.nlsq.anti_degeneracy_controller import (
     AntiDegeneracyController,
 )
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, gauss_newton_covariance
-from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid, observed_sigma_mask
+from xpcsjax.optimization.nlsq.data_prep import (
+    full_sigma_grid,
+    observed_sigma_mask,
+    row_blocks,
+)
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
     restore_by_mask_jax,
@@ -195,17 +199,37 @@ def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
     """
     t1 = np.asarray(stratified_data.t1_flat)
     t2 = np.asarray(stratified_data.t2_flat)
-    observed = np.abs(t1 - t2) > 1e-15
+    blocks = row_blocks(t1.size)
     if sigma is None:
         sigma = getattr(stratified_data, "sigma", None)
+    axes: tuple[np.ndarray, ...] = ()  # row values that index the sigma grid
+    grids: list[np.ndarray] = []  # their sorted unique values
     if sigma is not None:
         sigma = np.asarray(sigma)
         phi = getattr(stratified_data, "phi_flat", None)
-        if phi is not None:
+        if phi is None:
+            sigma = np.broadcast_to(sigma.reshape(-1), t1.shape)
+        else:
             axes = (t1, t2) if sigma.ndim == 2 else (np.asarray(phi), t1, t2)
-            sigma = sigma[tuple(np.unique(axis, return_inverse=True)[1] for axis in axes)]
-        observed &= observed_sigma_mask(sigma.reshape(-1))
-    return int(np.count_nonzero(observed))
+        for axis in axes:
+            grid = axis[:0]
+            for block in blocks:
+                grid = np.union1d(grid, axis[block])
+            grids.append(grid)
+    count = 0
+    for block in blocks:
+        observed = np.abs(t1[block] - t2[block]) > 1e-15
+        if sigma is not None:
+            if axes:
+                cells = tuple(
+                    np.searchsorted(grid, axis[block])
+                    for grid, axis in zip(grids, axes, strict=True)
+                )
+                observed &= observed_sigma_mask(sigma[cells])
+            else:
+                observed &= observed_sigma_mask(sigma[block])
+        count += int(np.count_nonzero(observed))
+    return count
 
 
 def fit_with_stratified_least_squares(
@@ -1215,6 +1239,7 @@ def fit_with_stratified_least_squares(
         "method": "stratified_least_squares",
         # The covariance's parameter count; the wrapper's reduced chi-squared uses it.
         "n_params_effective": int(n_params_effective),
+        "n_observed": n_observed,
     }
     if anti_degeneracy_info:
         info["anti_degeneracy"] = anti_degeneracy_info

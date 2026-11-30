@@ -21,6 +21,7 @@ from tests.optimization.test_fixed_parameters_integration import (
 )
 from xpcsjax.config import ConfigManager
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.nlsq import data_prep, wrapper_stratified_route
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
 from xpcsjax.optimization.nlsq.multistart import (
@@ -493,3 +494,71 @@ def test_stratified_covariance_and_reduced_chi2_share_the_parameter_count(
     assert result.reduced_chi_squared * (
         _observed_rows(sigma, n_tile) - counts[-1]
     ) == pytest.approx(result.chi_squared, rel=1e-12)
+
+
+# --- The row count: same value in blocks, computed once ------------------------
+
+
+def _count_with_full_sorts(phi, t1, t2, sigma):
+    """Reference: index the grid with ``np.unique(..., return_inverse=True)``."""
+    axes = (t1, t2) if sigma.ndim == 2 else (phi, t1, t2)
+    values = sigma[tuple(np.unique(axis, return_inverse=True)[1] for axis in axes)]
+    observed = np.abs(t1 - t2) > 1e-15
+    return int(np.count_nonzero(observed & np.isfinite(values) & (values > 1e-10)))
+
+
+@pytest.mark.parametrize("block_rows", [1, 7, 64, 10_000])
+@pytest.mark.parametrize("sigma_ndim", [2, 3])
+def test_row_count_in_blocks_is_identical(monkeypatch, block_rows, sigma_ndim):
+    monkeypatch.setattr(data_prep, "COUNT_BLOCK_ROWS", block_rows)
+    rng = np.random.default_rng(5)
+    # Unsorted rows with repeats; some grid values first appear in a late block.
+    phi, t1, t2 = (
+        rng.permutation(rng.choice(axis, 500))
+        for axis in (np.array([50.0, -10.0, 120.0]), np.arange(6.0), np.arange(6.0))
+    )
+    t1[-1], phi[-1] = 99.0, -170.0
+    shape = [np.unique(a).size for a in (phi, t1, t2)]
+    sigma = rng.choice([1.0, 1e-12, 0.0, np.inf, np.nan], size=shape[-sigma_ndim:])
+    data = types.SimpleNamespace(phi_flat=phi, t1_flat=t1, t2_flat=t2, sigma=sigma)
+
+    assert stratified_ls._n_contributing_rows(data) == _count_with_full_sorts(phi, t1, t2, sigma)
+    # Without phi_flat the rows are the sigma cells in order; one value is shared.
+    flat = rng.choice([1.0, 0.0], size=t1.size)
+    rows = types.SimpleNamespace(t1_flat=t1, t2_flat=t2, sigma=flat)
+    assert stratified_ls._n_contributing_rows(rows) == np.count_nonzero((t1 != t2) & (flat > 0))
+    rows.sigma = 1.0
+    assert stratified_ls._n_contributing_rows(rows) == np.count_nonzero(t1 != t2)
+    assert data_prep.count_residual_rows(t1, t2, flat, diagonal_tol=1e-15) == np.count_nonzero(
+        t1 != t2
+    )
+
+
+def test_row_count_maps_unsorted_angles_to_sorted_sigma_slabs():
+    """Sigma slabs are in sorted-angle order; the rows are not, and repeat unevenly."""
+    t = np.arange(3.0)
+    t1, t2 = (a.ravel() for a in np.meshgrid(t, t, indexing="ij"))
+    phi = np.concatenate([np.full(9, 50.0), np.full(9, 50.0), np.full(9, 10.0)])
+    sigma = np.ones((2, 3, 3))  # slab 0 is 10 deg, slab 1 is 50 deg
+    sigma[0, 0, 1:] = 0.0  # 10 deg: 2 of its 6 off-diagonal cells masked
+    data = types.SimpleNamespace(
+        phi_flat=phi, t1_flat=np.tile(t1, 3), t2_flat=np.tile(t2, 3), sigma=sigma
+    )
+    assert stratified_ls._n_contributing_rows(data) == 2 * 6 + 4
+
+
+@pytest.mark.parametrize("route", ["stratified", "whitened"])
+def test_the_row_count_is_computed_once_per_fit(monkeypatch, route):
+    calls = []
+    original = stratified_ls._n_contributing_rows
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(stratified_ls, "_n_contributing_rows", spy)
+    monkeypatch.setattr(wrapper_stratified_route, "_n_contributing_rows", spy)
+
+    _fit(monkeypatch, route, _masked_sigma(), n_tile=3)
+
+    assert len(calls) == 1

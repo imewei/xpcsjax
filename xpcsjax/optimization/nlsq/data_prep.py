@@ -124,6 +124,11 @@ def observed_sigma_mask(sigma: Any) -> np.ndarray:
 COUNT_BLOCK_ROWS = 1_000_000
 
 
+def row_blocks(n_rows: int) -> list[slice]:
+    """Return the slices that cover ``n_rows`` in blocks of :data:`COUNT_BLOCK_ROWS`."""
+    return [slice(i, i + COUNT_BLOCK_ROWS) for i in range(0, n_rows, COUNT_BLOCK_ROWS)]
+
+
 def count_residual_rows(t1: Any, t2: Any, sigma: Any = None, *, diagonal_tol: float) -> int:
     """Count the rows that carry a residual: off the diagonal, sigma not ``+inf``.
 
@@ -143,8 +148,7 @@ def count_residual_rows(t1: Any, t2: Any, sigma: Any = None, *, diagonal_tol: fl
     t1, t2 = np.asarray(t1), np.asarray(t2)
     sigma = None if sigma is None else np.asarray(sigma)
     count = 0
-    for start in range(0, t1.size, COUNT_BLOCK_ROWS):
-        block = slice(start, start + COUNT_BLOCK_ROWS)
+    for block in row_blocks(t1.size):
         carried = np.abs(t1[block] - t2[block]) > diagonal_tol
         if sigma is not None:
             carried &= ~np.isposinf(sigma[block])
