@@ -615,6 +615,14 @@ def test_shared_sigma_slab_weights_the_reported_chi_squared(monkeypatch):
     _assert_cost_is_reported(stream)
 
 
+def test_absent_sigma_reports_the_unit_weight_chi_squared(monkeypatch):
+    # Only a direct caller reaches this: the public entry point fills sigma.
+    stream = _fit(monkeypatch, None, n_phi=3)
+    assert stream.recovery_actions == _STREAMED
+    assert stream.chi_squared > 0
+    _assert_cost_is_reported(stream)
+
+
 def test_no_observed_row_raises_without_fallback(monkeypatch):
     calls = _spy_on_solver(monkeypatch)
     fallbacks = []
@@ -923,12 +931,15 @@ Import the new module as `from xpcsjax.optimization.nlsq.strategies import hybri
 
 - [ ] **Step 6: Honor the status and grid** in `wrapper_stratified_route.py`. Only the whitened route sets `info["convergence_status"]`.
 
-Before `_create_stratified_chunks` (line 389; add `import copy`), because the evaluator mis-gathers a `sigma` shared by all angles:
+Before `_create_stratified_chunks` (line 389; add `import copy`), because the evaluator mis-gathers a `sigma` shared by all angles and masks every residual when `sigma` is `None`:
 
 ```python
 residual_data = stratified_data
-grid = getattr(stratified_data, "sigma", None)
-if "convergence_status" in info and grid is not None:
+if "convergence_status" in info:
+    grid = getattr(stratified_data, "sigma", None)
+    if grid is None:  # the solve used unit weights
+        n_t = len(np.unique(stratified_data.t1_flat))
+        grid = np.ones((n_t, n_t))
     grid = np.asarray(grid)
     residual_data = copy.copy(stratified_data)
     residual_data.sigma = np.broadcast_to(grid, (n_angles, *grid.shape[-2:]))

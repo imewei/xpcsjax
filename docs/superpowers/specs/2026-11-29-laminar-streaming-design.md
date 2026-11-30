@@ -51,7 +51,8 @@ groups can switch it on, and the stratified solve has no such term.
    once, with the three indices it already receives, so the input stays three
    columns. Data is divided chunk by chunk, and no flat `sigma` array is built.
    With no `sigma`, every weight is one. A grid shared by all angles is broadcast
-   to every angle, and the reported chi-squared uses the broadcast grid.
+   to every angle. The reported chi-squared uses the same weights as the solve in
+   both cases.
 3. **Starting contrast and offset.**
    - `averaged`: solve one pair by weighted linear least squares of the data on
      `(g1², 1)` at the starting physics and clip it to bounds. Keep it only if
@@ -245,8 +246,6 @@ template enables it.
   The streaming route broadcasts it, so the two routes disagree on such input.
   Not fixed here. xpcsjax fills a full grid when `sigma` is absent; a slab comes
   only from a caller.
-- A direct caller that passes no `sigma` reads chi-squared 0 from the wrapper's
-  final evaluator, today and after this change. The public path always fills one.
 - Data whose `t1` and `t2` axes differ, or hold distinct values within `1e-15`
   of each other, falls back to stratified, because this branch indexes both on
   the `t1` grid and drops equal indices.
