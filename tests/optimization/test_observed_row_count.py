@@ -23,6 +23,13 @@ from xpcsjax.config import ConfigManager
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+from xpcsjax.optimization.nlsq.multistart import (
+    MultiStartConfig,
+    MultiStartResult,
+    SingleStartResult,
+    detect_degeneracy,
+    run_multistart_nlsq,
+)
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies import out_of_core, stratified_ls
@@ -409,3 +416,47 @@ def test_static_out_of_core_fit_keeps_the_row_count(monkeypatch):
     assert result.reduced_chi_squared * (sigma.size - n_params) == pytest.approx(
         result.chi_squared, rel=1e-12
     )
+
+
+# --- Multi-start: a NaN chi-squared is never ranked first or graded "poor" ----
+
+
+def _start(chi_squared, *, success=True, reduced=1.0):
+    return SingleStartResult(
+        start_idx=0,
+        initial_params=np.ones(2),
+        final_params=np.ones(2),
+        chi_squared=chi_squared,
+        reduced_chi_squared=reduced,
+        success=success,
+    )
+
+
+def test_multistart_reports_unknown_for_a_nan_reduced_chi2():
+    best = _start(1.0, reduced=np.nan)
+    result = MultiStartResult(
+        best=best, all_results=[best], config=MultiStartConfig(), strategy_used="full"
+    )
+    assert result.to_optimization_result().quality_flag == "unknown"
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_multistart_never_picks_a_nan_chi2(success):
+    # The NaN start comes first, where a plain min() would keep it.
+    costs = iter([np.nan, 2.0, 3.0])
+
+    result = run_multistart_nlsq(
+        data={"c2_exp": np.ones((1, 4, 4)), "phi_angles_list": np.zeros(1)},
+        bounds=np.array([[0.0, 1.0], [0.0, 1.0]]),
+        config=MultiStartConfig(enable=True, n_starts=3, n_workers=1, use_screening=False),
+        single_fit_func=lambda data, start: _start(next(costs), success=success),
+    )
+
+    assert np.isnan(result.all_results[0].chi_squared)
+    assert result.best.chi_squared == 2.0
+
+
+def test_degeneracy_check_ignores_a_nan_chi2():
+    elsewhere = _start(np.nan)
+    elsewhere.final_params = np.full(2, 10.0)
+    assert detect_degeneracy([elsewhere, _start(2.0), _start(2.0)])[:2] == (False, 1)
