@@ -508,12 +508,13 @@ def fit_with_stratified_hybrid_streaming(
         whitened route (see Notes), also if a solver phase failed or the result
         is rejected (non-finite, or costlier than its start).
     ValueError
-        If the data or configuration cannot be used, e.g. every point is on the
-        diagonal, or on the whitened route ``t1`` and ``t2`` do not share one
-        time axis or ``sigma`` does not fit the data grid.
+        If the data or configuration cannot be used, e.g. off the whitened route
+        every point is on the diagonal, or on it ``t1`` and ``t2`` do not share
+        one time axis or ``sigma`` does not fit the data grid.
     NLSQNoObservationsError
-        On the whitened route, if no row is left to fit. It is not one of the
-        errors the wrapper's fallback catches.
+        On the whitened route, if no row is left to fit, whether through the
+        diagonal or ``sigma``. It is not one of the errors the wrapper's
+        fallback catches.
 
     Notes
     -----
@@ -1807,7 +1808,7 @@ def fit_with_stratified_hybrid_streaming(
     if whitened_route:
         info["whitened"] = True
         info["n_params_effective"] = n_params_effective
-        # Never info["status"]: an iteration-limit stop returns 0, which the wrapper regrades.
+        # Never info["status"]: NLSQ returns 0 for other stops too; the wrapper regrades it.
         info["convergence_status"] = whitened.streaming_convergence_status(result)
         info["convergence_reason"] = result.get("convergence_reason")
         info["hybrid_streaming_diagnostics"] = {

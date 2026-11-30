@@ -92,7 +92,8 @@ groups can switch it on, and the stratified solve has no such term.
    A `Phase failed` result gets no status: it raises with NLSQ's message and the
    fit falls back to stratified least squares (decided 2026-11-29). The raw status
    and reason go to the diagnostics. Raw status 0 must not reach the wrapper's
-   regrading rule, because an iteration-limit stop returns 0 too.
+   regrading rule: NLSQ returns 0 for any stop it does not name, and the rule
+   would turn such a `failed` into `max_iter`.
 7. **Layer 5** is off on this branch: NLSQ residual weighting is disabled and the
    diagnostics carry the inactive marker. The layer 2 branch keeps it. Layer 3
    adds no penalty on this branch, so it is reported inactive.

@@ -214,9 +214,9 @@ none). Its plain branch streams a fit when per-angle scaling is on in
 while layer 3 is on, and ``t1`` and ``t2`` share one time axis (with no two
 times within 1e-15 of each other). Data and model are then divided by
 ``sigma``, and NLSQ is given none. Diagonal rows and rows with ``sigma`` at or
-below 1e-10, or not finite, are left out (a warning and
-``n_rows_dropped_sigma`` in the streaming diagnostics give their number); if no
-row remains, the fit raises an error.
+below 1e-10, or not finite, are left out; a warning and
+``n_rows_dropped_sigma`` in the streaming diagnostics count the off-diagonal rows
+dropped for ``sigma``. If no row remains, the fit raises an error.
 
 An eligible fit falls back to stratified least-squares if a solver phase fails,
 if its result is rejected (a non-finite parameter or cost, or a weighted cost
