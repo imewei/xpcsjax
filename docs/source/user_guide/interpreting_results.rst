@@ -206,6 +206,10 @@ Typical tags are:
   unknown covariance was kept.
 * ``"strategy_fallback_to_<strategy>"`` — the strategy router fell back
   to another strategy mid-fit (e.g. ``strategy_fallback_to_out_of_core``).
+* ``"nlsq_dropped_chunks: <report>"`` — NLSQ's chunked solver (1,000,000 or
+  more residual rows) left chunks out of the fit because they failed or had an
+  unusable covariance. The result is ``"partial"`` with ``quality_flag``
+  ``"unknown"`` and ``NaN`` uncertainties.
 
 The trail is a plain ``list[str]``, append-only, and survives
 serialisation, so it can be audited after the fact.

@@ -1,12 +1,16 @@
 """Parameter counts, per-row sigma, dropped chunks, the time step and sigma uniformity."""
 
 import logging
+import threading
 import time
 import types
+import warnings
 
 import jax
 import numpy as np
 import pytest
+from nlsq import CurveFit
+from nlsq.result.optimize_warning import OptimizeWarning
 
 from tests.optimization import _hybrid_streaming_fixtures as small
 from tests.optimization.test_fixed_parameters_integration import (
@@ -27,6 +31,13 @@ from tests.optimization.test_observed_row_count import (
 from xpcsjax.config import ConfigManager
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+from xpcsjax.optimization.nlsq.multistart import (
+    MultiStartConfig,
+    MultiStartResult,
+    SingleStartResult,
+    run_multistart_nlsq,
+)
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies import out_of_core
@@ -320,3 +331,214 @@ def test_streaming_real_solve_with_a_repeated_angle(per_angle_mode):
         else info["final_loss"]
     )
     assert cost == pytest.approx(float(np.sum(np.asarray(residuals) ** 2)), rel=1e-8)
+
+
+# --- Dropped NLSQ chunks ------------------------------------------------------
+
+_CHUNK = 100
+
+
+def _break_chunk(monkeypatch, fault):
+    """Send fits through the chunked engine and break the chunk of row 0."""
+    original_large = wrapper_module.curve_fit_large
+    original_chunk_fit = CurveFit.curve_fit
+    solved = []
+
+    def large(*args, **kwargs):
+        out = original_large(*args, **kwargs, size_threshold=10, chunk_size=_CHUNK)
+        solved.append(np.asarray(out[0]))
+        return out
+
+    def chunk_fit(self, f, x, y, *args, **kwargs):
+        rows = np.asarray(x).ravel()
+        hit = fault is not None and rows.size <= _CHUNK and 0 in rows
+        if hit and fault == "failed":
+            raise RuntimeError("injected chunk failure")
+        out = original_chunk_fit(self, f, x, y, *args, **kwargs)
+        if hit:
+            out.pcov = np.full_like(np.asarray(out.pcov), np.inf)
+        return out
+
+    monkeypatch.setattr(wrapper_module, "curve_fit_large", large)
+    monkeypatch.setattr(CurveFit, "curve_fit", chunk_fit)
+    return solved
+
+
+def _large_inputs(**nlsq):
+    data, config, physical = _wrapper_inputs(
+        "laminar_flow",
+        np.ones((3, 20, 20)),
+        {
+            "stratification": {"enabled": True, "target_chunk_size": 100},
+            "nlsq": {"anti_degeneracy": {"per_angle_mode": "individual"}, **nlsq},
+        },
+    )
+    config.config.setdefault("performance", {})["strategy_override"] = "large"
+    return data, config, physical
+
+
+def _chunked_fit(monkeypatch, fault, *, recovery=True):
+    """Fit through the wrapper with one chunk broken."""
+    solved = _break_chunk(monkeypatch, fault)
+    data, config, physical = _large_inputs()
+    truth = np.array([0.3, 1.0, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+    result = wrapper_module.NLSQWrapper(enable_recovery=recovery).fit(
+        data,
+        config,
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        analysis_mode="laminar_flow",
+    )
+    return result, solved
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [("failed", "failed and were dropped"), ("unusable", "had unusable covariance")],
+)
+def test_dropped_chunk_is_not_converged(monkeypatch, fault, message):
+    result, solved = _chunked_fit(monkeypatch, fault)
+
+    assert solved, "the fit did not reach curve_fit_large"
+    assert result.convergence_status == "partial"
+    assert result.success is False
+    assert result.quality_flag == "unknown"
+    assert np.all(np.isnan(result.uncertainties))
+    assert np.all(np.isnan(result.covariance))
+    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+    notes = [a for a in result.recovery_actions if a.startswith("nlsq_dropped_chunks")]
+    assert len(notes) == 1 and message in notes[0]
+    # The fitted values are the solver's.
+    np.testing.assert_allclose(result.parameters[-7:], solved[-1][-7:], rtol=1e-12)
+    assert np.isfinite(result.chi_squared)
+
+
+def test_chunked_fit_without_a_drop_is_unchanged(monkeypatch):
+    result, solved = _chunked_fit(monkeypatch, None)
+
+    assert solved
+    assert result.convergence_status == "converged"
+    assert np.all(np.isfinite(result.uncertainties))
+    assert not [a for a in result.recovery_actions if a.startswith("nlsq_dropped_chunks")]
+
+
+def test_dropped_chunk_capture_is_per_thread_and_forwards():
+    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
+
+    drop = "1 of 4 chunks failed and were dropped from the fit"
+    barrier = threading.Barrier(2, timeout=60)
+    found = {}
+
+    def run(name, message):
+        with capture_dropped_chunks() as sink:
+            barrier.wait()
+            if message:
+                # Twice from one line: the once-per-location registry must not eat it.
+                for _ in range(2):
+                    warnings.warn(message, OptimizeWarning, stacklevel=1)
+            barrier.wait()
+        found[name] = sink
+
+    before = (list(warnings.filters), warnings.showwarning)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.filterwarnings("always", category=UserWarning)
+        warnings.simplefilter("ignore", OptimizeWarning)  # a UserWarning subclass: set last
+        inside = (list(warnings.filters), warnings.showwarning)
+        threads = [
+            threading.Thread(target=run, args=("dropping", drop)),
+            threading.Thread(target=run, args=("clean", None)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert (list(warnings.filters), warnings.showwarning) == inside
+        with capture_dropped_chunks() as sink:
+            warnings.warn("something else", UserWarning, stacklevel=1)
+            warnings.warn("another optimize warning", OptimizeWarning, stacklevel=1)
+    assert found == {"dropping": [drop, drop], "clean": []}
+    assert sink == []
+    # Unrelated warnings keep the caller's filters: shown or ignored as before.
+    messages = [str(w.message) for w in seen]
+    assert "something else" in messages and "another optimize warning" not in messages
+    assert (list(warnings.filters), warnings.showwarning) == before
+
+
+def test_multistart_keeps_a_dropped_chunk_best_unknown():
+    notes = ["nlsq_dropped_chunks: 1 of 4 chunks failed and were dropped from the fit"]
+    for actions, status, quality in ((notes, "partial", "unknown"), ([], "converged", "good")):
+        best = SingleStartResult(
+            start_idx=0,
+            initial_params=np.ones(2),
+            final_params=np.ones(2),
+            chi_squared=1.0,
+            reduced_chi_squared=1.0,
+            success=not actions,
+            covariance=np.full((2, 2), np.nan) if actions else np.eye(2),
+        )
+        best.recovery_actions = actions
+        result = MultiStartResult(
+            best=best,
+            all_results=[best],
+            config=MultiStartConfig(),
+            strategy_used="full",
+            n_successful=int(not actions),
+            n_unique_basins=1,
+            degeneracy_detected=False,
+            total_wall_time=0.0,
+        ).to_optimization_result()
+        assert result.convergence_status == status
+        assert result.quality_flag == quality
+        assert result.recovery_actions == actions
+        assert result.nlsq_diagnostics["covariance_is_placeholder"] is bool(actions)
+        assert np.all(np.isnan(result.covariance)) is np.bool_(bool(actions))
+
+
+def test_multistart_fit_with_a_dropped_chunk_is_not_converged(monkeypatch):
+    solved = _break_chunk(monkeypatch, "failed")
+    data, config, _ = _large_inputs(multi_start={"enable": True, "n_starts": 2, "n_workers": 1})
+    raw = {
+        "phi_angles_list": data.phi,
+        "t1": data.t1,
+        "t2": data.t2,
+        "c2_exp": data.g2,
+        "wavevector_q_list": np.array([data.q]),
+        "sigma": data.sigma,
+        "L": data.L,
+        "dt": data.dt,
+    }
+
+    result = fit_nlsq_jax(raw, config)
+
+    assert solved, "the fit did not reach curve_fit_large"
+    assert result.convergence_status == "partial"
+    assert result.quality_flag == "unknown"
+    assert np.all(np.isnan(result.uncertainties))
+    assert np.all(np.isnan(result.covariance))
+    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+    assert [a for a in result.recovery_actions if a.startswith("nlsq_dropped_chunks")]
+
+
+def test_multistart_does_not_raise_when_every_start_only_dropped_chunks():
+    def dropped(data, start):
+        return SingleStartResult(
+            start_idx=0,
+            initial_params=start,
+            final_params=start,
+            chi_squared=1.0,
+            success=False,
+            recovery_actions=["nlsq_dropped_chunks: 1 of 4 chunks failed and were dropped"],
+        )
+
+    config = MultiStartConfig(
+        n_starts=2, n_workers=1, use_screening=False, raise_on_total_failure=True
+    )
+    result = run_multistart_nlsq(
+        {"phi": np.zeros(4), "g2": np.ones(4)},
+        np.array([[0.0, 1.0], [0.0, 1.0]]),
+        config,
+        dropped,
+    )
+
+    assert result.to_optimization_result().convergence_status == "partial"

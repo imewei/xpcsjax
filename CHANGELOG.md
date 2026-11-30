@@ -13,6 +13,20 @@ the rendered documentation.
 
 ### Changed
 
+- **A fit whose chunked solver dropped chunks is reported as not converged.**
+  This concerns `laminar_flow` and static fits large enough for NLSQ's chunked
+  solver (1,000,000 residual rows or more) on the error-recovery path, when
+  chunks fail or have an unusable covariance. Such a fit used to read
+  `"converged"` with finite uncertainties built from the other chunks. It now
+  has `convergence_status` `"partial"` (`success` False; a single fit that is
+  `"failed"` stays so, while multi-start reports `"partial"`), `quality_flag`
+  `"unknown"`, `NaN` covariance and uncertainties, `covariance_is_placeholder`,
+  and an `nlsq_dropped_chunks:` entry per NLSQ report in `recovery_actions`.
+  Fitted parameters and chi-squared do not change.
+  Multi-start keeps the flag, and now prefers a start with no dropped chunk over
+  one with a lower chi-squared that dropped some. Fits without a dropped chunk
+  are unchanged. While such a solve runs, a warning filter set by the caller
+  does not apply to these two NLSQ reports.
 - **A repeated phi angle keeps its own `sigma`.** When one angle was measured
   more than once and `sigma` differs between the measurements, some rows were
   weighted with another measurement's `sigma`: in stratified least squares, the

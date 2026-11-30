@@ -1495,6 +1495,7 @@ class _SingleFitWorker:
                 n_fev=result.iterations,
                 wall_time=time.perf_counter() - start_time,
                 covariance=result.covariance if hasattr(result, "covariance") else None,
+                recovery_actions=list(result.recovery_actions),
             )
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
             return SingleStartResult(

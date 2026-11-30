@@ -159,6 +159,7 @@ from xpcsjax.optimization.nlsq.fallback_chain import (
     handle_nlsq_result,
 )
 from xpcsjax.optimization.nlsq.recovery import (
+    DROPPED_CHUNKS_NOTE,
     execute_with_recovery,
 )
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
@@ -2221,6 +2222,7 @@ class NLSQWrapper(NLSQAdapterBase):
             n_params_effective=n_dof_effective,
             covariance_is_placeholder=_info_cov_placeholder(info),
             n_data_observed=n_data_observed,
+            dropped_chunks=info.get("dropped_chunks"),
         )
 
         # A fixed physical parameter's true covariance diagonal is exactly 0 --
@@ -4040,6 +4042,7 @@ class NLSQWrapper(NLSQAdapterBase):
         anti_degeneracy_info: dict[str, Any] | None = None,
         covariance_is_placeholder: bool = False,
         n_data_observed: int | None = None,
+        dropped_chunks: list[str] | None = None,
     ) -> OptimizationResult:
         """Convert NLSQ output to OptimizationResult.
 
@@ -4077,6 +4080,10 @@ class NLSQWrapper(NLSQAdapterBase):
             these instead of ``n_data``, and a fit with no observed degrees of
             freedom reports ``NaN``, quality ``"unknown"`` and a placeholder
             covariance.
+        dropped_chunks : list of str, optional
+            NLSQ's reports of chunks it left out of the fit. Any report makes the
+            result not converged (``"partial"``), with quality ``"unknown"``, a
+            placeholder covariance and a note in ``recovery_actions``.
 
         Returns
         -------
@@ -4095,7 +4102,9 @@ class NLSQWrapper(NLSQAdapterBase):
         n_params = n_params_effective if n_params_effective is not None else len(popt)
         degrees_of_freedom = (n_data if n_data_observed is None else n_data_observed) - n_params
         no_observed_dof = n_data_observed is not None and degrees_of_freedom <= 0
-        covariance_is_placeholder = covariance_is_placeholder or no_observed_dof
+        covariance_is_placeholder = (
+            covariance_is_placeholder or no_observed_dof or bool(dropped_chunks)
+        )
 
         # Covariance / uncertainties under the shared rule (see
         # _uncertainties_from_pcov): a strategy-flagged placeholder is all-NaN
@@ -4131,6 +4140,18 @@ class NLSQWrapper(NLSQAdapterBase):
             if _hit_max_nfev:
                 convergence_status = "max_iter"
 
+        if dropped_chunks:
+            get_logger(__name__).warning(
+                "NLSQ left chunks out of the fit; reporting it as not converged "
+                "with unknown uncertainties."
+            )
+            if convergence_status != "failed":
+                convergence_status = "partial"
+            recovery_actions = [
+                *(recovery_actions or []),
+                *(f"{DROPPED_CHUNKS_NOTE}: {message}" for message in dropped_chunks),
+            ]
+
         # Get device information
         devices = jax.devices()
         device_info = {
@@ -4146,7 +4167,9 @@ class NLSQWrapper(NLSQAdapterBase):
         )
 
         quality_flag = (
-            "unknown" if no_observed_dof else quality_flag_from_reduced_chi2(reduced_chi_squared)
+            "unknown"
+            if no_observed_dof or dropped_chunks
+            else quality_flag_from_reduced_chi2(reduced_chi_squared)
         )
 
         # Build enhanced streaming diagnostics. Batch-statistics enrichment

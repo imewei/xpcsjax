@@ -16,7 +16,7 @@ import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -24,6 +24,7 @@ from scipy.stats import qmc
 
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.progress import MultiStartProgressTracker
+from xpcsjax.optimization.nlsq.recovery import DROPPED_CHUNKS_NOTE
 from xpcsjax.utils.logging import get_logger
 
 # Timeout for individual worker results (seconds)
@@ -234,6 +235,8 @@ class SingleStartResult:
         Parameter covariance matrix.
     jacobian : NDArray[np.float64] | None
         Final Jacobian matrix.
+    recovery_actions : list[str]
+        The start's recovery actions, including any dropped-chunk notes.
     """
 
     start_idx: int
@@ -250,6 +253,7 @@ class SingleStartResult:
     hessian: NDArray[np.float64] | None = None
     covariance: NDArray[np.float64] | None = None
     jacobian: NDArray[np.float64] | None = None
+    recovery_actions: list[str] = field(default_factory=list)
 
 
 def _rank_chi2(result: SingleStartResult) -> float:
@@ -345,6 +349,10 @@ class MultiStartResult:
         _ms_cov, _ms_unc, _ms_placeholder = finalize_covariance(best.covariance, n_params)
         multistart_diagnostics["covariance_is_placeholder"] = bool(_ms_placeholder)
 
+        dropped = [a for a in best.recovery_actions if a.startswith(DROPPED_CHUNKS_NOTE)]
+        if dropped:
+            convergence_status, quality_flag = "partial", "unknown"
+
         return OptimizationResult(
             parameters=best.final_params,
             uncertainties=_ms_unc,
@@ -355,7 +363,7 @@ class MultiStartResult:
             iterations=best.n_iterations,
             execution_time=self.total_wall_time,
             device_info={"type": "cpu", "multistart": True},
-            recovery_actions=[],
+            recovery_actions=dropped,
             quality_flag=quality_flag,
             nlsq_diagnostics=multistart_diagnostics,
         )
@@ -1065,7 +1073,11 @@ def run_multistart_nlsq(
         if len(failed) > 5:
             logger.error(f"  ... and {len(failed) - 5} more failures")
 
-        if config.raise_on_total_failure:
+        # A start that only dropped chunks is reported, not raised.
+        dropped = any(
+            a.startswith(DROPPED_CHUNKS_NOTE) for r in results for a in r.recovery_actions
+        )
+        if config.raise_on_total_failure and not dropped:
             raise RuntimeError(
                 f"All {len(results)} multi-start optimizations failed; no "
                 "converged result is available (raise_on_total_failure=True)."

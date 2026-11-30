@@ -10,11 +10,16 @@ This module provides:
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Callable
+import re
+import threading
+import warnings
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
+from nlsq.result.optimize_warning import OptimizeWarning
 
 from xpcsjax.optimization.nlsq.covariance import _rho
 from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
@@ -45,6 +50,74 @@ def safe_uncertainties_from_pcov(pcov: np.ndarray, n_params: int) -> np.ndarray:
             "variances; reporting NaN uncertainty there."
         )
     return np.where(ok, np.sqrt(np.clip(diag, 0.0, None)), np.nan)
+
+
+# The two warnings of nlsq 0.8.1's LargeDatasetFitter._finalize_chunked_results.
+_DROPPED_CHUNKS = r"\d+ of \d+ chunks (?:failed and were dropped|had unusable covariance)"
+DROPPED_CHUNKS_NOTE = "nlsq_dropped_chunks"  # prefix of the recovery_actions entries
+_capture_lock = threading.Lock()
+_capture_sinks: dict[int, list[str]] = {}  # thread ident -> that thread's messages
+_capture_undo: list[Callable[[], None]] = []
+
+
+def _hook_warnings() -> Callable[[], None]:
+    """Route the dropped-chunk warnings to their thread's sink; return the undo."""
+    previous = warnings.showwarning
+
+    def show(
+        message: Any,
+        category: Any,
+        filename: str,
+        lineno: int,
+        file: Any = None,
+        line: str | None = None,
+    ) -> None:
+        sink = _capture_sinks.get(threading.get_ident())
+        if sink is not None and re.match(_DROPPED_CHUNKS, str(message)):
+            sink.append(str(message))
+        previous(message, category, filename, lineno, file, line)
+
+    # "always": neither an "ignore" filter nor the once-per-location registry may
+    # eat these two messages. No other warning is affected.
+    warnings.filterwarnings("always", message=_DROPPED_CHUNKS, category=OptimizeWarning)
+    entry = warnings.filters[0]
+    warnings.showwarning = show
+
+    def undo() -> None:
+        if warnings.showwarning is show:
+            warnings.showwarning = previous
+        if entry in warnings.filters:
+            warnings.filters.remove(entry)  # type: ignore[attr-defined]
+            warnings._filters_mutated()  # type: ignore[attr-defined]
+
+    return undo
+
+
+@contextlib.contextmanager
+def capture_dropped_chunks() -> Iterator[list[str]]:
+    """Collect NLSQ's failed / unusable chunk warnings raised by this thread.
+
+    ``curve_fit_large``'s chunked engine returns a bare ``(popt, pcov)``; these
+    warnings are its only report of chunks left out of the fit.
+
+    shortcut: warning state is process-global, so a ``warnings.catch_warnings``
+    block that another thread leaves during the solve (or Python's opt-in
+    context-aware warnings) can remove the hook and the drop goes unseen; revisit
+    when nlsq returns its chunk diagnostics.
+    """
+    found: list[str] = []
+    ident = threading.get_ident()
+    with _capture_lock:
+        if not _capture_sinks:
+            _capture_undo.append(_hook_warnings())
+        _capture_sinks[ident] = found
+    try:
+        yield found
+    finally:
+        with _capture_lock:
+            del _capture_sinks[ident]
+            if not _capture_sinks:
+                _capture_undo.pop()()
 
 
 def execute_with_recovery(
@@ -207,22 +280,25 @@ def execute_with_recovery(
                     # only a bare numeric scalar needs conversion.
                     x_scale_large = x_scale_value
 
-                result = curve_fit_large_fn(
-                    residual_fn,
-                    xdata,
-                    ydata,
-                    p0=current_params.tolist(),
-                    sigma=sigma,
-                    bounds=bounds,
-                    loss=loss_name,
-                    x_scale=x_scale_large,
-                    verbose=2,
-                    show_progress=show_progress,
-                    stability="auto",
-                    **_tol_kwargs,
-                )
+                with capture_dropped_chunks() as dropped_chunks:
+                    result = curve_fit_large_fn(
+                        residual_fn,
+                        xdata,
+                        ydata,
+                        p0=current_params.tolist(),
+                        sigma=sigma,
+                        bounds=bounds,
+                        loss=loss_name,
+                        x_scale=x_scale_large,
+                        verbose=2,
+                        show_progress=show_progress,
+                        stability="auto",
+                        **_tol_kwargs,
+                    )
                 popt, pcov, info = handle_nlsq_result_fn(result, OptimizationStrategy.LARGE)
                 info["initial_cost"] = initial_cost
+                if dropped_chunks:
+                    info["dropped_chunks"] = dropped_chunks
             else:
                 x_scale_array = np.abs(current_params) + 1e-3
 
