@@ -4234,5 +4234,17 @@
     "seen": 1796158423.489236,
     "ast_hash": "b8926c969f787319928b91dde545fb39",
     "semantic_hash": ""
+  },
+  "tests/optimization/test_layer2_chunked.py": {
+    "mtime": 1796158485.0197225,
+    "seen": 1796158575.9878407,
+    "ast_hash": "95d9635eae27b05902f8ad2dc6d0f43f",
+    "semantic_hash": ""
+  },
+  "xpcsjax/optimization/nlsq/strategies/hybrid_streaming_chunked.py": {
+    "mtime": 1796158558.5208273,
+    "seen": 1796158575.9884276,
+    "ast_hash": "a6108ee8831764efff7820f70ad4684b",
+    "semantic_hash": ""
   }
 }
