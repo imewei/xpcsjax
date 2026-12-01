@@ -49,9 +49,9 @@ the rendered documentation.
   sequential fits, and non-whitened streaming with the hierarchical layer.
   Whitened streaming raised `ValueError` instead and the fit fell back to
   stratified least squares. Each row now uses its own measurement's `sigma`, so
-  parameters, chi-squared and uncertainties change in those fits, and whitened
-  streaming now runs. Where the measurements mask different cells, the
-  observed-row count of stratified and in-memory fits changes too. Fits with
+  parameters, chi-squared and uncertainties can change in those fits, and
+  whitened streaming now runs. Where the measurements mask different cells, the
+  observed-row count of stratified and in-memory fits can change too. Fits with
   unique angles are unchanged. Repeated angles still share one contrast and
   offset.
 - **Out-of-core divides reduced chi-squared by the parameter count its
