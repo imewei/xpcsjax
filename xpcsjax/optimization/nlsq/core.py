@@ -1644,9 +1644,9 @@ def fit_nlsq_multistart(
 
         # values_full must be the ACTUAL initial/configured physical values,
         # not the lower bound -- resolve_optimized_physical_parameters only
-        # overwrites values_full at genuinely fixed_parameters-listed
-        # positions (see its docstring); an active_parameters-excluded
-        # (but not fixed_parameters) position is left exactly as passed in
+        # overwrites values_full at fixed_parameters-listed and equal-bound
+        # positions (see its docstring); a position that is only
+        # active_parameters-excluded is left exactly as passed in
         # here, and _SingleFitWorker later restores that slot from it. Using
         # lower_bounds silently moved an excluded parameter to its lower
         # bound instead of leaving it at its initial value. `initial_params`

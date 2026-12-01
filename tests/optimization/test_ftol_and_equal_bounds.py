@@ -37,7 +37,7 @@ def test_installed_nlsq_converged_reasons_are_all_accepted():
     assert CMAES_CONVERGED_REASONS == {stagnated, small_step}
 
 
-def _search_ending_with(monkeypatch, reason, model_value, **diagnostics):
+def _search_ending_with(monkeypatch, reason, model_value, popt=None, model=None, **diagnostics):
     """Run the wrapper on a stand-in search that ends with ``reason``."""
 
     class _Search:
@@ -46,7 +46,7 @@ def _search_ending_with(monkeypatch, reason, model_value, **diagnostics):
 
         def fit(self, f, xdata, ydata, p0, bounds, sigma=None):
             return {
-                "popt": np.asarray(p0),
+                "popt": np.asarray(p0 if popt is None else popt),
                 "pcov": None,
                 "cmaes_diagnostics": {"convergence_reason": reason, **diagnostics},
             }
@@ -55,7 +55,7 @@ def _search_ending_with(monkeypatch, reason, model_value, **diagnostics):
     wrapper = CMAESWrapper(CMAESWrapperConfig(refine_with_nlsq=False, normalize=False))
     x = np.arange(8.0)
     return wrapper.fit(
-        lambda x, a, b: a * x + b + model_value,
+        model or (lambda x, a, b: a * x + b + model_value),
         x,
         2.0 * x + 1.0,
         np.array([2.0, 1.0]),
@@ -82,6 +82,17 @@ def test_search_without_a_finite_chi_squared_is_not_converged(monkeypatch, model
     assert result.success is False
     assert result.diagnostics["converged"] is False
     # Callers compare the reason itself with CMAES_CONVERGED_REASONS.
+    assert result.diagnostics["convergence_reason"] == "non_finite_fitness"
+
+
+def test_search_returning_a_non_finite_parameter_is_not_converged(monkeypatch):
+    # A model that ignores the NaN coordinate, so chi-squared stays finite.
+    result = _search_ending_with(
+        monkeypatch, "ftol", 0.0, popt=[2.0, np.nan], model=lambda x, a, b: a * x
+    )
+
+    assert result.success is False
+    assert result.diagnostics["converged"] is False
     assert result.diagnostics["convergence_reason"] == "non_finite_fitness"
 
 

@@ -49,8 +49,9 @@ logger = get_logger(__name__)
 #
 # These are the reasons nlsq 0.8.1 itself counts as converged
 # (nlsq/global_optimization/cmaes_optimizer.py): ``"xtol"`` (step-size
-# tolerance met) and ``"ftol"`` (no meaningful change in fitness for five
-# generations). ``"max_generations"``, ``"max_restarts"`` and
+# tolerance met) and ``"ftol"`` (for five generations in a row, the finite
+# fitness values within a generation stayed within ``tol_fun``, relative, of
+# each other). ``"max_generations"``, ``"max_restarts"`` and
 # ``"not_converged"`` are not convergence.
 CMAES_CONVERGED_REASONS = frozenset({"xtol", "ftol"})
 
@@ -1173,9 +1174,12 @@ class CMAESWrapper:
             residuals = residuals / sigma
         cmaes_chi_squared = float(np.sum(residuals**2))
         # nlsq also ends a run whose every candidate failed with "ftol"; the
-        # point it returns then was never evaluated and may be finite here.
-        finite = np.isfinite(cmaes_chi_squared) and np.isfinite(
-            cmaes_diag.get("best_fitness", cmaes_chi_squared)
+        # point it returns then was never evaluated and may be finite here. It
+        # judges candidates by residuals only, so check the point itself too.
+        finite = (
+            np.all(np.isfinite(cmaes_params))
+            and np.isfinite(cmaes_chi_squared)
+            and np.isfinite(cmaes_diag.get("best_fitness", cmaes_chi_squared))
         )
         if convergence_reason in CMAES_CONVERGED_REASONS and not finite:
             convergence_reason = diagnostics["convergence_reason"] = "non_finite_fitness"
