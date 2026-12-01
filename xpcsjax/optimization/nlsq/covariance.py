@@ -20,6 +20,48 @@ import jax.numpy as jnp
 import numpy as np
 
 
+def _inverse_normal_matrix(matrix: np.ndarray, count: int) -> np.ndarray | None:
+    """Invert ``JᵀJ`` accumulated over ``count`` rows, or None if it is rank-deficient.
+
+    The rank is judged on the unit-diagonal matrix, because parameter units
+    differ by many orders of magnitude.
+    """
+    n = matrix.shape[0]
+    col_scale = np.sqrt(np.abs(np.diag(matrix)))
+    col_scale[col_scale == 0.0] = 1.0
+    unit = matrix / np.outer(col_scale, col_scale)
+    if not np.all(np.isfinite(unit)):
+        return None
+    eigenvalues = np.linalg.eigvalsh(unit)
+    # Round-off in an exactly dependent matrix stays near eps. The margin grows
+    # as sqrt(count), the usual growth of summation error; a limit growing as
+    # count would reject well-identified fits on very large datasets.
+    # shortcut: JᵀJ resolves less than J does; use a blockwise QR of J if a fit
+    # ever needs more.
+    cutoff = np.finfo(np.float64).eps * np.sqrt(max(count, 1)) * n * eigenvalues[-1]
+    if not eigenvalues[0] > cutoff:
+        return None
+    return np.linalg.inv(unit) / np.outer(col_scale, col_scale)
+
+
+def hessian_covariance(hessian: np.ndarray, s2: float, count: int) -> np.ndarray | None:
+    """Covariance ``2 * s2 * inverse(hessian)`` of a loss Hessian, or None if unusable.
+
+    None means the Hessian is not finite or fails the rank check of
+    :func:`_inverse_normal_matrix` over ``count`` rows (not positive-definite or
+    numerically rank-deficient), or the inverse is not finite. There is no
+    pseudo-inverse.
+    """
+    hessian = np.asarray(hessian, dtype=np.float64)
+    if not np.all(np.isfinite(hessian)):
+        return None
+    inverse = _inverse_normal_matrix(0.5 * (hessian + hessian.T), count)
+    if inverse is None:
+        return None
+    covariance = 2.0 * s2 * inverse
+    return covariance if np.all(np.isfinite(covariance)) else None
+
+
 def rescale_covariance_dof(
     pcov: np.ndarray,
     *,

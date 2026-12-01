@@ -4,13 +4,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 
+from tests.optimization import _hybrid_streaming_fixtures as small
+from tests.optimization.test_streaming_time_axes import _LOWER, _PHYSICS, _UPPER, _layer2_fit
 from xpcsjax.optimization.nlsq.adaptive_regularization import (
     AdaptiveRegularizationConfig,
     AdaptiveRegularizer,
 )
+from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
+from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
+from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 
 _TIMES = jnp.linspace(0.1, 1.0, 10)
 
@@ -89,3 +93,66 @@ def test_chunks_stay_compiled_when_the_caller_disabled_jit():
         both()
 
     assert len(traces) == first  # the second pass reuses the compiled functions
+
+
+def _patch_hessian(monkeypatch, matrix):
+    monkeypatch.setattr(hs.jax, "hessian", lambda fn: lambda p: jnp.asarray(matrix(p.shape[0])))
+
+
+def _nearly_singular(n):
+    m = np.eye(n)
+    m[0, 1] = m[1, 0] = 1.0 - 1e-15
+    return m
+
+
+def _non_finite(n):
+    m = np.eye(n)
+    m[0, 0] = np.inf
+    return m
+
+
+@pytest.mark.parametrize("matrix", [_nearly_singular, _non_finite])
+def test_unusable_hessian_gives_a_placeholder(monkeypatch, matrix):
+    _patch_hessian(monkeypatch, matrix)
+    _, pcov, info = _layer2_fit(*small._laminar_dataset())
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
+
+
+def test_well_conditioned_hessian_gives_the_covariance(monkeypatch):
+    def matrix(n):
+        m = 4.0 * np.eye(n)
+        m[0, 1] = m[1, 0] = 1.0
+        return m
+
+    _patch_hessian(monkeypatch, matrix)
+    seen = {}
+    real_fit = HierarchicalOptimizer.fit
+
+    def spy(self, *args, **kwargs):
+        seen["result"] = real_fit(self, *args, **kwargs)
+        return seen["result"]
+
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", spy)
+    popt, pcov, info = _layer2_fit(*small._laminar_dataset())
+    s2 = seen["result"].fun / (80 - 15)  # 4 angles x 20 rows, 15 parameters
+    np.testing.assert_allclose(pcov, 2.0 * s2 * np.linalg.inv(matrix(popt.size)), rtol=1e-12)
+    assert info["covariance_is_placeholder"] is False
+
+
+def test_held_value_keeps_zero_uncertainty_when_the_hessian_is_singular(monkeypatch):
+    held = ResolvedPhysicalParameters(
+        physical_names=small._PHYSICAL_NAMES,
+        values_full=_PHYSICS,
+        lower_full=_LOWER,
+        upper_full=_UPPER,
+        free_mask=np.array([True, True, False, True, True, True, True]),  # D_offset held
+    )
+    _patch_hessian(monkeypatch, lambda n: np.zeros((n, n)))
+    popt, pcov, info = _layer2_fit(*small._laminar_dataset(), resolved=held)
+    index = 2 * 4 + 2
+    others = np.delete(np.arange(popt.size), index)
+    assert popt[index] == 5.0
+    assert np.all(pcov[index] == 0.0) and np.all(pcov[:, index] == 0.0)
+    assert np.all(np.isnan(pcov[np.ix_(others, others)]))
+    assert info["covariance_is_placeholder"] is True

@@ -23,7 +23,7 @@ from xpcsjax.optimization.nlsq.adaptive_regularization import (
     AdaptiveRegularizationConfig,
 )
 from xpcsjax.optimization.nlsq.config import HybridRecoveryConfig
-from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.covariance import finalize_covariance, hessian_covariance
 from xpcsjax.optimization.nlsq.data_prep import observed_sigma_mask
 from xpcsjax.optimization.nlsq.gradient_monitor import (
     build_gradient_collapse_callback,
@@ -1512,27 +1512,24 @@ def fit_with_stratified_hybrid_streaming(
             pcov_hier = np.full((n_hier_params, n_hier_params), np.nan)
             covariance_is_placeholder = True
         elif H is not None:
-            try:
-                # An indefinite Hessian inverts without error; treat it like a
-                # singular one (no real covariance exists at such a point).
-                if np.all(np.isfinite(H)) and np.linalg.eigvalsh(0.5 * (H + H.T)).min() <= 0:
-                    raise np.linalg.LinAlgError("Hessian not positive-definite")
-                pcov_hier = 2.0 * s2_hier * np.linalg.inv(H)
+            # The out-of-core rank check: a non-finite, indefinite or numerically
+            # rank-deficient Hessian has no real covariance. A pseudo-inverse
+            # would misreport the unidentified (null-space) direction's variance
+            # as exactly 0.0 (infinite confidence) instead of the statistically
+            # correct unbounded uncertainty, so fall back to the placeholder
+            # (mirrors heterodyne_hybrid_streaming.py's equivalent guard). The
+            # count is the rows accumulated, not the observed count behind s2.
+            pcov_checked = hessian_covariance(H, s2_hier, len(y_data))
+            if pcov_checked is not None:
+                pcov_hier = pcov_checked
                 logger.info(
                     f"Hierarchical covariance from Hessian: s^2={s2_hier:.6e} "
                     f"(n_data={n_hier_data}, n_params={n_hier_params})"
                 )
-            except np.linalg.LinAlgError:
-                # A pseudo-inverse would misreport the unidentified (null-space)
-                # direction's variance as exactly 0.0 (infinite confidence)
-                # instead of the statistically correct unbounded uncertainty --
-                # e.g. when the L-BFGS-B solution rests on a bound and the
-                # unconstrained Hessian there is not positive-definite. Fall
-                # back to the placeholder instead of silently trusting pinv
-                # (mirrors heterodyne_hybrid_streaming.py's equivalent guard).
+            else:
                 logger.error(
-                    "Singular Hessian in hierarchical path; covariance is an "
-                    "identity placeholder — reported uncertainties are NOT meaningful."
+                    "Singular Hessian in hierarchical path; covariance is a "
+                    "NaN placeholder — reported uncertainties are NOT meaningful."
                 )
                 pcov_hier = np.full((n_hier_params, n_hier_params), np.nan)
                 covariance_is_placeholder = True

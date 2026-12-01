@@ -130,6 +130,9 @@ the rendered documentation.
 
 ### Fixed
 
+- **Layer 2 reports unknown uncertainties for a nearly singular Hessian** (#98): the
+  rank check of the out-of-core route replaces the smallest-eigenvalue test. Some fits
+  that showed finite uncertainties now show NaN, marked as a placeholder.
 - **Streaming refuses `t1` and `t2` columns that hold different times** (#98). The
   stratified streaming route built its time grid from `t1` alone, so such rows were
   moved or dropped. It now raises `NLSQTimeAxisError`, which is not a `ValueError`,
