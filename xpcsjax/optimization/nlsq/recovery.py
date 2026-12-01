@@ -109,8 +109,11 @@ def _wrap_chunk_finalize() -> None:
 
     @functools.wraps(original)
     def finalize(self: Any, *args: Any, **kwargs: Any) -> Any:
-        result = original(self, *args, **kwargs)
         sink = getattr(_capture, "sink", None)
+        if sink is not None and not hasattr(self, "_n_unusable_cov_chunks"):
+            # The original would raise inside NLSQ, which swallows it.
+            sink.error = _internals_error("_n_unusable_cov_chunks is missing")
+        result = original(self, *args, **kwargs)
         if sink is not None:
             try:
                 sink.extend(_chunk_reports(self, result))
@@ -135,7 +138,8 @@ def capture_dropped_chunks() -> Iterator[list[str]]:
     Raises
     ------
     NLSQInternalsError
-        If NLSQ no longer has the internals read here.
+        If NLSQ no longer has the internals read here. It replaces an exception
+        raised by the body, which becomes its cause.
     """
     with _wrap_lock:
         _wrap_chunk_finalize()
@@ -144,6 +148,10 @@ def capture_dropped_chunks() -> Iterator[list[str]]:
     _capture.sink = found
     try:
         yield found
+    except Exception as exc:
+        if found.error is not None:
+            raise found.error from exc
+        raise
     finally:
         _capture.sink = outer
     if found.error is not None:

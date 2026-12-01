@@ -619,10 +619,21 @@ def test_too_many_failed_chunks_return_no_result(monkeypatch):
     assert found == []
 
 
-@pytest.mark.parametrize(("missing", "n_solves"), [("method", 0), ("attribute", 1)])
+@pytest.mark.parametrize(
+    ("missing", "n_solves"), [("method", 0), ("attribute", 1), ("attribute_before_finalize", 1)]
+)
 def test_missing_nlsq_internals_raise_and_are_not_retried(monkeypatch, missing, n_solves):
     if missing == "method":
         monkeypatch.delattr(LargeDatasetFitter, "_finalize_chunked_results")
+    elif missing == "attribute_before_finalize":
+        # NLSQ catches its own finalizer's AttributeError and returns a failed fit.
+        check = LargeDatasetFitter._check_success_rate_and_create_result
+
+        def removed(self, *args, **kwargs):
+            del self._n_unusable_cov_chunks
+            return check(self, *args, **kwargs)
+
+        monkeypatch.setattr(LargeDatasetFitter, "_check_success_rate_and_create_result", removed)
     else:
         final = inspect.unwrap(LargeDatasetFitter._finalize_chunked_results)
 
@@ -654,6 +665,29 @@ def test_missing_nlsq_internals_raise_and_are_not_retried(monkeypatch, missing, 
         )
 
     assert len(solves) == n_solves
+
+
+@pytest.mark.parametrize(
+    ("raised", "escapes"),
+    [(RuntimeError, recovery.NLSQInternalsError), (KeyboardInterrupt, KeyboardInterrupt)],
+)
+def test_missing_nlsq_internals_outrank_a_later_failure(monkeypatch, raised, escapes):
+    # A finalized result without n_chunks records the error; the body then fails.
+    monkeypatch.setattr(
+        LargeDatasetFitter,
+        "_finalize_chunked_results",
+        lambda self, *args, **kwargs: {"chunk_results": []},
+    )
+    fitter = types.SimpleNamespace(_n_unusable_cov_chunks=1)
+    later = raised("later")
+
+    with pytest.raises(escapes) as caught:
+        with recovery.capture_dropped_chunks():
+            LargeDatasetFitter._finalize_chunked_results(fitter)
+            raise later
+
+    if raised is RuntimeError:
+        assert caught.value.__cause__ is later
 
 
 def test_multistart_keeps_a_dropped_chunk_best_unknown():
