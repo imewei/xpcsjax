@@ -46,7 +46,7 @@ from xpcsjax.optimization.nlsq.multistart import (
 )
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
-from xpcsjax.optimization.nlsq.strategies import out_of_core
+from xpcsjax.optimization.nlsq.strategies import out_of_core, sequential
 from xpcsjax.optimization.nlsq.strategies.residual import create_stratified_residual_function
 from xpcsjax.optimization.nlsq.strategies.residual_jit import StratifiedResidualFunctionJIT
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
@@ -195,6 +195,22 @@ def test_unique_angles_carry_no_per_row_sigma():
     assert getattr(create_stratified_chunks(stratified, 20), "sigma_rows", None) is None
 
 
+class _OneEvaluation:
+    """Stands in for the trust-region solve: one residual and Jacobian at the start.
+
+    The tagged slabs are not model data, so a real solve may not converge on them.
+    """
+
+    def least_squares(self, fun, x0, **kwargs):
+        residuals = np.asarray(fun(x0))
+        return {
+            "x": x0,
+            "success": True,
+            "cost": 0.5 * float(residuals @ residuals),
+            "jac": np.asarray(jax.jacfwd(fun)(jnp.asarray(x0))),
+        }
+
+
 @pytest.mark.parametrize("phi_raw", _ORDERS)
 def test_sequential_repeated_angle_rows_read_their_own_sigma(monkeypatch, phi_raw):
     data = _tagged(phi_raw, mask=False)
@@ -227,6 +243,7 @@ def test_sequential_repeated_angle_rows_read_their_own_sigma(monkeypatch, phi_ra
         return original(**{**kwargs, "residual_func": checked})
 
     reduced = wrapper_module._safe_reduced_chi_squared
+    monkeypatch.setattr(sequential, "_get_nlsq_engine", _OneEvaluation)
     monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", spy)
     monkeypatch.setattr(
         wrapper_module,
