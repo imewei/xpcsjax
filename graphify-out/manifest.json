@@ -1554,9 +1554,9 @@
     "semantic_hash": "eaf5f0192ecf12f6f90005af566836de"
   },
   "xpcsjax/runtime/utils/system_validator.py": {
-    "mtime": 1796092452.129649,
-    "seen": 1796093243.6780741,
-    "ast_hash": "af7ce18fede2d2041801aa877034902b",
+    "mtime": 1796144252.0661664,
+    "seen": 1796144304.3663445,
+    "ast_hash": "bb304f88c1f190a1346497595e86f246",
     "semantic_hash": ""
   },
   "xpcsjax/runtime/utils/__init__.py": {
@@ -1722,9 +1722,9 @@
     "semantic_hash": "91e52653d19d9aad95d2bb147d97a6d9"
   },
   "docs/source/installation.rst": {
-    "mtime": 1796091557.9417775,
-    "seen": 1796093243.6782336,
-    "ast_hash": "b9e116b2a909697a4306da05d0db6a8b",
+    "mtime": 1796144252.0761664,
+    "seen": 1796144304.3665636,
+    "ast_hash": "411553d83eb9e9dfa26f112c56651cbd",
     "semantic_hash": ""
   },
   "docs/source/changelog.rst": {
@@ -1836,9 +1836,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/cli.rst": {
-    "mtime": 1789492044.3814192,
-    "seen": 1789495437.4104738,
-    "ast_hash": "076c015040e12272dfaf82e4323256a1",
+    "mtime": 1796144252.0761664,
+    "seen": 1796144304.3665779,
+    "ast_hash": "8f39f07111f827407b07d03d9e9ca90e",
     "semantic_hash": ""
   },
   "docs/source/user_guide/overview.rst": {
@@ -2298,8 +2298,8 @@
     "semantic_hash": "471f3a4a5ee4da0c7f082210ae737898"
   },
   "tests/optimization/test_static_individual_invariant.py": {
-    "mtime": 1789550825.8071256,
-    "seen": 1789550844.8060195,
+    "mtime": 1796144224.2450325,
+    "seen": 1796144304.3657026,
     "ast_hash": "06eff8020eafb66d6ef52d0f46a2615a",
     "semantic_hash": ""
   },
@@ -2880,10 +2880,10 @@
     "semantic_hash": "b35d169130fa4b44289caa17216e7d51"
   },
   "docs/source/user_guide/gui.rst": {
-    "mtime": 1784699586.2299619,
-    "seen": 1789453660.4954824,
-    "ast_hash": "9dc90b422948ee0ac23761fc6b6a1bd6",
-    "semantic_hash": "9dc90b422948ee0ac23761fc6b6a1bd6"
+    "mtime": 1796144252.0761664,
+    "seen": 1796144304.3665814,
+    "ast_hash": "2023601421769e24f176b51710db9c62",
+    "semantic_hash": ""
   },
   "xpcsjax/gui/theme.py": {
     "mtime": 1789550825.8141253,
@@ -3816,8 +3816,8 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper_out_of_core_route.py": {
-    "mtime": 1796102976.3246057,
-    "seen": 1796103006.121257,
+    "mtime": 1796144224.2450325,
+    "seen": 1796144304.3663156,
     "ast_hash": "d591b3daebfdae8022e6d5af6d426f64",
     "semantic_hash": ""
   },
