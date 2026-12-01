@@ -20,8 +20,7 @@ nonequilibrium dynamics in flowing soft-matter systems.
 
 ## Install
 
-To get every feature and avoid missing-dependency issues, install with the `all` extra
-(pulls every optional dependency — GUI, fast-viz, plus the dev/docs/packaging tooling).
+To also get the dev, docs and packaging tooling, install with the `all` extra.
 
 With [uv](https://docs.astral.sh/uv/) (recommended):
 

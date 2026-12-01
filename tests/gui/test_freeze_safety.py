@@ -56,8 +56,8 @@ def test_pyinstaller_spec_covers_runtime_deps():
     # transitively by an already-listed compiled package like scipy/jax)
     COVERED = {"numpy", "yaml", "psutil", "tqdm", "packaging"}
     # test/build-only deps that live in a runtime extra but must NEVER be frozen
-    # into the binary: `pytest-qt` is in the `gui` extra (Plan C co-locates it with
-    # PySide6 so a headless `.[dev]` install doesn't crash pytest collection). It is
+    # into the binary: `pytest-qt` is in the `dev` extra (PySide6 is a core
+    # dependency, so the plugin always finds a Qt binding). It is
     # excluded from the runtime-bundle drift guard by design (it ships nothing).
     TEST_ONLY = {"pytest-qt"}
 

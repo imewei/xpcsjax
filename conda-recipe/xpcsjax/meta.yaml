@@ -103,8 +103,9 @@ about:
 extra:
   recipe-maintainers:
     - imewei
-  # `run:` bundles pyproject.toml's core dependencies plus every optional
-  # extra (dev, docs, gui, packaging -- i.e. the `xpcsjax[all]` pip target),
+  # `run:` bundles pyproject.toml's core dependencies (PySide6 and pyqtgraph
+  # included) plus every optional extra (dev, docs, packaging -- i.e. the
+  # `xpcsjax[all]` pip target),
   # not just the core-required set, so `mamba install xpcsjax` matches
   # `pip install xpcsjax[all]`. Three floors were relaxed below their PyPI
   # pyproject.toml value because conda-forge's mirror lags upstream (see
