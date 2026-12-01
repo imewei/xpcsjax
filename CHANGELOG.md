@@ -144,6 +144,13 @@ the rendered documentation.
   `fixed_parameters` value that differs from the bounds is an error. In
   `two_component` such a parameter cannot take part in `tied_parameters`; a
   tied child with equal bounds used to be accepted, with its bounds ignored.
+- **A held parameter reports zero uncertainty everywhere** (#100). This covers
+  `fixed_parameters`, `active_parameters` and equal bounds. `two_component`
+  used to report `NaN` for it, and so did `laminar_flow` and static fits
+  without a measured covariance (global search, multi-start, failed fit).
+  `two_component` also reports a zero covariance row and column for it when a
+  covariance was measured. A failed fit now carries the held value instead of
+  the starting value, or instead of leaving it out.
 - **A held value stays exact in the one-angle-at-a-time fit** (#100). Averaging
   the angles' results could move it by about 1e-10, outside equal bounds.
 - **`two_component` with every physics parameter held and `per_angle_mode:

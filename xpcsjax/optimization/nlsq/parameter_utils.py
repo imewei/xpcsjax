@@ -265,6 +265,41 @@ def zero_fixed_uncertainties(
     return unc
 
 
+def failed_fit_vector(
+    x0: np.ndarray,
+    resolved_physical: "ResolvedPhysicalParameters | None",
+    *,
+    stripped: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Parameters and uncertainties to report for a fit that never solved.
+
+    Parameters
+    ----------
+    x0 : np.ndarray
+        The starting vector, physical parameters last.
+    resolved_physical : ResolvedPhysicalParameters or None
+        Which physical parameters are held, and at what value.
+    stripped : bool, optional
+        True when ``x0`` no longer carries the held slots.
+
+    Returns
+    -------
+    tuple of np.ndarray
+        ``x0`` with every held value in place; ``NaN`` uncertainty for the
+        free entries and zero for the held ones.
+    """
+    params = np.array(x0, dtype=float)
+    if resolved_physical is None or resolved_physical.free_mask.all():
+        return params, np.full(params.size, np.nan)
+    free = resolved_physical.free_mask
+    n_prefix = params.size - int(free.sum() if stripped else free.size)
+    tail = params[n_prefix:] if stripped else params[n_prefix:][free]
+    params = np.concatenate(
+        [params[:n_prefix], restore_by_mask_numpy(tail, resolved_physical.values_full, free)]
+    )
+    return params, zero_fixed_uncertainties(np.full(params.size, np.nan), resolved_physical)
+
+
 def restore_by_mask_numpy(
     free_values: np.ndarray, full_values: np.ndarray, mask: np.ndarray
 ) -> np.ndarray:

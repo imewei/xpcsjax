@@ -80,9 +80,11 @@ from xpcsjax.optimization.nlsq.adapter_base import (
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
+    failed_fit_vector,
     restore_by_mask_jax,
     restore_by_mask_numpy,
     strip_by_mask,
+    zero_fixed_uncertainties,
 )
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.utils.logging import get_logger
@@ -1642,10 +1644,14 @@ class NLSQAdapter(NLSQAdapterBase):
             logger.error("NLSQ optimization failed: %s", e)
             # Return failed result (T012, T017: include cache metadata)
             execution_time = time.time() - start_time
+            failed_params, failed_unc = failed_fit_vector(
+                initial_params, resolved_physical, stripped=_phys_free_mask is not None
+            )
+            n_params = failed_params.size
             return OptimizationResult(
-                parameters=initial_params,
+                parameters=failed_params,
                 # No solve: unknown uncertainties, flagged (never zeros/identity).
-                uncertainties=np.full(n_params, np.nan),
+                uncertainties=failed_unc,
                 covariance=np.full((n_params, n_params), np.nan),
                 chi_squared=float("inf"),
                 reduced_chi_squared=float("inf"),
@@ -1675,6 +1681,9 @@ class NLSQAdapter(NLSQAdapterBase):
             execution_time=execution_time,
             cache_hit=cache_hit,
             jit_compiled=jit_compiled,
+        )
+        opt_result.uncertainties = zero_fixed_uncertainties(
+            opt_result.uncertainties, resolved_physical
         )
 
         logger.info(

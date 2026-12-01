@@ -642,12 +642,15 @@ def fit_nlsq_jax(
                 adapter_error,
                 wrapper_error,
             )
-            n_params = len(x0)
+            from xpcsjax.optimization.nlsq.parameter_utils import failed_fit_vector
+
+            failed_params, failed_unc = failed_fit_vector(np.asarray(x0), resolved_physical)
+            n_params = failed_params.size
             # No solve happened: uncertainties are UNKNOWN (NaN + placeholder
             # flag), never a zeros/identity sentinel that reads as a real value.
             result = OptimizationResult(
-                parameters=np.asarray(x0),
-                uncertainties=np.full(n_params, np.nan),
+                parameters=failed_params,
+                uncertainties=failed_unc,
                 covariance=np.full((n_params, n_params), np.nan),
                 chi_squared=float("inf"),
                 reduced_chi_squared=float("inf"),
@@ -1760,16 +1763,26 @@ def fit_nlsq_multistart(
         f"basins={result.n_unique_basins}"
     )
 
+    result.resolved_physical = resolved_physical
     return result
 
 
-def _cmaes_failed_result(x0: np.ndarray, execution_time: float, e: Exception) -> OptimizationResult:
-    """Build the standard failed CMA-ES result (extracted byte-identical, Phase 6)."""
-    n_params = len(x0)
+def _cmaes_failed_result(
+    x0: np.ndarray,
+    execution_time: float,
+    e: Exception,
+    held_physical: Any = None,
+    stripped: bool = False,
+) -> OptimizationResult:
+    """Build the standard failed CMA-ES result."""
+    from xpcsjax.optimization.nlsq.parameter_utils import failed_fit_vector
+
+    parameters, uncertainties = failed_fit_vector(x0, held_physical, stripped=stripped)
+    n_params = parameters.size
     return OptimizationResult(
-        parameters=np.asarray(x0),
+        parameters=parameters,
         # No solve happened: unknown uncertainties, flagged — not zeros/identity.
-        uncertainties=np.full(n_params, np.nan),
+        uncertainties=uncertainties,
         covariance=np.full((n_params, n_params), np.nan),
         chi_squared=float("inf"),
         reduced_chi_squared=float("inf"),
@@ -1972,6 +1985,23 @@ def fit_nlsq_cmaes(
                 per_angle_scaling=per_angle_scaling,
                 _skip_global_selection=True,
             )
+
+    # Resolved up front too, so a fit that fails early still reports held values.
+    _held_physical = None
+    if HAS_PARAMETER_MANAGER:
+        from xpcsjax.optimization.nlsq.parameter_utils import (
+            resolve_optimized_physical_parameters,
+        )
+
+        _names = _get_physical_param_names(analysis_mode)
+        _held_physical = resolve_optimized_physical_parameters(
+            param_manager,
+            _names,
+            values_full=np.asarray(x0)[-len(_names) :],
+            lower_full=np.asarray(lower_bounds)[-len(_names) :],
+            upper_full=np.asarray(upper_bounds)[-len(_names) :],
+        )
+    _cmaes_phys_free_mask = None
 
     # Prepare data arrays for CMA-ES
     # Need to build model function and flatten data
@@ -2496,7 +2526,6 @@ def fit_nlsq_cmaes(
         )
 
         physical_names = _get_physical_param_names(analysis_mode)
-        _cmaes_phys_free_mask = None
         resolved_physical = None
         if HAS_PARAMETER_MANAGER:
             resolved_physical = resolve_optimized_physical_parameters(
@@ -2987,11 +3016,15 @@ def fit_nlsq_cmaes(
             raise
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
-        return _cmaes_failed_result(x0, execution_time, e)
+        return _cmaes_failed_result(
+            x0, execution_time, e, _held_physical, _cmaes_phys_free_mask is not None
+        )
     except (RuntimeError, TypeError, OSError, MemoryError) as e:
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
-        return _cmaes_failed_result(x0, execution_time, e)
+        return _cmaes_failed_result(
+            x0, execution_time, e, _held_physical, _cmaes_phys_free_mask is not None
+        )
     else:
         # Result construction below is intentionally OUTSIDE the except clauses
         # above: a ValueError raised here (e.g. OptimizationResult.__post_init__
@@ -3025,6 +3058,9 @@ def fit_nlsq_cmaes(
                 _cm_cov, _cm_unc, _ = finalize_covariance(None, result_param_count)
             else:
                 _cm_unc = np.sqrt(np.clip(_d, 0.0, None))
+        from xpcsjax.optimization.nlsq.parameter_utils import zero_fixed_uncertainties
+
+        _cm_unc = zero_fixed_uncertainties(_cm_unc, resolved_physical)
         result = OptimizationResult(
             parameters=final_params,
             uncertainties=_cm_unc,

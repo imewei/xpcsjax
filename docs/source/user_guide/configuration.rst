@@ -309,7 +309,8 @@ diagnose each case.
 
 A frozen parameter still appears in ``result.parameters`` at its
 configured value, with zero uncertainty and a zero row/column in
-``result.covariance`` — it is not omitted from the result. See
+``result.covariance`` (all ``NaN`` when no covariance was measured) — it is
+not omitted from the result. See
 :doc:`/user_guide/interpreting_results` for the full parameter-ordering
 contract.
 

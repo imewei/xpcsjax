@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from xpcsjax.config.heterodyne_parameter_manager import ParameterManager
 from xpcsjax.config.heterodyne_parameter_names import ALL_PARAM_NAMES
@@ -85,9 +86,9 @@ def test_expand_reduced_result_scaling_first_with_scaling():
     assert np.all(np.isnan(unc_full))
 
 
-def test_expand_reduced_result_fixed_physics_param_gets_nan():
-    """A physics param excluded via active_parameters (not tied) must be NaN
-    in the expanded covariance/uncertainty, not crash and not silently 0."""
+def test_expand_reduced_result_fixed_physics_param_gets_zero_uncertainty():
+    """A physics param excluded via active_parameters (not tied) is a constant:
+    zero uncertainty and a zero row and column in the expanded covariance."""
     pm = _manager(active=[n for n in ALL_PARAM_NAMES if n != "D0_ref"])
     n_varying = len(pm.varying_indices)
     params_reduced = np.ones(n_varying, dtype=np.float64) * 7.0
@@ -98,11 +99,28 @@ def test_expand_reduced_result_fixed_physics_param_gets_nan():
         params_reduced, cov_reduced, unc_reduced, n_scaling=0, scaling_first=False
     )
     d0_ref_idx = list(ALL_PARAM_NAMES).index("D0_ref")
-    assert np.isnan(unc_full[d0_ref_idx])
-    assert np.isnan(cov_full[d0_ref_idx, d0_ref_idx])
-    # the fixed value itself IS reported (from expand_varying_to_full), just
-    # with no computed uncertainty
+    assert unc_full[d0_ref_idx] == 0.0
+    assert np.all(cov_full[d0_ref_idx, :] == 0.0)
+    assert np.all(cov_full[:, d0_ref_idx] == 0.0)
+    # the fixed value itself IS reported (from expand_varying_to_full)
     assert np.isfinite(params_full[d0_ref_idx])
+
+
+@pytest.mark.parametrize("measured", [None, np.nan], ids=["none", "all_nan"])
+def test_expand_reduced_result_fixed_physics_param_without_a_covariance(measured):
+    """No measured covariance: the held uncertainty is still zero, the matrix NaN."""
+    pm = _manager(active=[n for n in ALL_PARAM_NAMES if n != "D0_ref"])
+    n = len(pm.varying_indices)
+    cov = None if measured is None else np.full((n, n), measured)
+    unc = None if measured is None else np.full(n, measured)
+
+    _, cov_full, unc_full = pm.expand_reduced_result(
+        np.ones(n), cov, unc, n_scaling=0, scaling_first=False
+    )
+    d0_ref_idx = list(ALL_PARAM_NAMES).index("D0_ref")
+    assert unc_full[d0_ref_idx] == 0.0
+    assert np.all(np.isnan(np.delete(unc_full, d0_ref_idx)))
+    assert np.all(np.isnan(cov_full))
 
 
 def test_expand_reduced_result_tied_child_mirrors_parent_covariance():

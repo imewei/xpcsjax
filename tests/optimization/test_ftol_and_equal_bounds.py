@@ -13,6 +13,8 @@ from tests.optimization._heterodyne_fixtures import (
 )
 from xpcsjax.config import ConfigManager
 from xpcsjax.config.heterodyne_parameter_space import ALL_PARAM_NAMES, HeterodyneParameterSpace
+from xpcsjax.optimization.nlsq import adapter as adapter_module
+from xpcsjax.optimization.nlsq import core as homodyne_core
 from xpcsjax.optimization.nlsq import fit_nlsq
 from xpcsjax.optimization.nlsq import heterodyne_core as hc
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
@@ -228,8 +230,8 @@ def test_equal_bounds_hold_through_the_global_search(search):
     names = list(base._PHYSICAL_BY_MODE["laminar_flow"])
     index = len(held.parameters) - len(names) + names.index("D_offset")
     assert held.parameters[index] == 37.5
-    # multi-start reports no uncertainties at all, with either setting
-    np.testing.assert_array_equal(held.uncertainties[index], fixed.uncertainties[index])
+    assert held.uncertainties[index] == 0.0
+    assert fixed.uncertainties[index] == 0.0
 
 
 def test_cmaes_shear_weighting_uses_the_equal_bound_phi0(caplog):
@@ -325,6 +327,112 @@ def test_two_component_equal_bounds_conflicts_are_rejected(initial, match):
 
     with pytest.raises(ValueError, match=match):
         HeterodyneParameterSpace.from_config(raw)
+
+
+@pytest.mark.parametrize(
+    "search",
+    [{}, {"multistart": True}, {"enable_cmaes": True, "cmaes_max_iterations": 5}],
+    ids=["local", "multistart", "cmaes"],
+)
+@pytest.mark.parametrize("per_angle_mode", ["constant", "averaged", "individual"])
+def test_two_component_held_parameter_reports_zero_uncertainty(per_angle_mode, search):
+    raw, data = _two_component_config(initial={"fixed_parameters": {"D0_ref": _HELD_D0}})
+    nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
+    nlsq.update(search)
+    nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
+
+    result = fit_nlsq(data, ConfigManager(config_override=raw))
+
+    (held,) = np.flatnonzero(result.parameters == _HELD_D0)
+    assert result.uncertainties[held] == 0.0
+    row = result.covariance[held]
+    if np.isfinite(result.covariance).any():
+        assert np.all(row == 0.0)
+    else:
+        assert np.all(np.isnan(row))
+
+
+# --- #100: a held value and its zero uncertainty on the exits without a solve --
+
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("forced")
+
+
+def _held_alpha_fit(nlsq=None, **kwargs):
+    optimization = {"max_iterations": 3}
+    if nlsq is not None:
+        optimization["nlsq"] = nlsq
+    extra = {
+        "optimization": optimization,
+        "parameter_space": {"bounds": [{"name": "alpha", "min": _HELD_ALPHA, "max": _HELD_ALPHA}]},
+    }
+    config = ConfigManager(config_override=base._config("static_anisotropic", extra_top=extra))
+    data = base._synthetic_data("static_anisotropic", n_t=10, n_phi=2)
+    return fit_nlsq_jax(data, config, **kwargs)
+
+
+def _assert_held_alpha(result):
+    names = list(base._PHYSICAL_BY_MODE["static_anisotropic"])
+    index = len(result.parameters) - len(names) + names.index("alpha")
+    assert result.parameters[index] == _HELD_ALPHA
+    assert result.uncertainties[index] == 0.0
+
+
+def test_held_uncertainty_is_zero_without_an_adapter_covariance(monkeypatch):
+    def no_covariance(cov, n):
+        return np.full((n, n), np.nan), np.full(n, np.nan), True
+
+    monkeypatch.setattr(adapter_module, "finalize_covariance", no_covariance)
+
+    result = _held_alpha_fit(use_adapter=True)
+
+    assert result.device_info["adapter"] == "NLSQAdapter"
+    assert result.nlsq_diagnostics["covariance_is_placeholder"]
+    _assert_held_alpha(result)
+
+
+@pytest.mark.skipif(not homodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+def test_held_uncertainty_is_zero_after_a_search_without_a_covariance():
+    cmaes = {
+        "enable": True,
+        "auto_select": False,
+        "nlsq_warmstart": False,
+        "refine_with_nlsq": False,
+        "max_generations": 3,
+    }
+
+    result = _held_alpha_fit({"cmaes": cmaes}, use_adapter=False)
+
+    assert result.device_info["method"] == "cmaes"
+    assert result.nlsq_diagnostics["covariance_is_placeholder"]
+    _assert_held_alpha(result)
+
+
+def test_failed_fit_reports_the_held_value(monkeypatch):
+    monkeypatch.setattr(adapter_module.NLSQAdapter, "fit", _boom)
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "fit", _boom)
+
+    result = _held_alpha_fit()
+
+    assert result.convergence_status == "failed"
+    _assert_held_alpha(result)
+
+
+@pytest.mark.skipif(not homodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize("stage", ["before_the_search", "during_the_search"])
+def test_failed_search_reports_the_held_value(monkeypatch, stage):
+    if stage == "during_the_search":
+        monkeypatch.setattr(CMAESWrapper, "fit", _boom)
+    else:
+        monkeypatch.setattr(adapter_module, "get_or_create_model", _boom)
+    cmaes = {"enable": True, "auto_select": False, "warmstart_auto_skip": False}
+
+    result = _held_alpha_fit({"cmaes": cmaes}, use_adapter=False)
+
+    assert result.convergence_status == "failed"
+    assert result.device_info["method"] == "cmaes"
+    _assert_held_alpha(result)
 
 
 def test_sequential_average_keeps_a_held_value_exactly():

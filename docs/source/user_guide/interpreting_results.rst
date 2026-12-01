@@ -112,9 +112,11 @@ If the config used :ref:`fixed_active_parameters` (``fixed_parameters`` /
 ``active_parameters``), or equal bounds, to freeze one or more physical
 parameters, those entries are **not** dropped from ``result.parameters`` — they stay at
 their configured value, in the same registry-order position, with zero
-``uncertainties`` and a zero row/column in ``result.covariance`` (a frozen
-constant, not an estimation failure). Do not mistake a zero uncertainty
-here for a well-constrained fit.
+``uncertainties`` (a frozen constant, not an estimation failure) and a zero
+row/column in ``result.covariance``. When no covariance was measured at all
+(a failed fit, a global search, a placeholder) the matrix is ``NaN``
+everywhere and the held uncertainty is still zero. Do not mistake a zero
+uncertainty here for a well-constrained fit.
 
 Reduced chi-squared interpretation
 ----------------------------------
