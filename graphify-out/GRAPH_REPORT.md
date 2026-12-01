@@ -1,7 +1,7 @@
 # Graph Report - xpcsjax  (2026-12-01)
 
 ## Corpus Check
-- 637 files · ~734,463 words
+- 637 files · ~734,483 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 6 file(s) not represented in the graph (top: .npz 2, (none) 1, .bat 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 2,221,470 input · 226,881 output
 
 ## Graph Freshness
-- Built from commit: `b7c9e0c9`
+- Built from commit: `b797b306`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -23,18 +23,18 @@
 - jax_numpy
 - test_low_level_plots.py
 - StrategyDecision
-- SingleStartResult
+- get_logger
 - MainWindow
 - test_heterodyne_cmaes_warmstart_success_gate.py
 - load_aps_u_format
 - DataQualityController
-- parametrize
+- SingleStartResult
 - heterodyne_model_stateful.py
 - data/validation.py
 - test_heterodyne_cmaes.py
 - test_low_level_plots.py
-- AnalysisMode
-- ProjectSidebar
+- ParameterManager
+- multistart.py
 - test_phase5_model_function_modes.py
 - test_gui_redesign.py
 - StratifiedResidualFunction
@@ -44,7 +44,7 @@
 - HierarchicalOptimizer
 - test_parameter_utils.py
 - models.py
-- InspectorDock
+- anti_degeneracy_controller.py
 - HomodyneModel
 - test_anti_degeneracy_layers.py
 - test_engine_heterodyne_routing.py
@@ -64,20 +64,20 @@
 - xpcsjax/data/__init__.py
 - GradientCollapseMonitor
 - jax_backend.py
-- load_project
+- test_codex_gui.py
 - NLSQConfig
 - manager.py
 - XPCSDataLoader
 - test_plot_dispatch_logging.py
-- _save_fig
-- validate_xpcs_data
+- test_shared_sigma_grid.py
+- FakeHandle
 - fit_nlsq
 - FitQueueController
 - datashader_backend.py
 - cpu.py
 - heterodyne_stratified_ls.py
 - fit_nlsq_jax
-- test_l4_per_iteration_parity.py
+- test_plots_view.py
 - test_reader_final_drain_recovers_terminal_after_grace
 - test_jax_backend.py
 - AntiDegeneracyController
@@ -112,10 +112,10 @@
 - test_cache_source_file_validation.py
 - .from_config
 - test_pr81_review.py
-- fit_with_stratified_hybrid_streaming_heterodyne
+- build_heterodyne_stratified_data
 - PhiAngleFilter
-- test_recovery_unknown_covariance.py
-- test_codex_gui.py
+- json_serializer
+- test_max_imbalance_ratio_can_loosen_above_5
 - DataInspectDialog
 - A. Fix review
 - test_heterodyne_tied_residuals.py
@@ -129,11 +129,11 @@
 - _write_npz_compressed
 - post_install.py
 - ConfigTextEditorDialog
-- .get_initial_parameters
+- Started
 - RunController
 - test_static_individual_invariant.py
 - validators.py
-- get_logger
+- wrapper.py
 - test_fit_quality.py
 - test_result_presenter.py
 - load_dataset
@@ -149,55 +149,55 @@
 - test_strategy_executors.py
 - test_output_resolution.py
 - test_aps_u_selective_read_d7.py
-- test_observed_row_count.py
+- run_multistart_nlsq
 - safe_float
 - test_main_window.py
 - test_plots_view.py
-- log_heterodyne_completion
-- log_performance
+- optimization/test_debug_audit_2026_06_17.py
+- save_nlsq_npz_file
 - test_runtime_shell.py
 - test_system_validator.py
 - get_adaptive_memory_threshold
-- HeterodynePointEvaluator
+- model_adapter.py
 - test_nlsq_support_modules.py
 - test_load_degradation_signal.py
 - test_laminar_mode_banners.py
 - test_post_install.py
 - heterodyne_parameter_space.py
-- xla_config.py
-- read_c2_preview
 - save_nlsq_json_files
-- test_homodyne_covariance_contract.py
+- read_c2_preview
+- ._get_parameter_manager
+- memory.py
 - test_observed_row_count.py
-- test_debug_audit_regressions.py
+- Bugs
 - interactive_setup
-- test_config_debug_null_nonfinite.py
-- PerAngleScaling
-- test_heterodyne_expand_reduced_result.py
+- expand_per_angle_parameters
+- test_config_manager_errors.py
+- MemoryStats
 - References and Citations Doc
 - optimization/test_debug_audit_2026_07_22.py
 - PhiResultsGrid
 - fit_with_stratified_hybrid_streaming
 - PhysicsFactors
 - fit_with_out_of_core_accumulation
-- test_covariance_placeholder_contract.py
+- ndarray
 - theme.py
 - test_heterodyne_cmaes_warmstart_auto_skip.py
 - NLSQResult
 - test_heterodyne_physics_validators.py
 - compute_c2_heterodyne
 - sequential.py
-- generate_plots
+- ndarray
 - compute_g2_scaled
 - memory_manager.py
 - fit_nlsq entry point
 - _fake_optimizer
-- .__init__
+- MultiStartProgressTracker
 - test_laminar_streaming_route.py
 - test_memory_routing.py
 - NLSQAdapter
 - test_heterodyne_constant_mode.py
-- test_codex_ioviz.py
+- TestSafeSincContinuity
 - hybrid_streaming
 - BatchStatistics
 - test_parallel_accumulator.py
@@ -224,11 +224,11 @@
 - NLSQ CurveFit (trust-region least squares)
 - test_stratified_max_iter_grading.py
 - test_shear_weighting.py
-- ndarray
-- test_logging.py
+- PerAngleScaling
+- ValueError
 - fit_nlsq_multistart_heterodyne
-- safe_sinc
-- main_window.py
+- test_fit_queue.py
+- test_physical_param_names_registry.py
 - StreamingExecutor
 - .from_dict
 - test_layer_gate_wiring.py
@@ -244,9 +244,9 @@
 - heterodyne_core.py
 - test_fit_queue.py
 - _logger_that_raises_on_log
-- hybrid_streaming_layers.py
+- fit_nlsq
 - xpcsjax/data/__init__.py
-- test_codex_review_fixes.py
+- XpcsDataset
 - cmaes
 - compute_chi_squared
 - assemble_anti_degeneracy_diagnostics
@@ -255,7 +255,7 @@
 - cmaes
 - completion.sh
 - test_docs_structure.py
-- Codex review — shard opthet
+- A. Fix review
 - test_streaming_smoke.py
 - test_escape_disabled_hint.py
 - stratification
@@ -267,34 +267,34 @@
 - fit_queue.py
 - TestTypeBoundary
 - run_validation
-- test_perf_regression.py
-- adapter.py
+- _get_dataset_size
+- out_of_core.py
 - All-modules registry page
 - StratificationConfig
-- heterodyne_memory.py
-- make_model
+- .log_summary
+- create_gradient_function_with_monitoring
 - result_presenter.py
 - service/config.py
 - InputValidator
 - ResultValidator
 - TestNoScipyLeastSquares
 - log_exception
-- heterodyne_scaling_utils.py
+- estimate_per_angle_scaling_from_quantile
 - fit_nlsq
 - pytest
 - test_run_controller.py
-- TestMeshgridCacheCollision
+- test_streaming_resolves_canonical_mode
 - file
 - validate_no_nan_inf
 - test_lazy_imports.py
-- .__init__
+- maps.py
 - test_heterodyne_stratification_config.py
 - model_adapter.PointEvaluator
 - plotting
-- _validate_loaded_arrays
+- xpcs_loader.py
 - nlsq
 - HeterodynePhysicsAdapter
-- test_laminar_execute_layers.py
+- test_worker_functions_in_process
 - estimate_per_angle_scaling_from_quantile
 - test_stratified_ls_averaged_covariance_transform.py
 - v0.1.0 Initial Release
@@ -304,7 +304,7 @@
 - xpcsjax.cli.plot_dispatch
 - xpcsjax.optimization.nlsq.fit_nlsq
 - xpcs_loader.py
-- test_worker_functions_in_process
+- test_diagonal_correction.py
 - file
 - FitQualityConfig
 - TestJSONFormatterCircularRef
@@ -315,8 +315,8 @@
 - xla_config.bash
 - Public API Reference
 - resolve_per_angle_mode
-- accumulate_chunks_sequential
-- test_debug_audit_2026_06_18.py
+- test_parallel_accumulator.py
+- _BoundsAdapter
 - OOCSharedArrays
 - test_docs_no_fourier.py
 - _version_at_least
@@ -331,13 +331,13 @@
 - 5-layer anti-degeneracy controller
 - Second-order (intensity) correlation function c2
 - _FakeOpt
-- estimate_contrast_offset_from_quantiles
+- OOCComputePool
 - test_ci_heavy_nodes_parity.py
 - TestPropagateInversion
 - test_fixed_value_outside_its_free_bound_is_returned_unchanged
 - generate_nlsq_plots
 - Joint global escape keep-better contract
-- configure_logging
+- test_adversarial_review_nonfinite_coercion.py
 - test_data_package_features.py
 - build_heterodyne_stratified_data
 - PreprocessingPipeline
@@ -347,10 +347,10 @@
 - xpcsjax.cli.config_generator.main
 - xpcsjax Project Logo
 - test_aps_u_bin_skip_misalignment.py
-- metadata
+- estimate_contrast_offset_from_quantiles
 - tests/conftest.py
 - Codex round 3 report
-- test_unweighted_stratified_data_does_not_materialize_dense_sigma
+- test_pointwise_evaluator_seam.py
 - configure_cpu_hpc
 - DatashaderRenderer
 - Decision Record: CPU-only Execution
@@ -360,7 +360,7 @@
 - .fit
 - parse_per_angle_scaling_overrides
 - anti_degeneracy
-- parallel_accumulator.py
+- test_chunked_jacfwd_dense.py
 - compute_c2_heterodyne
 - compute_g2_scaled
 - xpcsjax.post_install.main
@@ -397,7 +397,7 @@
 - Data API Reference
 - heterodyne_stratified_ls.fit_heterodyne_stratified_least_squares
 - Contributing Guide
-- test_quality_gate_fixes.py
+- AnalysisMode
 - tests/benchmarks shard
 - tests/core shard
 - tests/heterodyne shard
@@ -408,8 +408,8 @@
 - Command-Line Interface
 - test_freeze_safety.py
 - ConfigManager
-- logging.py
-- Path
+- test_codex_ioviz.py
+- log_heterodyne_completion
 - test_streaming_sigma.py
 - test_laminar_no_worse_phase6.py
 - NLSQ Integration Contract
@@ -427,7 +427,7 @@
 - anti_degeneracy
 - plotting
 - Changelog Documentation
-- ndarray
+- OOCSharedArrays
 - agy position — round 2
 - optimization
 - Data Module Guide
@@ -467,9 +467,9 @@
 - experimental_data
 - Maintainer-decision items from the 2026-11-24 review — dispositions
 - metadata
-- ParameterSpace
-- _assert_safe_cache_filename
-- StrategyDecision
+- metadata
+- heterodyne_scaling_utils.py
+- detect_shell_type
 - xpcsjax_laminar_flow.yaml
 - multi_start
 - streaming
@@ -483,7 +483,7 @@
 - multi_start
 - streaming
 - color_scale
-- _weight_cells
+- analyze_parameter_sensitivity
 - test_engine_route_bugfixes.py
 - Closing check: fixes for your PR #81 review
 - analyzer_parameters
@@ -499,39 +499,39 @@
 - detect_shell_type
 - test_loader_integration.py
 - rasterize
-- test_out_of_core_route.py
-- test_adapter_info_extraction.py
-- test_covariance_and_info_share_the_parameter_count
+- validate_parameters_detailed
+- TestShearDtNoneContract
+- _assert_safe_cache_filename
 - validation
 - initial_parameters
-- hierarchical
+- color_scale
 - stratification
 - validation
 - initial_parameters
-- finalize_covariance
+- memory_manager.py
 - stratification
 - validation
 - initial_parameters
-- safe_exp
+- _StubParamManager
 - stratification
 - validation
 - metadata
 - test_heterodyne_parameter_manager_tied.py
-- executors.py
+- nlsq/__init__.py
 - test_loader_performance_engine_cleanup.py
 - core.py
-- xpcsjax/runtime/__init__.py
+- hierarchical
 - test_transforms.py
 - regularization
 - regularization
-- _effective_param_count_for_ooc
+- test_io.py
 - codex position — round 2
 - isolated_env
 - bounds
-- _install_completion_bash_activation
+- preprocessing.py
 - quality_validation
 - bounds
-- Claude + Codex review/debug loop — 2026-11-24
+- test_streaming_l2_real_hessian_covariance_via_inv_on_success
 - quality_validation
 - bounds
 - color_scale
@@ -545,14 +545,14 @@
 - codex position — round 1
 - codex closing check of PR #81
 - Bugs
-- validate_parameters_detailed
+- TestDiagonalCorrectionBatchN1
 - system_validator.py
 - hierarchical
 - shear_weighting
 - matplotlib
 - matplotlib
 - matplotlib
-- ndarray
+- TestMeshgridCacheCollision
 - wrapper.py
 - hierarchical
 - diagnostics
@@ -562,7 +562,7 @@
 - ndarray
 - build_heterodyne_stratified_data
 - ._run_sequential_optimization
-- heterodyne_core.py
+- NLSQAdapter
 - _build_inputs
 - .validate_physical_constraints
 - test_l4_callback_layout.py
@@ -583,16 +583,16 @@
 10. `XPCSDataLoader` - 93 edges
 
 ## Surprising Connections (you probably didn't know these)
+- `core-B4: Distinct time axes can share a cache key and return stale meshgrids` --references--> `TestMeshgridCacheCollision`  [INFERRED]
+  docs/reviews/2026-11-24-evidence/round1-codex-shards/core.md → tests/core/test_jax_backend.py
+- `R3-C1: Stateful homodyne plots — The measured-q rebuild adds mandatory frame fields to plotting config` --references--> `HomodyneModel`  [INFERRED]
+  docs/reviews/2026-11-24-evidence/round3-codex-report.md → xpcsjax/core/homodyne_model.py
 - `data-B2: Selective HDF5 loading silently broadcasts a short matrix into a full correlation surface` --references--> `XPCSDataFormatError`  [INFERRED]
   docs/reviews/2026-11-24-evidence/round1-codex-shards/data.md → xpcsjax/data/xpcs_loader.py
 - `R2-C2: HDF5 allocation — Guards budget the source dtype before allocating the promoted buffer` --references--> `XPCSDataFormatError`  [INFERRED]
   docs/reviews/2026-11-24-evidence/round2-codex-report.md → xpcsjax/data/xpcs_loader.py
-- `R3-C1: Stateful homodyne plots — The measured-q rebuild adds mandatory frame fields to plotting config` --references--> `HomodyneModel`  [INFERRED]
-  docs/reviews/2026-11-24-evidence/round3-codex-report.md → xpcsjax/core/homodyne_model.py
 - `data-B5: The HDF5 readers and the quality filter read different configuration keys` --references--> `XPCSDataFilter`  [INFERRED]
   docs/reviews/2026-11-24-evidence/round1-codex-shards/data.md → xpcsjax/data/filtering_utils.py
-- `core-B4: Distinct time axes can share a cache key and return stale meshgrids` --references--> `TestMeshgridCacheCollision`  [INFERRED]
-  docs/reviews/2026-11-24-evidence/round1-codex-shards/core.md → tests/core/test_jax_backend.py
 
 ## Import Cycles
 - None detected.
@@ -646,7 +646,7 @@ Nodes (42): test_evaluate_heterodyne_duplicate_phi_uses_own_scaling(), test_eval
 Cohesion: 0.11
 Nodes (17): _force_out_of_core(), _force_strategy(), _force(), _fit(), test_dependent_parameters_have_unknown_uncertainties(), test_parameter_held_at_a_bound_leaves_the_others_at_their_optimum(), test_parameter_without_effect_is_not_reported_converged(), test_perturbed_start_reaches_the_truth() (+9 more)
 
-### Community 7 - "SingleStartResult"
+### Community 7 - "get_logger"
 Cohesion: 0.07
 Nodes (30): test_multistart_does_not_raise_when_every_start_only_dropped_chunks(), dropped(), test_multistart_keeps_a_dropped_chunk_best_unknown(), _CfgMgr, _install_model_stub(), _StubModel, _StubParamManager, _StubResult (+22 more)
 
@@ -666,7 +666,7 @@ Nodes (9): _c2_out_dtype(), detect_format(), guard_aps_u_intermediate_allocation
 Cohesion: 0.07
 Nodes (3): _is_jax_array(), DataQualityController, QualityControlResult
 
-### Community 12 - "parametrize"
+### Community 12 - "SingleStartResult"
 Cohesion: 0.12
 Nodes (28): optwrap-B6: The stratified route can report zero chi-squared for an imperfect unweighted fit, test_a_shear_transform_leaves_a_held_value_alone(), test_equal_bounds_hold_through_the_global_search(), _fit_data(), _flat_data(), _force_out_of_core(), _pre_stratified(), _slab() (+20 more)
 
@@ -686,11 +686,11 @@ Nodes (8): _smoke_config_dict(), _write_config(), _cmaes_available(), _cmaes_smo
 Cohesion: 0.08
 Nodes (21): ioviz-B8: Per-angle simulated heatmaps display the mean contrast and offset, R2-A11: gui-B4/ioviz-B2 — The documented stateful plotting path still evaluates the wrong q, test_ioviz_b2(), test_heterodyne_evaluator_matches_fit_time_model_on_short_grid(), test_evaluate_homodyne_2d_finite(), test_evaluate_unsupported_raises(), test_heterodyne_averaged_fallback_reads_scaling_first_head(), test_heterodyne_individual_markerless_is_scaling_first() (+13 more)
 
-### Community 17 - "AnalysisMode"
+### Community 17 - "ParameterManager"
 Cohesion: 0.04
 Nodes (39): config-B7: Public homodyne `ParameterSpace` rejects a null bound that its manager accepts, test_empty_active_parameters_list_means_none_active(), test_missing_active_parameters_key_falls_back_to_defaults(), test_analysis_mode_property_returns_enum(), test_null_bound_falls_back_to_default(), test_bounds_cache_hit_returns_isolated_dicts(), test_memory_fraction_string_does_not_crash(), test_phi_angles_null_path_does_not_crash() (+31 more)
 
-### Community 18 - "ProjectSidebar"
+### Community 18 - "multistart.py"
 Cohesion: 0.09
 Nodes (10): _summary(), test_comparison_view_marks_differing_values(), test_comparison_view_renders_nan_parameter_and_flags_diff(), test_comparison_view_shows_two_runs(), test_comparison_view_tolerates_missing_summary(), test_comparison_view_tolerates_none_chi_squared(), test_sidebar_reflects_project(), test_sidebar_selected_run_ids_returns_run_rows_only() (+2 more)
 
@@ -730,7 +730,7 @@ Nodes (36): _quantile_flat(), _static_g1_sq(), _static_stratified(), test_build_
 Cohesion: 0.06
 Nodes (13): core-B6: The public homodyne wrapper builds a laminar model from the shipped static templates, gui-B4: Homodyne NRMSE can measure a different model from the one fitted, test_combined_model_param_count(), test_combined_model_static_mode_param_count(), test_diffusion_model_g1_runs(), test_diffusion_model_param_count(), test_compute_chi_squared_accepts_and_forwards_dt(), CombinedModel (+5 more)
 
-### Community 28 - "InspectorDock"
+### Community 28 - "anti_degeneracy_controller.py"
 Cohesion: 0.08
 Nodes (9): _summary(), test_inspector_clears_on_none(), test_inspector_renders_nan_parameter_without_crash(), test_inspector_renders_params_and_diagnostics(), _cells(), test_inspector_ignores_a_missing_or_malformed_list(), test_inspector_marks_the_listed_parameters(), InspectorDock (+1 more)
 
@@ -810,7 +810,7 @@ Nodes (34): removed(), _monitor(), test_callback_feeds_monitor_per_iteration(), 
 Cohesion: 0.05
 Nodes (23): core-B3: The opt-in homodyne adapter flattens correlations beyond 10,000 frame intervals, agy position — round 1, core-B3, Disagreements with Claude's recommendation, batch_chi_squared(), compute_g1_diffusion(), _compute_g1_diffusion_core(), _compute_g1_shear_core() (+15 more)
 
-### Community 48 - "load_project"
+### Community 48 - "test_codex_gui.py"
 Cohesion: 0.11
 Nodes (14): test_load_accepts_absolute_path_by_design(), test_load_rejects_backslash_style_traversal(), test_load_rejects_null_byte_in_path(), test_load_rejects_relative_path_that_escapes_project_directory(), test_load_rejects_relative_result_dir_that_escapes_project_directory(), test_load_rejects_unknown_schema(), test_round_trip_preserves_datasets_and_runs(), test_save_is_atomic_failed_write_keeps_original_intact() (+6 more)
 
@@ -830,11 +830,11 @@ Nodes (6): data-B18: Memory-manager shutdown overwrites process GC thresholds it
 Cohesion: 0.08
 Nodes (17): _FakeConfigManager, _FakeModel, _FakeResult, _make_data(), _reset_log_once(), _stub_c2_eval(), test_per_phi_render_failure_logs_once_not_per_angle(), _fit_raises() (+9 more)
 
-### Community 53 - "_save_fig"
+### Community 53 - "test_shared_sigma_grid.py"
 Cohesion: 0.14
 Nodes (14): _fresh_fig(), test_save_fig_accepts_valid_path_and_creates_parent(), test_save_fig_rejects_non_image_extension(), test_save_fig_rejects_null_byte(), test_save_fig_rejects_parent_traversal(), test_validate_save_path_allows_absolute_inside_base_dir(), test_validate_save_path_enforces_containment_for_absolute_with_base_dir(), get_safe_output_dir() (+6 more)
 
-### Community 54 - "validate_xpcs_data"
+### Community 54 - "FakeHandle"
 Cohesion: 0.16
 Nodes (15): _clean_data(), _correlation_warnings(), test_clean_data_is_valid(), test_levels_run_without_crashing_on_clean_data(), test_missing_required_key_is_error(), test_non_positive_q_is_error(), test_nonfinite_in_correlation_is_error(), test_overnormalized_near_zero_lag_is_still_flagged() (+7 more)
 
@@ -862,7 +862,7 @@ Nodes (64): _build_synthetic_c2(), test_individual_joint_fit_returns_scaling_fir
 Cohesion: 0.06
 Nodes (46): _config(), _hybrid_streaming_fake_stratify_and_config(), _force_hybrid_streaming(), _physical_index(), _synthetic_data(), test_fixed_parameter_survives_cmaes_fit(), test_fixed_parameter_survives_hybrid_streaming_fit(), test_fixed_parameter_survives_hybrid_streaming_fit_individual_mode() (+38 more)
 
-### Community 61 - "test_l4_per_iteration_parity.py"
+### Community 61 - "test_plots_view.py"
 Cohesion: 0.11
 Nodes (18): _build_laminar_fit(), _recording_callback(), _result_chi2(), _result_params(), test_heterodyne_curve_fit_callback_is_observational_and_per_iteration(), test_homodyne_curve_fit_callback_is_observational_and_per_iteration(), _laminar_diagnostics(), test_both_modes_emit_symmetric_activation_keys() (+10 more)
 
@@ -998,7 +998,7 @@ Nodes (42): config-B2: Equal heterodyne bounds leave a fixed coordinate in the o
 Cohesion: 0.11
 Nodes (17): agy closing check of PR #81, New issues introduced by the fixes, Per-finding status, Verdict, test_fallback_chain_skips_the_unsupported_streaming_tier(), test_clamp_metadata_accepts_numpy_integer_frame_counts(), test_duplicate_phi_rows_keep_their_own_mask_on_the_pointwise_paths(), test_engine_route_declines_non_positive_weights_under_linear_loss() (+9 more)
 
-### Community 97 - "fit_with_stratified_hybrid_streaming_heterodyne"
+### Community 97 - "build_heterodyne_stratified_data"
 Cohesion: 0.08
 Nodes (20): agy review of PR #81, Closed-as-intended items you dispute, F2: `heterodyne_stratified_ls` and `heterodyne_hybrid_streaming` return finite `reduced_chi_squared` at zero data DOF, and stratified-LS omits `covariance_is_placeholder=True` when adapter covariance becomes NaN, F3: `heterodyne_hybrid_streaming` excludes zero-weight rows from `info["n_data_points"]` while `info["ssr"]` still sums masked rows unweighted, F5: Layer 3 off-switch half-fixes: `create_nlsq_callbacks` still emits `group_variance_indices` when `enable: false`, and streaming layer builders ignore `mode: "none"`, F6: Pre-binding `_applied_start_frame`/`_applied_end_frame = None` breaks `save_to_cache`'s `getattr` fallback, F7: `test_fallback_chain_names_the_unsupported_streaming_tier` inspects source text instead of testing runtime behavior, and `fallback_chain.py:328` skips the guard for `config=None`, Findings (+12 more)
 
@@ -1006,11 +1006,11 @@ Nodes (20): agy review of PR #81, Closed-as-intended items you dispute, F2: `het
 Cohesion: 0.10
 Nodes (8): test_phi_angle_filter_matches_raw_360_convention_angle(), test_data_b12(), create_anisotropic_ranges(), create_isotropic_ranges(), filter_phi_angles(), filter_phi_angles_jax(), _normalize_target_ranges(), PhiAngleFilter
 
-### Community 99 - "test_recovery_unknown_covariance.py"
+### Community 99 - "json_serializer"
 Cohesion: 0.05
 Nodes (27): _result(), _run(), solver(), _solve(), test_a_later_exception_keeps_the_earlier_usable_solve(), test_a_stagnated_last_retry_keeps_the_earlier_usable_solve(), test_an_exception_without_a_usable_solve_still_raises(), test_lowest_cost_attempt_is_the_one_accepted() (+19 more)
 
-### Community 100 - "test_codex_gui.py"
+### Community 100 - "test_max_imbalance_ratio_can_loosen_above_5"
 Cohesion: 0.09
 Nodes (10): gui-B6: A partial worker event can leave the IPC reader blocked after the worker dies, _opt_result(), _partial_frame_then_die(), test_gui_b1(), test_gui_b10(), test_gui_b3(), test_gui_b4(), test_gui_b6() (+2 more)
 
@@ -1066,7 +1066,7 @@ Nodes (13): test_completion_and_xla_source_paths_exist(), test_fish_completion_i
 Cohesion: 0.08
 Nodes (9): gui-B8: A failed config save can destroy the previous YAML, test_config_text_editor_accepts_valid_yaml_on_save(), test_config_text_editor_disables_save_on_load_failure(), test_config_text_editor_rejects_invalid_yaml_on_save(), test_config_text_editor_round_trip(), test_config_text_editor_surfaces_write_failure(), test_gui_b8(), test_r2_c3_config_save_preserves_symlink() (+1 more)
 
-### Community 114 - ".get_initial_parameters"
+### Community 114 - "Started"
 Cohesion: 0.10
 Nodes (3): cli-B5: Standalone simulation drops fixed parameters before assembling the model vector, config-B5: Grouped heterodyne initial values are lost in config-driven previews, test_absent_analysis_mode_resolves_to_isotropic_consistently()
 
@@ -1082,7 +1082,7 @@ Nodes (18): _static_cfg(), test_controller_disabled_for_static_so_no_compression
 Cohesion: 0.13
 Nodes (11): test_validate_numeric_range_rejects_nan_when_wrapped_and_unbounded(), test_validate_numeric_range_rejects_nan_with_require_positive(), test_validate_positive_value_rejects_nan(), test_validate_by_rules_accepts_wrapped_phi_range(), test_validate_by_rules_still_rejects_out_of_bounds_phi_range(), _validate_parameter_values(), validate_by_rules(), validate_enum_value() (+3 more)
 
-### Community 118 - "get_logger"
+### Community 118 - "wrapper.py"
 Cohesion: 0.08
 Nodes (16): _isolate_logging(), test_dispatch_command_writes_log_file_when_config_enables_file(), _fake_standalone(), test_dispatch_command_writes_no_file_when_config_disables_file(), _isolate_logging(), test_logged_errors_reraise_propagates_original_and_logs(), test_logged_errors_suppress_swallows(), test_context_adapter_no_extra_passthrough() (+8 more)
 
@@ -1142,7 +1142,7 @@ Nodes (14): _args(), _cfg(), test_cli_override_wins_over_config(), test_legacy_o
 Cohesion: 0.18
 Nodes (9): _bare_loader(), _load_aps_u_eager_reference(), test_aps_old_quality_filtering_empty_phi_match_records_one_degradation(), test_quality_filtering_empty_phi_match_records_one_degradation(), test_selective_read_matches_eager_read_default_config(), test_selective_read_matches_eager_read_with_phi_filtering(), test_selective_read_matches_eager_read_with_quality_filtering(), _write_multi_bin_aps_old_file() (+1 more)
 
-### Community 134 - "test_observed_row_count.py"
+### Community 134 - "run_multistart_nlsq"
 Cohesion: 0.04
 Nodes (57): optescape-B6: Multistart drops fixed parameters from the reported initial vectors, test_multistart_reports_a_dropped_start_over_a_lower_failed_one(), single(), _fit_factory(), fit(), _single(), test_check_zero_volume_bounds(), test_config_defaults() (+49 more)
 
@@ -1154,11 +1154,11 @@ Nodes (9): test_close_event_calls_queue_shutdown(), test_close_project_clears_fo
 Cohesion: 0.14
 Nodes (9): test_map_applies_color_lookup_table(), test_map_axes_labelled_t1_t2(), test_map_keeps_equal_t1_t2_range_without_aspect_lock(), test_map_view_survives_unresolvable_colormap(), test_plot_widgets_render_square(), test_two_time_map_accepts_array(), test_two_time_map_falls_back_to_frame_indices(), test_two_time_map_places_image_on_physical_t1_t2_grid() (+1 more)
 
-### Community 138 - "log_heterodyne_completion"
+### Community 138 - "optimization/test_debug_audit_2026_06_17.py"
 Cohesion: 0.13
 Nodes (16): _chi2_args(), _completion_physics(), _het_result(), test_averaged_physics_first_marker_reads_physics_from_head(), test_averaged_scaling_first_marker_reads_physics_from_tail(), test_gradient_chi2_does_not_raise_on_static_args(), test_hessian_chi2_does_not_raise_on_static_args(), _logged_physics() (+8 more)
 
-### Community 139 - "log_performance"
+### Community 139 - "save_nlsq_npz_file"
 Cohesion: 0.13
 Nodes (9): test_log_calls_logs_and_reraises_exception(), test_log_calls_logs_entry_exit_with_args_and_result(), test_log_calls_skips_when_level_disabled(), test_log_performance_logs_above_threshold(), log_calls(), decorator(), wrapper(), log_performance() (+1 more)
 
@@ -1174,7 +1174,7 @@ Nodes (14): test_config_templates_probe_finds_all(), test_cpu_info_probe_reports
 Cohesion: 0.12
 Nodes (21): test_detect_fit_concurrency_default_is_one(), test_detect_fit_concurrency_explicit_arg_wins(), test_detect_fit_concurrency_fit_env_beats_xdist(), test_detect_fit_concurrency_floors_at_one(), test_detect_fit_concurrency_ignores_garbage(), test_detect_fit_concurrency_reads_xdist(), test_heterodyne_select_strategy_accepts_concurrency(), test_heterodyne_select_strategy_escalates_under_concurrency() (+13 more)
 
-### Community 143 - "HeterodynePointEvaluator"
+### Community 143 - "model_adapter.py"
 Cohesion: 0.06
 Nodes (18): test_heterodyne_evaluator_is_a_point_evaluator(), test_heterodyne_evaluator_returns_per_angle_meshgrid(), engine_call(), test_homodyne_evaluator_is_a_point_evaluator(), test_homodyne_evaluator_matches_compute_g2_scaled(), _make_single_chunk_chunked(), _params14(), test_engine_takes_scattered_branch_and_matches_grid() (+10 more)
 
@@ -1198,7 +1198,7 @@ Nodes (9): test_detect_shell_type_from_env(), test_install_shell_completion_rout
 Cohesion: 0.13
 Nodes (9): _apply_equal_bounds(), _apply_fixed_parameters(), _apply_initial_parameters(), _apply_parameter_space_bounds(), _apply_tied_parameters(), _canonical(), _parse_vary(), registry_info() (+1 more)
 
-### Community 149 - "xla_config.py"
+### Community 149 - "save_nlsq_json_files"
 Cohesion: 0.15
 Nodes (6): test_build_parser_returns_parser(), test_xla_config_threads_roundtrip(), build_parser(), configure_xla(), get_cpu_info(), main()
 
@@ -1206,11 +1206,11 @@ Nodes (6): test_build_parser_returns_parser(), test_xla_config_threads_roundtrip
 Cohesion: 0.15
 Nodes (14): _make_h5(), test_c2_preview_missing_dataset_returns_none(), test_c2_preview_missing_group_returns_none(), test_c2_preview_nested_group_at_key_returns_none(), test_c2_preview_reconstructs_group_half_matrix(), test_c2_preview_slices_and_downsamples(), test_c2_preview_unknown_type_group_path_returns_none(), test_metadata_lists_datasets_without_loading() (+6 more)
 
-### Community 151 - "save_nlsq_json_files"
+### Community 151 - "._get_parameter_manager"
 Cohesion: 0.20
 Nodes (4): TestSaveNlsqJsonFiles, boom(), _atomic_json_dump(), save_nlsq_json_files()
 
-### Community 152 - "test_homodyne_covariance_contract.py"
+### Community 152 - "memory.py"
 Cohesion: 0.09
 Nodes (15): _fit_with_pcov(), test_laminar_stratified_ls_never_ships_identity_sigma(), test_recovery_helper_has_no_floor(), test_wrapper_create_fit_result_flags_placeholder(), test_wrapper_helper_honours_placeholder_and_structural_zero(), _StopError, _get_debug_curvefit_callback(), _chunk_reports() (+7 more)
 
@@ -1218,7 +1218,7 @@ Nodes (15): _fit_with_pcov(), test_laminar_stratified_ls_never_ships_identity_si
 Cohesion: 0.08
 Nodes (30): test_out_of_core_does_not_count_a_fixed_parameter(), test_out_of_core_static_constant_token_counts_the_dense_vector(), test_layer2_result_records_that_data_were_not_streamed(), test_whitened_result_has_no_such_record(), _assert_nothing_reported(), _carried_rows(), _count_with_full_sorts(), _fit() (+22 more)
 
-### Community 154 - "test_debug_audit_regressions.py"
+### Community 154 - "Bugs"
 Cohesion: 0.07
 Nodes (22): Bugs, Codex review — shard optstrat, Files read, Non-blocking notes, optstrat-B11: Generic hybrid streaming supplies an incorrect prediction callback, optstrat-B14: Out-of-core reports an exact optimum as a line-search stall, optstrat-B1: Homodyne stratified fits assign sigma to the wrong angles, optstrat-B3: Stratified-LS rejects a legal zero-contrast starting point before solving (+14 more)
 
@@ -1226,15 +1226,15 @@ Nodes (22): Bugs, Codex review — shard optstrat, Files read, Non-blocking note
 Cohesion: 0.13
 Nodes (17): test_get_venv_path_conda_fallback(), test_get_venv_path_prefers_virtual_env(), test_get_venv_path_sys_prefix_fallback(), test_install_completion_activation_routes(), test_install_completion_activation_skips_outside_venv(), test_interactive_setup_aborts_outside_venv(), test_interactive_setup_full_flow(), test_is_conda_environment() (+9 more)
 
-### Community 156 - "test_config_debug_null_nonfinite.py"
+### Community 156 - "expand_per_angle_parameters"
 Cohesion: 0.09
 Nodes (22): _has_error(), test_heterodyne_finite_value_still_passes(), test_heterodyne_nan_is_error(), test_homodyne_finite_value_still_passes(), test_homodyne_inf_is_error(), test_homodyne_nan_is_error(), test_inverted_bounds_rejected(), test_one_sided_override_inverting_against_default_rejected() (+14 more)
 
-### Community 157 - "PerAngleScaling"
+### Community 157 - "test_config_manager_errors.py"
 Cohesion: 0.18
 Nodes (4): test_constant_mode_propagates_first_angle_to_all(), test_individual_mode_varying_roundtrip_is_identity(), PerAngleScaling, ScalingConfig
 
-### Community 158 - "test_heterodyne_expand_reduced_result.py"
+### Community 158 - "MemoryStats"
 Cohesion: 0.20
 Nodes (8): _manager(), test_expand_reduced_result_fixed_physics_param_gets_zero_uncertainty(), test_expand_reduced_result_fixed_physics_param_without_a_covariance(), test_expand_reduced_result_held_scaling_rows_are_not_a_measurement(), test_expand_reduced_result_physics_first_with_scaling(), test_expand_reduced_result_scaling_first_with_scaling(), test_expand_reduced_result_tied_child_mirrors_parent_covariance(), test_expand_reduced_result_untied_physics_first_no_scaling()
 
@@ -1258,7 +1258,7 @@ Nodes (8): _CapturingAdaptiveOptimizerSpy, _FakeStratifiedDataWithSigma, _Hierar
 Cohesion: 0.10
 Nodes (11): optstrat-B13: Out-of-core ignores the documented iteration limit, optstrat-B5: Out-of-core covariance counts masked rows and fixed parameters, test_covariance_survives_a_very_large_point_count(), create_ooc_kernels(), compute_chunk_accumulators(), r_fn(), compute_chunk_chi2(), fit_with_out_of_core_accumulation() (+3 more)
 
-### Community 165 - "test_covariance_placeholder_contract.py"
+### Community 165 - "ndarray"
 Cohesion: 0.22
 Nodes (8): _cfg(), _singular_curve_fit(), test_build_result_from_nlsq_singular_marker_is_nan_not_inf(), test_engine_route_singular_reports_nan_and_flag(), test_fixed_or_tied_slots_do_not_trip_the_placeholder_flag(), test_in_memory_multi_phi_singular_reports_nan_and_flag(), test_in_memory_paths_flag_false_on_real_covariance(), test_streaming_plain_branch_rejects_non_real_pcov()
 
@@ -1286,7 +1286,7 @@ Nodes (11): _het_params(), test_compute_g1_shear_static_mode_accepts_0d_scalar_t
 Cohesion: 0.09
 Nodes (19): optstrat-B15: Sequential fitting drops valid parameter scaling when a parameter is fixed, test_all_physical_fixed_hits_zero_free_vector_fast_path(), test_jax_jacobian_returns_real_jacobian_under_jacfwd(), residual(), AngleSubset, _coerce_mapping_to_array(), _coerce_numeric_array(), _compute_final_jacobian_norms() (+11 more)
 
-### Community 172 - "generate_plots"
+### Community 172 - "ndarray"
 Cohesion: 0.20
 Nodes (6): _cm(), test_generate_plots_forwards_to_viz_and_forces_agg(), test_generate_plots_returns_none_when_get_model_fails(), test_generate_plots_returns_none_when_render_fails(), _generate_nlsq_plots(), generate_plots()
 
@@ -1322,7 +1322,7 @@ Nodes (8): _data_unsorted_phi(), test_flatten_duplicate_phi_does_not_crash(), te
 Cohesion: 0.18
 Nodes (7): _b2_config_dict(), _build_minimal_heterodyne_model(), _build_synthetic_c2_stack(), _expected_synthetic_scaling(), test_constant_mode_fit_optimizes_only_physics(), test_constant_mode_recovers_synthetic_truth(), test_individual_aggregate_converts_final_cost_to_ssr()
 
-### Community 182 - "test_codex_ioviz.py"
+### Community 182 - "TestSafeSincContinuity"
 Cohesion: 0.21
 Nodes (8): homodyne_config(), homodyne_model(), homodyne_result(), multi_angle_data(), _restore_xpcsjax_logger(), test_ioviz_b3(), test_ioviz_b4(), test_ioviz_b5()
 
@@ -1426,7 +1426,7 @@ Nodes (7): _good_chi2_inputs(), test_converged_status_is_never_downgraded(), tes
 Cohesion: 0.06
 Nodes (25): test_apply_weights_to_loss_disabled(), test_apply_weights_to_loss_enabled(), test_compute_weighted_mse_disabled(), test_compute_weighted_mse_enabled(), test_config_defaults(), test_create_defaults_phi0_index_when_no_names(), test_create_disabled_returns_none(), test_create_none_config_returns_none() (+17 more)
 
-### Community 210 - "test_logging.py"
+### Community 210 - "ValueError"
 Cohesion: 0.05
 Nodes (30): ioviz-B5: Failure to open the optional log file can abort the CLI before fitting, ioviz-B7: Removing managed log handlers leaves host logging disconnected, _record(), test_color_formatter_applies_and_restores_color(), test_color_formatter_no_color(), test_configure_creates_rotating_file_handler(), test_configure_disables_propagation_when_handler_installed(), test_configure_from_dict_filename_auto_generated() (+22 more)
 
@@ -1434,7 +1434,7 @@ Nodes (30): ioviz-B5: Failure to open the optional log file can abort the CLI be
 Cohesion: 0.22
 Nodes (11): _data_ssr(), _result(), test_all_failed_returns_first_with_inf_ssr(), test_failed_runs_are_deprioritized_but_never_lose_a_result(), run(), test_joint_escape_runs_n_seeds_distinct_draws(), _fake_cmaes(), test_keeps_lowest_ssr_across_seeds() (+3 more)
 
-### Community 213 - "main_window.py"
+### Community 213 - "test_physical_param_names_registry.py"
 Cohesion: 0.14
 Nodes (6): test_oom_message_is_friendly(), test_plain_message_passthrough(), test_traceback_is_summarized_with_details_retained(), present_failure(), repolish(), show_failure()
 
@@ -1490,7 +1490,7 @@ Nodes (20): test_classify_banner_ignores_ordinary_log_lines(), test_classify_ban
 Cohesion: 0.12
 Nodes (3): _logger_that_raises_on_log(), TestLogCallsNeverRaise, boom()
 
-### Community 229 - "hybrid_streaming_layers.py"
+### Community 229 - "fit_nlsq"
 Cohesion: 0.21
 Nodes (5): test_l3_gate_reads_enable_and_mode(), configure_streaming_layers(), l3_is_enabled(), _resolve_scaling_mode_for_indexing(), StreamingLayerSetup
 
@@ -1498,7 +1498,7 @@ Nodes (5): test_l3_gate_reads_enable_and_mode(), configure_streaming_layers(), l
 Cohesion: 0.10
 Nodes (19): data-B1: Optimization angle filtering leaves the fitted q attached to an excluded angle, _config(), test_plot_and_optimization_paths_select_same_angles_across_wrap(), test_frame_range_lower_bound_checked_when_end_is_none(), test_frame_range_valid_start_with_end_none_passes(), test_normalize_angle_preserves_minus_180_array(), test_normalize_angle_preserves_minus_180_scalar(), test_apply_angle_filtering_explicit_none_values_do_not_crash() (+11 more)
 
-### Community 231 - "test_codex_review_fixes.py"
+### Community 231 - "XpcsDataset"
 Cohesion: 0.16
 Nodes (8): test_build_physical_index_map(), _laminar_fit(), test_effective_constrained_dof_rule(), test_end_to_end_shear_transform_completes_finite(), test_forward_shear_transform_on_compressed_vector_no_indexerror(), test_physical_index_map_default_is_dense_backward_compatible(), test_physical_index_map_honours_scaling_head_size(), build_physical_index_map()
 
@@ -1534,7 +1534,7 @@ Nodes (13): _filedir(), _init_completion(), mapfile(), completion.sh script, _xp
 Cohesion: 0.21
 Nodes (6): ADR 0001: Automated structural doc-coverage check, _missing_api_pages(), test_every_submodule_has_an_api_page(), test_excluded_packages_are_real_submodules(), test_missing_api_pages_detects_a_gap(), _top_level_submodules()
 
-### Community 240 - "Codex review — shard opthet"
+### Community 240 - "A. Fix review"
 Cohesion: 0.40
 Nodes (4): Codex review — shard opthet, Files read, Non-blocking notes, Verdict
 
@@ -1578,11 +1578,11 @@ Nodes (6): _drain(), _install_fake_services(), test_worker_emits_layerstatus_and
 Cohesion: 0.22
 Nodes (6): test_print_report_renders_all_tags(), test_run_validation_human_report(), test_run_validation_json(), test_validate_verbose_prints(), _print_report(), run_validation()
 
-### Community 253 - "test_perf_regression.py"
+### Community 253 - "_get_dataset_size"
 Cohesion: 0.18
 Nodes (5): _build_synthetic_c2(), _het_smoke_config_dict(), test_perf_heterodyne_per_angle_local_fit(), test_perf_select_strategy_10k_points(), test_perf_select_strategy_10m_points()
 
-### Community 254 - "adapter.py"
+### Community 254 - "out_of_core.py"
 Cohesion: 0.18
 Nodes (3): AdapterConfig, get_adapter(), is_adapter_available()
 
@@ -1594,11 +1594,11 @@ Nodes (10): All-modules registry page, xpcsjax.cli, xpcsjax.config, xpcsjax.core
 Cohesion: 0.21
 Nodes (4): test_stratification_defaults(), test_stratification_null_bool_does_not_silently_disable_memory_safety(), test_stratification_null_scalars_fall_back_to_defaults(), StratificationConfig
 
-### Community 257 - "heterodyne_memory.py"
+### Community 257 - ".log_summary"
 Cohesion: 0.13
 Nodes (8): test_detect_total_system_memory_gb(), test_detect_total_system_memory(), test_estimate_peak_memory_gb_formula(), detect_available_system_memory(), detect_total_system_memory(), detect_available_system_memory(), detect_total_system_memory(), estimate_peak_memory_gb()
 
-### Community 258 - "make_model"
+### Community 258 - "create_gradient_function_with_monitoring"
 Cohesion: 0.08
 Nodes (9): test_config_manager_normalizes_heterodyne_synonym(), test_heterodyne_synonym_dispatches_to_heterodyne(), test_laminar_flow_does_not_dispatch_to_heterodyne(), test_make_model_accepts_dict(), test_static_does_not_dispatch_to_heterodyne(), test_two_component_dispatches_to_heterodyne(), _write_config(), TestMakeModelDispatch (+1 more)
 
@@ -1622,7 +1622,7 @@ Nodes (6): test_result_validator_consistency_failure_recorded(), test_result_val
 Cohesion: 0.06
 Nodes (21): test_experimental_missing_phi_list_gets_distinct_files(), test_postfit_close_angles_get_distinct_files(), test_simulated_close_angles_get_distinct_files(), _write_config(), test_resolve_phi_angles_for_sim_all_empty_falls_back_to_data(), test_resolve_phi_angles_for_sim_trailing_comma(), test_simulated_grid_uses_elapsed_time(), _write_config() (+13 more)
 
-### Community 265 - "heterodyne_scaling_utils.py"
+### Community 265 - "estimate_per_angle_scaling_from_quantile"
 Cohesion: 0.20
 Nodes (3): _BoundsAdapter, _scaling_param_info(), _ScalingParamProxy
 
@@ -1650,7 +1650,7 @@ Nodes (4): test_validate_no_nan_inf_with_iteration_and_context(), test_validate_
 Cohesion: 0.18
 Nodes (5): tests/characterization shard, test_env_setup_mirrors_homodyne(), test_heterodyne_model_exported(), test_public_exports_phase4(), test_top_level_import_does_not_load_jax()
 
-### Community 273 - ".__init__"
+### Community 273 - "maps.py"
 Cohesion: 0.24
 Nodes (3): _apply_colormap(), _resolve_colormap(), _fit_square_view()
 
@@ -1666,7 +1666,7 @@ Nodes (8): heterodyne_engine_route.fit_two_component_via_engine, model_adapter.H
 Cohesion: 0.09
 Nodes (22): canvas_height, canvas_width, interpolation, savefig_kwargs, use_tight_layout, plotting, angle_correlation, angle_coverage (+14 more)
 
-### Community 278 - "_validate_loaded_arrays"
+### Community 278 - "xpcs_loader.py"
 Cohesion: 0.29
 Nodes (13): data-B11: The NPZ boundary accepts angle metadata with no corresponding matrix, _good_data(), test_accepts_all_nan_q_list(), test_accepts_nan_in_q_list(), test_accepts_non_monotonic_q_list(), test_accepts_valid_data(), test_frame_guard_is_invoked_for_3d_buffer(), test_rejects_inf_in_q_list() (+5 more)
 
@@ -1678,7 +1678,7 @@ Nodes (22): check_gradients, enabled, log_jacobian_norms, sample_size, diagnosti
 Cohesion: 0.07
 Nodes (8): TestHeterodyneComputeResidual, test_analysis_mode_is_two_component(), test_default_params_length_14(), test_is_physics_model(), test_model_constructible_via_from_config(), test_param_bounds_match_docs(), test_param_names_match_registry(), HeterodynePhysicsAdapter
 
-### Community 281 - "test_laminar_execute_layers.py"
+### Community 281 - "test_worker_functions_in_process"
 Cohesion: 0.25
 Nodes (5): _fit(), test_flag_off_is_single_solve_no_l2(), test_flag_on_executes_l2_and_l3_keep_better(), test_flag_on_l2_without_l3(), test_info_threads_convergence_reason_and_status()
 
@@ -1714,7 +1714,7 @@ Nodes (8): CMAESWrapper, xpcsjax.optimization.nlsq.fit_nlsq, core.fit_nlsq_cmaes
 Cohesion: 0.07
 Nodes (25): _FakeDS, test_guard_noop_when_no_valid_bins_in_range(), test_guard_passes_for_legitimate_small_input(), test_guard_rejects_budget_exceeded(), test_guard_rejects_non_square(), test_guard_rejects_oversized_frame_count(), _loader(), test_empty_selection_raises() (+17 more)
 
-### Community 291 - "test_worker_functions_in_process"
+### Community 291 - "test_diagonal_correction.py"
 Cohesion: 0.27
 Nodes (3): test_worker_functions_in_process(), _ooc_worker_cleanup(), _ooc_worker_init()
 
@@ -1746,11 +1746,11 @@ Nodes (6): Public API Reference, ConfigManager, fit_nlsq (single-entry NLSQ wrap
 Cohesion: 0.18
 Nodes (9): test_resolver_passes_through_explicit_averaged(), test_stratified_ls_modes_resolve_via_canonical_resolver(), test_auto_honors_custom_threshold(), test_auto_resolves_by_default_threshold(), test_explicit_modes_pass_through_identity(), test_n_optimized_rejects_unresolved_token(), test_n_optimized_truth_table(), test_unknown_and_removed_tokens_raise_valueerror() (+1 more)
 
-### Community 303 - "accumulate_chunks_sequential"
+### Community 303 - "test_parallel_accumulator.py"
 Cohesion: 0.24
 Nodes (10): _int_chunks(), test_accumulate_sequential_empty_raises(), test_accumulate_sequential_sums_correctly(), test_parallel_below_threshold_falls_back(), test_parallel_fallback_on_worker_failure(), test_parallel_matches_sequential_bit_exact(), test_parallel_zero_workers_falls_back(), accumulate_chunks_parallel() (+2 more)
 
-### Community 304 - "test_debug_audit_2026_06_18.py"
+### Community 304 - "_BoundsAdapter"
 Cohesion: 0.15
 Nodes (9): test_config_manager_null_experimental_data(), test_config_manager_null_initial_parameters_per_angle(), test_config_manager_null_optimization_angle_ranges(), test_detect_degeneracy_basin_labels_align_with_results(), test_frame_slicing_rejects_empty_window(), test_frame_slicing_valid_window_ok(), test_gradient_monitor_check_interval_zero_no_crash(), test_nested_cmaes_restart_keys_parsed() (+1 more)
 
@@ -1798,7 +1798,7 @@ Nodes (6): 5-layer anti-degeneracy controller, CMA-ES escape, ConfigManager, NLS
 Cohesion: 0.33
 Nodes (6): First-order correlation function c1, Second-order (intensity) correlation function c2, g2(q, tau) equilibrium projection, load_xpcs_data, Siegert relation, Sutton2008 (Siegert relation citation)
 
-### Community 319 - "estimate_contrast_offset_from_quantiles"
+### Community 319 - "OOCComputePool"
 Cohesion: 0.33
 Nodes (4): _lag_separated_dataset(), test_all_finite_inputs_unchanged(), test_nan_delta_t_is_dropped_not_poisoning_thresholds(), estimate_contrast_offset_from_quantiles()
 
@@ -1818,7 +1818,7 @@ Nodes (4): generate_nlsq_plots, plot_nlsq_fit, plot_residual_map, plot_simulated
 Cohesion: 0.40
 Nodes (4): _fit_joint_cmaes_multi_phi, _fit_joint_multistart, cmaes_wrapper.fit_with_cmaes, run_multistart_nlsq
 
-### Community 325 - "configure_logging"
+### Community 325 - "test_adversarial_review_nonfinite_coercion.py"
 Cohesion: 0.25
 Nodes (10): _managed_console_handler(), _managed_logger(), test_context_filter_installed_once(), test_debug_precedence_env_over_yaml(), test_default_behavior_unchanged_without_optins(), test_format_does_not_leak_across_configures(), test_quiet_beats_env_debug(), test_run_id_sets_log_context() (+2 more)
 
@@ -1842,7 +1842,7 @@ Nodes (4): xpcsjax Project Logo, Time Axes t1 and t2, Two-Time Correlation Surfa
 Cohesion: 0.29
 Nodes (4): _loader(), test_bin_skip_raises_instead_of_misaligning(), test_matched_bins_and_matrices_load_cleanly(), _write_aps_u_file()
 
-### Community 336 - "metadata"
+### Community 336 - "estimate_contrast_offset_from_quantiles"
 Cohesion: 0.22
 Nodes (9): metadata, complexity, config_version, description, generated_at, generated_by, parameter_count, physics_model (+1 more)
 
@@ -1902,7 +1902,7 @@ Nodes (17): goal, gtol, loss, max_iterations, memory_fraction, progress, toleran
 Cohesion: 0.12
 Nodes (17): goal, gtol, loss, max_iterations, memory_fraction, progress, tolerance, trust_region_scale (+9 more)
 
-### Community 398 - "test_quality_gate_fixes.py"
+### Community 398 - "AnalysisMode"
 Cohesion: 0.12
 Nodes (12): _result(), test_converged_result_with_empty_parameters_is_rejected(), test_converged_result_with_nonfinite_parameters_is_rejected(), test_covariance_shape_mismatch_is_rejected(), test_failed_result_with_empty_parameters_is_allowed(), test_parse_allows_bare_static_when_opted_in(), test_parse_canonicalizes_synonyms(), test_parse_rejects_bare_static_by_default() (+4 more)
 
@@ -1914,11 +1914,11 @@ Nodes (3): _extract_collect_all_names(), test_collect_all_extraction_ignores_com
 Cohesion: 0.05
 Nodes (33): data-B9, test_laminar_flow_warning_fires_on_uppercase_mode(), test_missing_config_file_raises_file_not_found(), test_none_config_path_falls_back_to_defaults(), test_quoted_max_iterations_does_not_raise_or_discard_config(), test_quoted_tolerance_does_not_raise(), test_unknown_analysis_mode_logs_warning(), test_validation_error_flag_is_none_on_success() (+25 more)
 
-### Community 416 - "logging.py"
+### Community 416 - "test_codex_ioviz.py"
 Cohesion: 0.04
 Nodes (28): ioviz-B6: Nested log contexts overwrite inherited fields with `Ellipsis`, test_ioviz_b6(), test_json_formatter_handles_empty_exc_info_tuple(), test_json_formatter_never_raises_on_bad_format_args(), test_json_formatter_redaction_does_not_overredact(), test_json_formatter_redacts_secrets(), test_json_formatter_schema_and_jsonsafe(), test_json_safe_recursion_guard_truncates_deep_nesting() (+20 more)
 
-### Community 419 - "Path"
+### Community 419 - "log_heterodyne_completion"
 Cohesion: 0.25
 Nodes (3): _DsAngleArgs, _MplAngleArgs, _plot_single_angle_datashader()
 
@@ -1974,7 +1974,7 @@ Nodes (23): fixed_max, fixed_min, mode, percentile_max, percentile_min, pin_lega
 Cohesion: 0.14
 Nodes (12): Changelog Documentation, fixed_parameters/active_parameters Hardening, Tied Parameters Feature, v0.1.1 Release, v0.1.2 Release, v0.1.3 Release, v0.1.4 Release, v0.1.5 Release (+4 more)
 
-### Community 446 - "ndarray"
+### Community 446 - "OOCSharedArrays"
 Cohesion: 0.21
 Nodes (3): _batch_timeout(), _ooc_compute_chi2_chunk(), _ooc_compute_chunk()
 
@@ -2094,15 +2094,15 @@ Nodes (8): Closed as intended, Decided by the three-way round, Fixed, Maintainer
 Cohesion: 0.22
 Nodes (9): metadata, complexity, config_version, description, generated_at, generated_by, parameter_count, physics_model (+1 more)
 
-### Community 491 - "ParameterSpace"
+### Community 491 - "metadata"
 Cohesion: 0.09
 Nodes (7): test_parameter_space_accepts_bare_static(), test_bounds_alias_canonical_collision_rejected(), test_bounds_alias_canonical_collision_rejected_via_parameter_space(), test_bounds_no_collision_still_loads_normally(), test_from_config_rejects_inf_bound(), test_from_config_rejects_nan_bound(), ParameterSpace
 
-### Community 492 - "_assert_safe_cache_filename"
+### Community 492 - "heterodyne_scaling_utils.py"
 Cohesion: 0.38
 Nodes (3): test_accepts_plain_filename(), test_rejects_unsafe_cache_filenames(), _assert_safe_cache_filename()
 
-### Community 493 - "StrategyDecision"
+### Community 493 - "detect_shell_type"
 Cohesion: 0.33
 Nodes (3): test_hybrid_streaming_takes_precedence_over_stratified_ls(), _fake_select(), StrategyDecision
 
@@ -2158,7 +2158,7 @@ Nodes (11): streaming, adaptive_batching, batch_size, checkpoint_dir, checkpoint
 Cohesion: 0.29
 Nodes (7): fixed_max, fixed_min, mode, percentile_max, percentile_min, pin_legacy_range, color_scale
 
-### Community 508 - "_weight_cells"
+### Community 508 - "analyze_parameter_sensitivity"
 Cohesion: 0.29
 Nodes (6): model_fn(), linearize(), residual(), half_cost(), _weight_cells(), weighted_model()
 
@@ -2214,15 +2214,15 @@ Nodes (3): test_detect_shell_type_unknown_via_psutil_match(), test_detect_shell_
 Cohesion: 0.13
 Nodes (8): test_time_rect_none_on_degenerate_axes(), test_infinities_are_sanitized_for_display(), test_large_array_is_downsampled_within_max_dim(), test_nan_is_preserved_for_masked_regions(), test_small_array_is_returned_unchanged(), test_thin_array_does_not_collapse_to_zero_dim(), _time_rect(), rasterize()
 
-### Community 527 - "test_out_of_core_route.py"
+### Community 527 - "validate_parameters_detailed"
 Cohesion: 0.18
 Nodes (8): optrest-B3: Out-of-core reduced chi-squared counts configured frozen scaling even when scaling was fitted, _canned_ooc(), _FakeConfig, _NullLogger, _run(), test_laminar_mode_constant_token_is_not_pinned(), test_static_mode_constant_token_is_pinned_to_individual_dof(), test_wrapper_has_a_single_out_of_core_call_site()
 
-### Community 529 - "test_adapter_info_extraction.py"
+### Community 529 - "TestShearDtNoneContract"
 Cohesion: 0.33
 Nodes (3): _make_adapter_with_stubbed_curve_fit(), test_convert_nlsq_result_jax_array_fun_uses_sum_of_squares_not_cost_times_two(), test_fit_reads_top_level_diagnostics_not_empty_info()
 
-### Community 530 - "test_covariance_and_info_share_the_parameter_count"
+### Community 530 - "_assert_safe_cache_filename"
 Cohesion: 0.33
 Nodes (3): spy(), record(), test_covariance_and_info_share_the_parameter_count()
 
@@ -2234,7 +2234,7 @@ Nodes (9): min_angle_count, require_multiple_angles, validate_angle_ranges, vali
 Cohesion: 0.22
 Nodes (9): initial_parameters, active_parameters, fixed_parameters, parameter_names, per_angle_scaling, units, values, contrast (+1 more)
 
-### Community 533 - "hierarchical"
+### Community 533 - "color_scale"
 Cohesion: 0.33
 Nodes (6): hierarchical, enable, max_outer_iterations, outer_tolerance, per_angle_max_iterations, physical_max_iterations
 
@@ -2250,7 +2250,7 @@ Nodes (9): min_angle_count, require_multiple_angles, validate_angle_ranges, vali
 Cohesion: 0.22
 Nodes (9): initial_parameters, active_parameters, fixed_parameters, parameter_names, per_angle_scaling, units, values, contrast (+1 more)
 
-### Community 537 - "finalize_covariance"
+### Community 537 - "memory_manager.py"
 Cohesion: 0.13
 Nodes (11): test_finalize_rejects_inf_zero_negative_and_missing(), test_gauss_newton_covariance_is_strict(), test_gauss_newton_covariance_matches_nlsq_curve_fit_estimator(), test_robust_scaling_matches_nlsq(), test_huber_scoring_handles_exact_zero_residuals(), test_rank_checked_covariance_uses_observed_rows_and_the_robust_scale(), finalize_covariance(), gauss_newton_covariance() (+3 more)
 
@@ -2310,7 +2310,7 @@ Nodes (6): Anything the plan missed, codex position — round 2, core-B3 open po
 Cohesion: 0.29
 Nodes (7): max, min, name, unit, parameter_space, bounds, model
 
-### Community 557 - "_install_completion_bash_activation"
+### Community 557 - "preprocessing.py"
 Cohesion: 0.50
 Nodes (3): test_completion_activation_missing_script(), test_completion_bash_activation_injection_and_idempotency(), _install_completion_bash_activation()
 
@@ -2322,7 +2322,7 @@ Nodes (7): quality_validation, bounds_tolerance, enable, reduced_chi_squared_thr
 Cohesion: 0.29
 Nodes (7): max, min, name, unit, parameter_space, bounds, model
 
-### Community 560 - "Claude + Codex review/debug loop — 2026-11-24"
+### Community 560 - "test_streaming_l2_real_hessian_covariance_via_inv_on_success"
 Cohesion: 0.20
 Nodes (9): Behaviour changes users can see, Claude + Codex review/debug loop — 2026-11-24, Fixes that change reported uncertainties or DOF, How it was run, Maintainer decisions, Not done, Recommendation, Summary (+1 more)
 
@@ -2378,7 +2378,7 @@ Nodes (5): codex closing check of PR #81, F1: An explicit null now turns on Laye
 Cohesion: 0.18
 Nodes (9): Bugs, Codex review — shard ioviz, Files read, ioviz-B10: Datashader crashes when a heatmap axis has one coordinate, ioviz-B3: The JSON size guard blocks saving fits with a modest diagnostic covariance, ioviz-B9: Residual traces use unequal-time points when the axes have different origins, Non-blocking notes, Verdict (+1 more)
 
-### Community 575 - "validate_parameters_detailed"
+### Community 575 - "TestDiagonalCorrectionBatchN1"
 Cohesion: 0.17
 Nodes (4): test_core_b10(), validate_parameters(), validate_parameters_detailed(), ValidationResult
 
@@ -2406,7 +2406,7 @@ Nodes (6): interpolation, savefig_kwargs, use_tight_layout, matplotlib, bbox_inc
 Cohesion: 0.33
 Nodes (6): interpolation, savefig_kwargs, use_tight_layout, matplotlib, bbox_inches, pad_inches
 
-### Community 583 - "ndarray"
+### Community 583 - "TestMeshgridCacheCollision"
 Cohesion: 0.06
 Nodes (12): Bugs, Codex review — shard core, core-B10: Parameter validation succeeds when it cannot convert a concrete parameter, core-B1: Heterodyne fits shift the entire time axis when the loader clamps the end frame, core-B2: The scattered homodyne kernel changes the modeled correlation on the same frame grid, core-B4: Distinct time axes can share a cache key and return stale meshgrids, core-B5: A masked homodyne observation can make chi-squared NaN, core-B8: JAX diagonal correction truncates fractional interpolants for integer arrays (+4 more)
 
@@ -2446,7 +2446,7 @@ Nodes (12): optstrat-B2: Weighted heterodyne streaming swaps sigma slabs for uns
 Cohesion: 0.10
 Nodes (11): optwrap-B3: Sequential fitting crashes after solving with a restricted active-parameter list, test_wrap_stratified_applies_inverse_and_delegates_attrs(), test_wrap_stratified_no_state_returns_original(), test_jax_inverse_transform_matches_numpy(), apply_inverse_shear_transforms_to_vector_jax(), wrap_stratified_function_with_transforms(), __call__(), _compute_g2_grid_for_phi() (+3 more)
 
-### Community 611 - "heterodyne_core.py"
+### Community 611 - "NLSQAdapter"
 Cohesion: 0.12
 Nodes (7): _make_config(), _simple_bounds(), _simple_residual(), TestNLSQAdapterErrorRecovery, _raises_after_first_call(), TestNLSQAdapterFinishesCleanlyOnNoiseFixtures, NLSQAdapter
 
@@ -2474,16 +2474,16 @@ Nodes (62): Bugs, opthet-B10: Nested configuration enables regularization even w
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Two-Component Config Template` connect `Two-Component Config Template` to `parameter_registry.py`, `v0.1.0 Initial Release`, `Changelog Documentation`?**
-  _High betweenness centrality (0.070) - this node is a cross-community bridge._
+- **Why does `get_logger()` connect `wrapper.py` to `nlsq/__init__.py`, `fit_heterodyne_stratified_least_squares`, `get_logger`, `load_aps_u_format`, `heterodyne_model_stateful.py`, `data/validation.py`, `test_low_level_plots.py`, `StratifiedResidualFunction`, `service/persist.py`, `NLSQConfig`, `HierarchicalOptimizer`, `test_parameter_utils.py`, `models.py`, `nlsq/__init__.py`, `core.py`, `XPCSDataFilter`, `test_transforms.py`, `diagonal_correction.py`, `parameter_registry.py`, `xpcsjax/data/__init__.py`, `GradientCollapseMonitor`, `jax_backend.py`, `NLSQConfig`, `manager.py`, `test_plot_dispatch_logging.py`, `test_shared_sigma_grid.py`, `datashader_backend.py`, `cpu.py`, `heterodyne_stratified_ls.py`, `AntiDegeneracyController`, `wrapper.py`, `DatasetOptimizer`, `quality_controller.py`, `StratifiedResidualFunctionJIT`, `build_heterodyne_stratified_data`, `optimization_runner.py`, `nlsq/__init__.py`, `ResultBuilder`, `test_maintainer_decisions.py`, `PhiAngleFilter`, `json_serializer`, `CMAESWrapper`, `json_safe`, `npz_cache.py`, `test_fit_quality.py`, `load_dataset`, `NLSQWrapper`, `run_multistart_nlsq`, `save_nlsq_npz_file`, `heterodyne_parameter_space.py`, `memory.py`, `expand_per_angle_parameters`, `sequential.py`, `ndarray`, `compute_g2_scaled`, `memory_manager.py`, `run_fit`, `AdvancedMemoryManager`, `test_shear_weighting.py`, `ValueError`, `test_jacobian.py`, `main.py`, `heterodyne_core.py`, `_logger_that_raises_on_log`, `xpcsjax/data/__init__.py`, `AdaptiveRegularizer`, `data/config.py`, `fit_queue.py`, `out_of_core.py`, `.log_summary`, `result_presenter.py`, `service/config.py`, `log_exception`, `estimate_per_angle_scaling_from_quantile`, `xpcs_loader.py`, `FitQualityConfig`, `pathlib`, `test_adversarial_review_nonfinite_coercion.py`, `test_chunked_jacfwd_dense.py`, `test_codex_ioviz.py`?**
+  _High betweenness centrality (0.061) - this node is a cross-community bridge._
 - **Are the 111 inferred relationships involving `NLSQConfig` (e.g. with `_cfg()` and `_diag()`) actually correct?**
   _`NLSQConfig` has 111 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `g1/g2/c2 correlation functions`, `Bradbury2018 - JAX composable transformations`, `Duri2005 - Time-resolved-correlation measurements` to the rest of the system?**
   _187 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `nlsq/__init__.py` be split into smaller, more focused modules?**
   _Cohesion score 0.029383659818442428 - nodes in this community are weakly interconnected._
-- **Why does `n_seeds` connect `v0.1.0 Initial Release` to `Two-Component Config Template`, `cmaes`?**
-  _High betweenness centrality (0.063) - this node is a cross-community bridge._
+- **Why does `Two-Component Config Template` connect `Two-Component Config Template` to `parameter_registry.py`, `v0.1.0 Initial Release`, `Changelog Documentation`?**
+  _High betweenness centrality (0.054) - this node is a cross-community bridge._
 - **Are the 79 inferred relationships involving `ConfigManager` (e.g. with `data-B9: The loader ignores the shipped cache enable flag and cache directory` and `optstrat-B10: Generic hybrid streaming rejects the wrapper’s normal config type`) actually correct?**
   _`ConfigManager` has 79 INFERRED edges - model-reasoned connections that need verification._
 - **Should `_build_joint_problem` be split into smaller, more focused modules?**
