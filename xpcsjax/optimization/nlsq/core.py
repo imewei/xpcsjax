@@ -2422,7 +2422,11 @@ def fit_nlsq_cmaes(
             # scaling-head layout (0 for physics-only, 2 for averaged, 2*n_phi for the
             # individual/per-angle CMA-ES vector). Slicing a fixed 2-element head would
             # read the wrong index (e.g. D_offset instead of phi0) in individual mode.
-            physical_params = x0[len(x0) - n_physical :]
+            physical_params = np.where(  # equal bounds fix a value x0 may not hold yet
+                bounds[0][-n_physical:] == bounds[1][-n_physical:],
+                bounds[0][-n_physical:],
+                x0[len(x0) - n_physical :],
+            )
             phi0_idx = _get_physical_param_names(analysis_mode).index("phi0")
             # If phi0 is itself a fixed_parameters override, x0's warm-started
             # value may not equal the configured override yet (this runs

@@ -1,0 +1,316 @@
+"""CMA-ES 'ftol' counts as converged (#99); equal bounds fix a parameter (#100)."""
+
+import copy
+
+import numpy as np
+import pytest
+from nlsq.global_optimization.cmaes_optimizer import _run_end_reason
+
+from tests.optimization import test_fixed_parameters_integration as base
+from tests.optimization._heterodyne_fixtures import (
+    make_cfgmgr_and_data,
+    make_synthetic_two_component,
+)
+from xpcsjax.config import ConfigManager
+from xpcsjax.config.heterodyne_parameter_space import HeterodyneParameterSpace
+from xpcsjax.optimization.nlsq import fit_nlsq
+from xpcsjax.optimization.nlsq import heterodyne_core as hc
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+from xpcsjax.optimization.nlsq.cmaes_wrapper import (
+    CMAES_CONVERGED_REASONS,
+    CMAESResult,
+    CMAESWrapper,
+    CMAESWrapperConfig,
+)
+from xpcsjax.optimization.nlsq.core import fit_nlsq_cmaes, fit_nlsq_jax
+from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+
+# --- #99: the reasons nlsq counts as converged --------------------------------
+
+
+def test_installed_nlsq_converged_reasons_are_all_accepted():
+    stagnated = _run_end_reason(1.0, 1e-8, 5)
+    small_step = _run_end_reason(1e-9, 1e-8, 0)
+
+    assert (stagnated, small_step) == ("ftol", "xtol")
+    assert CMAES_CONVERGED_REASONS == {stagnated, small_step}
+
+
+def _search_ending_with(monkeypatch, reason, model_value, **diagnostics):
+    """Run the wrapper on a stand-in search that ends with ``reason``."""
+
+    class _Search:
+        def __init__(self, config):
+            pass
+
+        def fit(self, f, xdata, ydata, p0, bounds, sigma=None):
+            return {
+                "popt": np.asarray(p0),
+                "pcov": None,
+                "cmaes_diagnostics": {"convergence_reason": reason, **diagnostics},
+            }
+
+    monkeypatch.setattr("nlsq.global_optimization.CMAESOptimizer", _Search)
+    wrapper = CMAESWrapper(CMAESWrapperConfig(refine_with_nlsq=False, normalize=False))
+    x = np.arange(8.0)
+    return wrapper.fit(
+        lambda x, a, b: a * x + b + model_value,
+        x,
+        2.0 * x + 1.0,
+        np.array([2.0, 1.0]),
+        (np.array([0.0, 0.0]), np.array([4.0, 4.0])),
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "converged"),
+    [("ftol", True), ("xtol", True), ("max_restarts", False), ("max_generations", False)],
+)
+def test_search_end_reason_decides_convergence(monkeypatch, reason, converged):
+    result = _search_ending_with(monkeypatch, reason, 0.0)
+
+    assert result.success is converged
+    assert result.diagnostics["converged"] is converged
+
+
+@pytest.mark.parametrize("model_value", [np.nan, np.inf])
+def test_search_without_a_finite_chi_squared_is_not_converged(monkeypatch, model_value):
+    """nlsq ends a run whose every candidate failed with 'ftol' too."""
+    result = _search_ending_with(monkeypatch, "ftol", model_value)
+
+    assert result.success is False
+    assert result.diagnostics["converged"] is False
+    # Callers compare the reason itself with CMAES_CONVERGED_REASONS.
+    assert result.diagnostics["convergence_reason"] == "non_finite_fitness"
+
+
+def test_search_that_never_found_a_finite_fitness_is_not_converged(monkeypatch):
+    """The returned point can be finite here although every candidate failed."""
+    result = _search_ending_with(monkeypatch, "ftol", 0.0, best_fitness=np.inf)
+
+    assert result.success is False
+    assert result.diagnostics["convergence_reason"] == "non_finite_fitness"
+
+
+@pytest.mark.skipif(not hc.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize(
+    ("reason", "quality", "status"),
+    [("ftol", "good", "converged"), ("non_finite_fitness", "marginal", "failed")],
+)
+def test_kept_cmaes_vector_is_reported_by_its_end_reason(monkeypatch, reason, quality, status):
+    def fake(model_func, xdata, ydata, p0, bounds, sigma=None, config=None):
+        return CMAESResult(
+            parameters=np.asarray(p0, dtype=np.float64),
+            covariance=None,
+            chi_squared=0.0,
+            success=True,
+            diagnostics={"convergence_reason": reason},
+            method_used="cmaes",
+            nlsq_refined=True,
+        )
+
+    monkeypatch.setattr(hc, "fit_with_cmaes", fake)
+    monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
+    model, c2, phi = make_synthetic_two_component(n_phi=2, n_t=12)
+    config = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": "individual",
+            "enable_cmaes": True,
+            "cmaes_max_iterations": 5,
+            "max_nfev": 30,
+        }
+    )
+
+    result = hc._fit_joint_cmaes_multi_phi(model, c2, phi, config, None)
+
+    assert result.nlsq_diagnostics.get("global_escape") == "cmaes"
+    assert (result.quality_flag, result.convergence_status) == (quality, status)
+
+
+# --- #100: equal bounds fix the parameter, homodyne ---------------------------
+
+_HELD_ALPHA = -1.0  # differs from the starting value -1.2
+
+
+def _homodyne_fit(mode, *, bounds=None, fixed=None):
+    extra = {"optimization": {"max_iterations": 3}}
+    if bounds is not None:
+        extra["parameter_space"] = {"bounds": [bounds]}
+    config = ConfigManager(
+        config_override=base._config(mode, fixed_parameters=fixed, extra_top=extra)
+    )
+    return fit_nlsq_jax(base._synthetic_data(mode, n_t=10, n_phi=2), config)
+
+
+def _assert_same_fit(held, fixed):
+    assert held.convergence_status == fixed.convergence_status
+    assert held.convergence_status != "failed"
+    np.testing.assert_allclose(held.parameters, fixed.parameters, rtol=1e-12)
+    np.testing.assert_allclose(held.uncertainties, fixed.uncertainties, rtol=1e-12)
+    np.testing.assert_allclose(held.chi_squared, fixed.chi_squared, rtol=1e-12)
+    np.testing.assert_allclose(held.reduced_chi_squared, fixed.reduced_chi_squared, rtol=1e-12)
+
+
+@pytest.mark.parametrize("route", ["in_memory", "out_of_core"])
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic"])
+def test_equal_bounds_fit_like_a_fixed_parameter(monkeypatch, mode, route):
+    if route == "out_of_core":
+        decision = StrategyDecision(
+            strategy=NLSQStrategy.OUT_OF_CORE,
+            threshold_gb=0.001,
+            index_memory_gb=0.0,
+            peak_memory_gb=1.0,
+            reason="forced",
+        )
+        monkeypatch.setattr(wrapper_module, "select_nlsq_strategy", lambda *a, **k: decision)
+    bounds = {"name": "alpha", "min": _HELD_ALPHA, "max": _HELD_ALPHA}
+
+    held = _homodyne_fit(mode, bounds=bounds)
+    fixed = _homodyne_fit(mode, fixed={"alpha": _HELD_ALPHA})
+
+    names = list(base._PHYSICAL_BY_MODE[mode])
+    index = len(held.parameters) - len(names) + names.index("alpha")
+    assert held.parameters[index] == _HELD_ALPHA
+    assert held.uncertainties[index] == 0.0
+    _assert_same_fit(held, fixed)
+
+
+def test_equal_bounds_with_the_same_fixed_value_are_accepted():
+    bounds = {"name": "alpha", "min": _HELD_ALPHA, "max": _HELD_ALPHA}
+
+    result = _homodyne_fit("static_anisotropic", bounds=bounds, fixed={"alpha": _HELD_ALPHA})
+
+    assert result.convergence_status != "failed"
+
+
+def test_equal_bounds_against_another_fixed_value_are_rejected():
+    bounds = {"name": "alpha", "min": _HELD_ALPHA, "max": _HELD_ALPHA}
+
+    with pytest.raises(ValueError, match="alpha.*fixed_parameters"):
+        _homodyne_fit("static_anisotropic", bounds=bounds, fixed={"alpha": -1.1})
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        {"cmaes": {"enable": True, "auto_select": False}},
+        {"multi_start": {"enable": True, "n_starts": 3}},
+    ],
+    ids=["cmaes", "multi_start"],
+)
+def test_equal_bounds_hold_through_the_global_search(search):
+    def fit(**extra):
+        extra_top = {"optimization": {"nlsq": search}, **extra.pop("top", {})}
+        config = base._config("laminar_flow", extra_top=extra_top, **extra)
+        return fit_nlsq_jax(
+            base._synthetic_data("laminar_flow"),
+            ConfigManager(config_override=config),
+            use_adapter=False,
+        )
+
+    bounds = {"name": "D_offset", "min": 37.5, "max": 37.5}
+    held = fit(top={"parameter_space": {"bounds": [bounds]}})
+    fixed = fit(fixed_parameters={"D_offset": 37.5})
+
+    names = list(base._PHYSICAL_BY_MODE["laminar_flow"])
+    index = len(held.parameters) - len(names) + names.index("D_offset")
+    assert held.parameters[index] == 37.5
+    # multi-start reports no uncertainties at all, with either setting
+    np.testing.assert_array_equal(held.uncertainties[index], fixed.uncertainties[index])
+
+
+def test_cmaes_shear_weighting_uses_the_equal_bound_phi0(caplog):
+    extra = {
+        "optimization": {
+            "nlsq": {
+                "cmaes": {"enable": True, "auto_select": False},
+                "anti_degeneracy": {"shear_weighting": {"enable": True}},
+            }
+        },
+        "parameter_space": {"bounds": [{"name": "phi0", "min": 17.0, "max": 17.0}]},
+    }
+    config = ConfigManager(config_override=base._config("laminar_flow", extra_top=extra))
+
+    # Called directly: no warm start has put the held value into x0 yet.
+    with caplog.at_level("INFO"):
+        fit_nlsq_cmaes(base._synthetic_data("laminar_flow", n_phi=5), config)
+
+    applied = [m for m in caplog.messages if "[CMA-ES] Shear weighting applied" in m]
+    assert applied
+    assert all("phi0=17.0 deg" in m for m in applied)
+
+
+def test_streaming_does_not_call_a_held_parameter_stuck_at_its_bound(monkeypatch, caplog):
+    original = base._config
+
+    def with_equal_bounds(*args, **kwargs):
+        config = original(*args, **kwargs)
+        value = config["initial_parameters"].pop("fixed_parameters")["D_offset"]
+        config["parameter_space"] = {"bounds": [{"name": "D_offset", "min": value, "max": value}]}
+        return config
+
+    monkeypatch.setattr(base, "_config", with_equal_bounds)
+    data, config = base._hybrid_streaming_fake_stratify_and_config(monkeypatch=monkeypatch)
+
+    with caplog.at_level("WARNING"):
+        result = fit_nlsq_jax(data, config, use_adapter=False)
+
+    assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
+    assert [m for m in caplog.messages if "D_offset" in m and "_bound" in m] == []
+
+
+# --- #100: equal bounds fix the parameter, two_component ----------------------
+
+_HELD_D0 = 9000.0  # differs from the fixture's starting value
+
+
+def _two_component_config(*, bounds=None, initial=None):
+    cfg, data = make_cfgmgr_and_data(n_phi=2, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    if bounds is not None:
+        space = raw.setdefault("parameter_space", {})
+        others = [b for b in space.get("bounds", []) if b.get("name") != bounds["name"]]
+        space["bounds"] = [*others, bounds]
+    if initial is not None:
+        raw.setdefault("initial_parameters", {}).update(initial)
+    return raw, data
+
+
+def test_two_component_equal_bounds_fit_like_a_fixed_parameter():
+    bounds = {"name": "D0_ref", "min": _HELD_D0, "max": _HELD_D0}
+    held_raw, data = _two_component_config(bounds=bounds)
+    fixed_raw, _ = _two_component_config(initial={"fixed_parameters": {"D0_ref": _HELD_D0}})
+
+    held = fit_nlsq(data, ConfigManager(config_override=held_raw))
+    fixed = fit_nlsq(data, ConfigManager(config_override=fixed_raw))
+
+    _assert_same_fit(held, fixed)
+
+
+def test_two_component_equal_bounds_hold_the_bound_value():
+    bounds = {"name": "D0_ref", "min": _HELD_D0, "max": _HELD_D0}
+    raw, _ = _two_component_config(bounds=bounds)
+
+    space = HeterodyneParameterSpace.from_config(raw)
+
+    assert space.values["D0_ref"] == _HELD_D0
+    assert "D0_ref" not in space.varying_physics_names
+
+
+@pytest.mark.parametrize(
+    ("initial", "match"),
+    [
+        ({"fixed_parameters": {"D0_ref": 8000.0}}, "D0_ref.*fixed_parameters"),
+        # The existing rules for a fixed parent and a fixed child of a tie apply.
+        ({"tied_parameters": {"D0_sample": "D0_ref"}}, "D0_ref"),
+        ({"tied_parameters": {"D0_ref": "D0_sample"}}, "D0_ref"),
+    ],
+)
+def test_two_component_equal_bounds_conflicts_are_rejected(initial, match):
+    bounds = {"name": "D0_ref", "min": _HELD_D0, "max": _HELD_D0}
+    raw, _ = _two_component_config(bounds=bounds, initial=initial)
+
+    with pytest.raises(ValueError, match=match):
+        HeterodyneParameterSpace.from_config(raw)

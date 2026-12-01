@@ -130,6 +130,19 @@ the rendered documentation.
 
 ### Fixed
 
+- **A CMA-ES search that stagnates counts as converged** (#99). nlsq 0.8.1 ends
+  such a search with `ftol` and counts it as converged; xpcsjax accepted only
+  `xtol`, so those fits could read `failed` or `marginal`. They can now read
+  `converged`. A search that never found a finite chi-squared is reported with
+  the reason `non_finite_fitness` and is not converged.
+- **Equal lower and upper bounds fix a physical parameter** (#100). The
+  `laminar_flow`, static and `two_component` in-memory fits failed on such
+  bounds, and the out-of-core fit counted the parameter and gave it an
+  uncertainty. It is now held at that value like a `fixed_parameters` entry: not
+  counted, zero uncertainty, and a different starting value is ignored. A
+  `fixed_parameters` value that differs from the bounds is an error. In
+  `two_component` such a parameter cannot take part in `tied_parameters`; a
+  tied child with equal bounds used to be accepted, with its bounds ignored.
 - **A `sigma` grid shared by all angles weights every angle** (#94). A grid of
   shape `(n_t1, n_t2)` or `(1, n_t1, n_t2)` was accepted by the `laminar_flow`
   and static-mode fits and then misread: the stratified residuals weighted every

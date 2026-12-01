@@ -109,8 +109,8 @@ fourteen physics parameters returned by the registry, with per-angle
 scaling handled separately by the per-angle reparameterisation layer.
 
 If the config used :ref:`fixed_active_parameters` (``fixed_parameters`` /
-``active_parameters``) to freeze one or more physical parameters, those
-entries are **not** dropped from ``result.parameters`` — they stay at
+``active_parameters``), or equal bounds, to freeze one or more physical
+parameters, those entries are **not** dropped from ``result.parameters`` — they stay at
 their configured value, in the same registry-order position, with zero
 ``uncertainties`` and a zero row/column in ``result.covariance`` (a frozen
 constant, not an estimation failure). Do not mistake a zero uncertainty
@@ -127,9 +127,8 @@ The reduced statistic is:
 
 where :math:`N` is the number of independent residuals included in
 the fit and :math:`p` the active parameter count. A parameter fixed through
-``fixed_parameters``, or left out of ``active_parameters``, is not estimated and
-is not counted. A parameter held only by equal bounds is not fixed in this
-sense: an out-of-core fit still counts it. Some ``laminar_flow`` routes set
+``fixed_parameters``, left out of ``active_parameters``, or given equal lower and
+upper bounds is not estimated and is not counted. Some ``laminar_flow`` routes set
 residuals to zero and leave those rows out of :math:`N`:
 
 * stratified least squares and streaming: :math:`N` counts the rows off the

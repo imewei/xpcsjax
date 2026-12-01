@@ -281,6 +281,15 @@ stratified-LS:
     means "vary nothing" — it is not equivalent to omitting the key, which
     falls back to the mode's full parameter set.
 
+Equal bounds
+    A physical parameter whose ``min`` equals its ``max`` is frozen the same
+    way, on every tier: it is held at that value (a different starting value
+    is ignored), it is not counted and its uncertainty is zero. A
+    ``fixed_parameters`` entry for it must give the same value. In
+    ``two_component`` such a parameter cannot be a parent or a child in
+    ``tied_parameters``. This applies to physical parameters only, not to
+    ``contrast`` / ``offset``.
+
 Both keys are **physical-parameter-only** and validated at fit time:
 
 * Naming a scaling parameter (``contrast`` / ``offset``, or a per-angle
@@ -289,9 +298,9 @@ Both keys are **physical-parameter-only** and validated at fit time:
   instead.
 * An unrecognized name in either key (a typo) raises ``ValueError`` rather
   than silently narrowing the free set to whatever names did match.
-* Leaving zero free physical parameters (``fixed_parameters`` and
-  ``active_parameters`` combined) raises ``ValueError`` — free at least
-  one.
+* Leaving zero free physical parameters (``fixed_parameters``,
+  ``active_parameters`` and equal bounds combined) raises ``ValueError`` in
+  ``laminar_flow`` and static modes — free at least one.
 
 See :doc:`/user_guide/troubleshooting` for the exact error text and how to
 diagnose each case.

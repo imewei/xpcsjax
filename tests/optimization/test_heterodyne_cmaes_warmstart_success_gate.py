@@ -270,12 +270,11 @@ def test_kept_cmaes_refinement_only_success_reports_marginal(monkeypatch):
 def test_kept_cmaes_real_convergence_still_reports_good(monkeypatch, nlsq_refined):
     """Control: ``escape='cmaes'`` kept via a REAL convergence reason ⇒ still good/converged.
 
-    ``"xtol"`` is the only reason NLSQ's ``CMAESOptimizer`` reports for actual
-    convergence (verified against the pinned nlsq backend — see the
-    ``CMAES_CONVERGED_REASONS`` docstring in cmaes_wrapper.py). Parametrized
-    over ``nlsq_refined`` so a genuinely-converged search that ALSO got a
-    refinement polish (the common real-world case) is pinned too, not just
-    the unrefined case.
+    ``"xtol"`` is one of the reasons NLSQ's ``CMAESOptimizer`` counts as
+    converged (see the ``CMAES_CONVERGED_REASONS`` comment in
+    cmaes_wrapper.py). Parametrized over ``nlsq_refined`` so a
+    genuinely-converged search that ALSO got a refinement polish (the common
+    real-world case) is pinned too, not just the unrefined case.
     """
     from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESResult
 
