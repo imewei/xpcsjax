@@ -1002,9 +1002,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/fit_computation.py": {
-    "mtime": 1796069054.2676191,
-    "seen": 1796073977.7129104,
-    "ast_hash": "7c55a11a38d459f3a72b73ff49e95e7f",
+    "mtime": 1796080387.728767,
+    "seen": 1796083248.9156528,
+    "ast_hash": "fc6da94691c4b24f313ddbe74db246d1",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/heterodyne_memory.py": {
@@ -1044,15 +1044,15 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/adapter.py": {
-    "mtime": 1796057477.7859845,
-    "seen": 1796073977.712895,
-    "ast_hash": "12c152db6bb5a450d6e6696824b80f61",
+    "mtime": 1796080387.7277668,
+    "seen": 1796083248.915641,
+    "ast_hash": "3106db3aeef504d00d6e21a957b86df2",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/__init__.py": {
-    "mtime": 1796057477.7319844,
-    "seen": 1796073977.7128932,
-    "ast_hash": "518b91e870399ac4abbc90ef9cae2649",
+    "mtime": 1796080387.7267668,
+    "seen": 1796083248.9156404,
+    "ast_hash": "dc33c7e56e829bcff95d206d262074e0",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/cmaes_wrapper.py": {
@@ -1086,9 +1086,9 @@
     "semantic_hash": "5cf3b3ad32d55d46d0d9e1bbf1937ecb"
   },
   "xpcsjax/optimization/nlsq/recovery.py": {
-    "mtime": 1796054825.805364,
-    "seen": 1796057406.0427303,
-    "ast_hash": "8038abdc87671eec75f149e99897af1c",
+    "mtime": 1796079687.7152143,
+    "seen": 1796083248.9156783,
+    "ast_hash": "c7a41cdfa2e42b6333878cdeaf0fae53",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/heterodyne_multistart.py": {
@@ -1122,9 +1122,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/core.py": {
-    "mtime": 1796073999.8535519,
-    "seen": 1796074196.1021209,
-    "ast_hash": "879d091a6caaa317f300300ec7a5cd2d",
+    "mtime": 1796080387.7277668,
+    "seen": 1796083248.9156487,
+    "ast_hash": "362d1fa967d914d8888f5ca7e6e7a8a0",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/adaptive_regularization.py": {
@@ -1188,15 +1188,15 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/multistart.py": {
-    "mtime": 1796057364.6476946,
-    "seen": 1796057406.0427186,
-    "ast_hash": "f51dd47c03c92a8181547acfcff6fd2e",
+    "mtime": 1796079687.7482142,
+    "seen": 1796083248.915672,
+    "ast_hash": "714769077be7e957f3d75812c686a0f3",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper.py": {
-    "mtime": 1796073999.852552,
-    "seen": 1796074196.1021707,
-    "ast_hash": "4fbc1bde4c7be4d325095eee2854090a",
+    "mtime": 1796080387.7307668,
+    "seen": 1796083248.915696,
+    "ast_hash": "033c80eba5499a76627fba1e56d00e0e",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/validation.py": {
@@ -1224,9 +1224,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/parameter_utils.py": {
-    "mtime": 1796057477.7319844,
-    "seen": 1796073977.7129369,
-    "ast_hash": "a33f426c9b165aa19e4ddd65cc24bcb5",
+    "mtime": 1796080387.728767,
+    "seen": 1796083248.9156756,
+    "ast_hash": "22edb8075a7c5452c7ba2179ca4afd01",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/data_prep.py": {
@@ -1254,9 +1254,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/residual_jit.py": {
-    "mtime": 1796057477.7789845,
-    "seen": 1796073977.7129533,
-    "ast_hash": "d108dbda22cc9652ad87b3daef59402f",
+    "mtime": 1796080387.7297668,
+    "seen": 1796083248.9156914,
+    "ast_hash": "f99abffb76d13c7b519bfaf4bbe62a37",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/executors.py": {
@@ -1278,15 +1278,15 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/out_of_core.py": {
-    "mtime": 1796057477.7309842,
-    "seen": 1796073977.7129521,
-    "ast_hash": "8ac7cd8878473985d5f342a8d69616c7",
+    "mtime": 1796080387.728767,
+    "seen": 1796083248.9156897,
+    "ast_hash": "f55a971a09ecf557169db98375882d15",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/residual.py": {
-    "mtime": 1796057477.7309842,
-    "seen": 1796073977.7129529,
-    "ast_hash": "3c65599456f3c1f7e7fb615d43328568",
+    "mtime": 1796080387.7297668,
+    "seen": 1796083248.9156904,
+    "ast_hash": "fbe1fbb785610831b9d65b370ed2bd5d",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/chunking.py": {
@@ -1302,9 +1302,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py": {
-    "mtime": 1796057477.7319844,
-    "seen": 1796073977.7129483,
-    "ast_hash": "f300401ee883a1d31492a9b2a45202bd",
+    "mtime": 1796080387.728767,
+    "seen": 1796083248.915686,
+    "ast_hash": "887df21038e214ccd866476e00050ec7",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/heterodyne_hybrid_streaming.py": {
@@ -1614,9 +1614,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/core/physics_utils.py": {
-    "mtime": 1796072564.168549,
-    "seen": 1796073977.71282,
-    "ast_hash": "5dac68ca1985b7857da15d50e97c2fec",
+    "mtime": 1796080387.7267668,
+    "seen": 1796083248.9155762,
+    "ast_hash": "8b4ab9eef6d7420330e2580debb38dbe",
     "semantic_hash": ""
   },
   "xpcsjax/core/physics.py": {
@@ -1698,9 +1698,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/viz/nlsq_plots.py": {
-    "mtime": 1796069076.1405919,
-    "seen": 1796073977.7129872,
-    "ast_hash": "971438ad07ab875e631f6edbd1ff84ce",
+    "mtime": 1796080387.7307668,
+    "seen": 1796083248.9157243,
+    "ast_hash": "c8f5ea4100078014d3b2b52609a71912",
     "semantic_hash": ""
   },
   "xpcsjax/viz/diagnostics.py": {
@@ -3042,15 +3042,15 @@
     "semantic_hash": "7c9d3a55aa98ce0b9de1945bc961e5c2"
   },
   "xpcsjax/cli/plot_families/postfit.py": {
-    "mtime": 1796069036.723641,
-    "seen": 1796073977.7127721,
-    "ast_hash": "48e834905e8e0a03e474a36699119f42",
+    "mtime": 1796080387.7267668,
+    "seen": 1796083248.9155397,
+    "ast_hash": "49a4571f067ebbb7907188d9aaa55d7b",
     "semantic_hash": ""
   },
   "xpcsjax/cli/plot_families/simulated.py": {
-    "mtime": 1796069027.695652,
-    "seen": 1796073977.712773,
-    "ast_hash": "85de803e6e5bce37b1929ed11c207837",
+    "mtime": 1796080387.7267668,
+    "seen": 1796083248.9155407,
+    "ast_hash": "740c82cebbc291eda13ee54bf84d4ed5",
     "semantic_hash": ""
   },
   "xpcsjax/gui/views/main_window_support/__init__.py": {
@@ -3666,9 +3666,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/service/fit_quality.py": {
-    "mtime": 1796069036.7226408,
-    "seen": 1796073977.712976,
-    "ast_hash": "9e251108eb52dd82a567301cf7fb347b",
+    "mtime": 1796080387.7307668,
+    "seen": 1796083248.9157135,
+    "ast_hash": "ef599146a3d46780029cda1bf54e26f1",
     "semantic_hash": ""
   },
   "tests/heterodyne/test_covariance_dof_parity.py": {
@@ -4218,9 +4218,9 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_count_and_sigma_gaps.py": {
-    "mtime": 1796073984.2375693,
-    "seen": 1796074196.1017935,
-    "ast_hash": "9acbbd1987a49bf2945db3a8fe56bf3a",
+    "mtime": 1796080420.2667837,
+    "seen": 1796083248.915327,
+    "ast_hash": "dc16806f51bb78b930d5e91b9e5efba0",
     "semantic_hash": ""
   }
 }
