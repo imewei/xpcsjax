@@ -1,4 +1,4 @@
-"""Parameter counts, per-row sigma, dropped chunks, the time step and sigma uniformity."""
+"""Parameter counts, per-row sigma, dropped chunks and sigma uniformity."""
 
 import inspect
 import logging
@@ -112,6 +112,41 @@ def test_out_of_core_does_not_count_a_fixed_parameter(monkeypatch, mode):
         result.covariance[np.ix_(columns, columns)],
         result.chi_squared / (_carried_rows(sigma) - n_free) * inverses[-1],
         rtol=1e-12,
+    )
+
+
+def test_out_of_core_static_constant_token_counts_the_dense_vector():
+    """Static modes fit dense per-angle scaling even when "constant" is requested."""
+    sigma = _residual_sigma()
+    data, config, physical = _wrapper_inputs(
+        "static_anisotropic",
+        sigma,
+        {"max_iterations": 3, "nlsq": {"anti_degeneracy": {"per_angle_mode": "constant"}}},
+    )
+    truth = np.array([*[0.3] * _N_PHI, *[1.0] * _N_PHI, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+
+    result = run_out_of_core_route(
+        stratified_data=None,
+        data=data,
+        per_angle_scaling=True,
+        physical_param_names=list(_PHYSICAL_BY_MODE["static_anisotropic"]),
+        initial_params=truth * 1.02,
+        bounds=(truth - width, truth + width),
+        logger=logging.getLogger(__name__),
+        config=config,
+        analysis_mode=AnalysisMode("static_anisotropic"),
+        n_points=data.g2.size,
+        n_phi=_N_PHI,
+        resolved_physical=None,
+        start_time=time.time(),
+        strategy_reason="forced",
+        recovery_tag="out_of_core_delegation",
+    )
+
+    assert result.chi_squared > 0
+    assert result.reduced_chi_squared * (sigma.size - truth.size) == pytest.approx(
+        result.chi_squared, rel=1e-12
     )
 
 
@@ -400,13 +435,13 @@ def _large_inputs(**nlsq):
     return data, config, physical
 
 
-def _chunked_fit(monkeypatch, fault, *, recovery=True):
+def _chunked_fit(monkeypatch, fault):
     """Fit through the wrapper with one chunk broken."""
     solved = _break_chunk(monkeypatch, fault)
     data, config, physical = _large_inputs()
     truth = np.array([0.3, 1.0, *physical])
     width = 0.5 * np.abs(truth) + 1e-3
-    result = wrapper_module.NLSQWrapper(enable_recovery=recovery).fit(
+    result = wrapper_module.NLSQWrapper(enable_recovery=True).fit(
         data,
         config,
         initial_params=truth * 1.02,
