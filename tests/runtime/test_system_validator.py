@@ -120,6 +120,29 @@ def test_dependency_versions_probe_buckets_unparseable_version(
     assert first_dist in r.details
 
 
+def test_dependency_versions_probe_reports_a_qt_that_cannot_be_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # PySide6 can be installed at the right version and still fail to load (for
+    # example without libEGL). The version check alone calls that satisfied.
+    real_import = sv.importlib.import_module
+
+    def fake_import(name: str, *args: object, **kwargs: object):
+        if name == "PySide6.QtWidgets":
+            raise ImportError("libEGL.so.1: cannot open shared object file")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(sv.importlib, "import_module", fake_import)
+
+    r = SystemValidator().test_dependency_versions()
+    assert r.success is False
+    assert r.severity is Severity.ERROR
+    assert r.details is not None
+    assert "Installed but cannot be imported" in r.details
+    assert "PySide6.QtWidgets" in r.details
+    assert "libEGL" in r.details
+
+
 def test_jax_installation_probe_x64_enabled() -> None:
     # pytest config sets JAX_ENABLE_X64=1.
     r = SystemValidator().test_jax_installation()

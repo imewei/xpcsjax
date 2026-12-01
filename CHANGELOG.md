@@ -16,7 +16,9 @@ the rendered documentation.
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.
   Every pip install now downloads Qt, and installing fails on a platform without
   PySide6 wheels. The `gui` extra is empty and kept so that older install
-  commands still work; `pytest-qt` moved to the `dev` extra.
+  commands still work; `pytest-qt` moved to the `dev` extra. The system check
+  now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
+  either is installed but fails to load (for example without libEGL).
 - **`nlsq>=0.8.1` is now required** (from `>=0.7.6`): dropped-chunk detection
   reads nlsq 0.8.1 internals.
 - **A very small `sigma` that varies is no longer treated as uniform.** The
