@@ -16,11 +16,11 @@ the rendered documentation.
 - **`nlsq>=0.8.1` is now required** (from `>=0.7.6`): dropped-chunk detection
   reads nlsq 0.8.1 internals.
 - **A very small `sigma` that varies is no longer treated as uniform.** The
-  `laminar_flow` and static in-memory (including angle-stratified data), large and
-  recovery solves dropped `sigma`
-  when its minimum and maximum differed by less than about 1e-8, whatever its
-  size. They now compare the spread with the size of `sigma` (relative tolerance
-  1e-5), so such a fit is weighted: parameters, chi-squared and uncertainties
+  `laminar_flow` and static in-memory (including angle-stratified data), large
+  and recovery solves dropped `sigma` when its minimum and maximum differed by
+  no more than 1e-8 plus 1e-5 times its size, so a `sigma` of 1e-8 or less could
+  differ by a factor of two and still be dropped. Only the relative part (1e-5)
+  remains, so such a fit is weighted: parameters, chi-squared and uncertainties
   change. `sigma` that is uniform within that tolerance behaves as before. The
   `use_adapter=True` warning that `sigma` is dropped now also appears for it.
 - **A fit whose chunked solver dropped chunks is reported as not converged.**

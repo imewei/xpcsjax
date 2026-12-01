@@ -829,8 +829,8 @@ def fit_with_out_of_core_accumulation(
         "message": "Out-of-Core accumulation completed",
         "fast_chi2_mode": fast_chi2_mode,
     }
-    # pcov = s^2 * (J^T J)^{-1}  where s^2 = RSS / (n - p_effective)
-    # Uses n_params_effective for correct DOF in averaged mode.
+    # pcov = s^2 * (J^T J)^{-1} with s^2 = RSS / (n_observed - n_params_estimated):
+    # the effective parameter count (compact modes included) less fixed ones.
     pcov, _cov_ph = _pcov_from_active_jtj(final_active_JtJ, total_chi2, count)
     info["covariance_is_placeholder"] = bool(_cov_ph)
     return np.array(params_curr), pcov, info

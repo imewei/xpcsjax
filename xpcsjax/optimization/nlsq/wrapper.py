@@ -4083,8 +4083,9 @@ class NLSQWrapper(NLSQAdapterBase):
             covariance.
         dropped_chunks : list of str, optional
             NLSQ's reports of chunks it left out of the fit. Any report makes the
-            result not converged (``"partial"``), with quality ``"unknown"``, a
-            placeholder covariance and a note in ``recovery_actions``.
+            result ``"partial"`` (a ``"failed"`` one stays ``"failed"``), with
+            quality ``"unknown"``, a placeholder covariance and a note in
+            ``recovery_actions``.
 
         Returns
         -------
