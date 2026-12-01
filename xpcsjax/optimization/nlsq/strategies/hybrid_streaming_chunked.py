@@ -32,7 +32,8 @@ class ChunkedObjective:
         Rows per chunk.
     penalty : callable, optional
         ``penalty(params, S)``, the extra term given the accumulated data
-        term ``S``. Evaluated once per call.
+        term ``S``. Applied once to the accumulated loss, never per chunk;
+        ``value_and_grad`` differentiates it once, ``hessian`` twice.
 
     Attributes
     ----------

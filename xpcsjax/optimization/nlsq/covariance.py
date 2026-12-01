@@ -49,13 +49,16 @@ def hessian_covariance(hessian: np.ndarray, s2: float, count: int) -> np.ndarray
 
     None means the Hessian is not finite or fails the rank check of
     :func:`_inverse_normal_matrix` over ``count`` rows (not positive-definite or
-    numerically rank-deficient), or the inverse is not finite. There is no
-    pseudo-inverse.
+    numerically rank-deficient), the eigenvalue or inversion routine fails, or
+    the inverse is not finite. There is no pseudo-inverse.
     """
     hessian = np.asarray(hessian, dtype=np.float64)
     if not np.all(np.isfinite(hessian)):
         return None
-    inverse = _inverse_normal_matrix(0.5 * (hessian + hessian.T), count)
+    try:
+        inverse = _inverse_normal_matrix(0.5 * (hessian + hessian.T), count)
+    except np.linalg.LinAlgError:
+        return None
     if inverse is None:
         return None
     covariance = 2.0 * s2 * inverse
