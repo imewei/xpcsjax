@@ -708,3 +708,25 @@ def test_single_start_fit_carries_the_dropped_chunk_flag(monkeypatch):
     fixed = len(result.parameters) - len(physical) + list(physical).index("D_offset")
     assert result.uncertainties[fixed] == 0.0
     assert np.isnan(np.delete(result.uncertainties, fixed)).all()
+
+
+def test_only_nlsq_reports_are_recorded_and_captures_nest():
+    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
+
+    before, inside, after = (
+        f"{n} of 4 chunks failed and were dropped from the fit" for n in (1, 2, 3)
+    )
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        state = (list(warnings.filters), warnings.showwarning)
+        with capture_dropped_chunks() as outer:
+            warnings.warn(before, UserWarning, stacklevel=1)
+            assert outer == []
+            warnings.warn(before, OptimizeWarning, stacklevel=1)
+            with capture_dropped_chunks() as inner:
+                warnings.warn(inside, OptimizeWarning, stacklevel=1)
+            warnings.warn(after, OptimizeWarning, stacklevel=1)
+        assert (list(warnings.filters), warnings.showwarning) == state
+    assert inner == [inside]
+    assert outer == [before, after]
+    assert len(seen) == 4

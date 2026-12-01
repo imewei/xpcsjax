@@ -76,7 +76,11 @@ def _hook_warnings() -> Callable[[], None]:
         line: str | None = None,
     ) -> None:
         sink = _capture_sinks.get(threading.get_ident())
-        if sink is not None and re.match(_DROPPED_CHUNKS, str(message)):
+        if (
+            sink is not None
+            and issubclass(category, OptimizeWarning)
+            and re.match(_DROPPED_CHUNKS, str(message))
+        ):
             sink.append(str(message))
         previous(message, category, filename, lineno, file, line)
 
@@ -101,6 +105,8 @@ def _hook_warnings() -> Callable[[], None]:
 def capture_dropped_chunks() -> Iterator[list[str]]:
     """Collect NLSQ's failed / unusable chunk warnings raised by this thread.
 
+    A nested capture takes the reports raised inside it.
+
     ``curve_fit_large``'s chunked engine returns a bare ``(popt, pcov)``; these
     warnings are its only report of chunks left out of the fit.
 
@@ -115,12 +121,16 @@ def capture_dropped_chunks() -> Iterator[list[str]]:
     with _capture_lock:
         if not _capture_sinks:
             _capture_undo.append(_hook_warnings())
+        outer = _capture_sinks.get(ident)
         _capture_sinks[ident] = found
     try:
         yield found
     finally:
         with _capture_lock:
-            del _capture_sinks[ident]
+            if outer is None:
+                del _capture_sinks[ident]
+            else:
+                _capture_sinks[ident] = outer
             if not _capture_sinks:
                 _capture_undo.pop()()
 
