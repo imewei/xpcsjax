@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.covariance import _inverse_normal_matrix, finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import count_residual_rows
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 from xpcsjax.optimization.nlsq.strategies.chunking import (
@@ -31,30 +31,6 @@ logger = get_logger(__name__)
 # Largest cosine between the residual and a Jacobian column that still counts as
 # first-order stationary (the same limit nlsq's streaming solver applies).
 _STATIONARY_COSINE = 1e-6
-
-
-def _inverse_normal_matrix(matrix: np.ndarray, count: int) -> np.ndarray | None:
-    """Invert ``JᵀJ`` accumulated over ``count`` rows, or None if it is rank-deficient.
-
-    The rank is judged on the unit-diagonal matrix, because parameter units
-    differ by many orders of magnitude.
-    """
-    n = matrix.shape[0]
-    col_scale = np.sqrt(np.abs(np.diag(matrix)))
-    col_scale[col_scale == 0.0] = 1.0
-    unit = matrix / np.outer(col_scale, col_scale)
-    if not np.all(np.isfinite(unit)):
-        return None
-    eigenvalues = np.linalg.eigvalsh(unit)
-    # Round-off in an exactly dependent matrix stays near eps. The margin grows
-    # as sqrt(count), the usual growth of summation error; a limit growing as
-    # count would reject well-identified fits on very large datasets.
-    # shortcut: JᵀJ resolves less than J does; use a blockwise QR of J if a fit
-    # ever needs more.
-    cutoff = np.finfo(np.float64).eps * np.sqrt(max(count, 1)) * n * eigenvalues[-1]
-    if not eigenvalues[0] > cutoff:
-        return None
-    return np.linalg.inv(unit) / np.outer(col_scale, col_scale)
 
 
 def _effective_param_count_for_ooc(

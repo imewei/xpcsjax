@@ -180,6 +180,16 @@ class NLSQNoObservationsError(NLSQOptimizationError):
     """
 
 
+class NLSQTimeAxisError(NLSQOptimizationError):
+    """The ``t1`` and ``t2`` columns hold different times.
+
+    Streaming indexes both columns into one time grid built from ``t1``, so
+    rows on a second axis would be moved or dropped. Not a ``ValueError``: the route turns that into
+    a stratified least-squares fit, and no handler between the strategy and the
+    caller may turn this into a fallback or a failed result.
+    """
+
+
 class EngineRouteDeclined(NotImplementedError):  # noqa: N818 - a routing signal, not an error
     """The two_component engine route deliberately does not handle this fit.
 
