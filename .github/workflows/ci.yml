@@ -99,7 +99,7 @@ jobs:
         with:
           enable-cache: true
       - name: Install Qt system libraries (headless PySide6)
-        # PySide6 (from the gui extra) links libEGL/libGL at
+        # PySide6 (a core dependency) links libEGL/libGL at
         # import time, which the bare ubuntu runner lacks -> pytest aborts with
         # `ImportError: libEGL.so.1`. The minimal runtime set lets Qt run under
         # the offscreen platform (QT_QPA_PLATFORM below).

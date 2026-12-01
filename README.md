@@ -44,9 +44,8 @@ Or use pip inside the same environment — or any other virtualenv (`venv`,
 pip install "xpcsjax[all]"
 ```
 
-For a minimal core install (NLSQ fitting only, no GUI), drop the extra:
-`uv pip install xpcsjax` or `pip install xpcsjax` — this already includes datashader-accelerated
-plotting. The `xpcsjax[gui]` extra adds the desktop workbench.
+Without the extra, `uv pip install xpcsjax` or `pip install xpcsjax` installs everything needed
+to run: fitting, datashader-accelerated plotting and the desktop workbench (PySide6, PyQtGraph).
 
 Python 3.12+ required, CPU-only in v0.1 (GPU support is v0.2+). Runtime dependencies are
 managed via `pyproject.toml` and mirror what the source `homodyne` package pins (versions
@@ -127,8 +126,8 @@ Exit codes: `0` converged · `2` ran but did **not** converge (outputs still wri
 plotting shortcuts. See the [CLI guide](docs/source/user_guide/cli.rst) for
 the full command reference.
 
-**Interactive workbench (GUI).** Needs the `gui` extra (`pip install "xpcsjax[gui]"`).
-Launch the PySide6 analysis workbench with:
+**Interactive workbench (GUI).** Installed with the package. Launch the PySide6 analysis
+workbench with:
 
 ```bash
 xpcsjax-gui      # or: xj-gui

@@ -58,6 +58,8 @@ REQUIRED_DEPENDENCIES: tuple[tuple[str, str, str], ...] = (
     ("datashader", "0.16", "datashader"),
     ("xarray", "2024.0", "xarray"),
     ("colorcet", "3.1", "colorcet"),
+    ("PySide6", "6.7", "PySide6"),
+    ("pyqtgraph", "0.13", "pyqtgraph"),
     ("packaging", "24.0", "packaging"),
 )
 
