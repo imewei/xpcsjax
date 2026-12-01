@@ -147,8 +147,8 @@ What the fit returns
   values. A kept warm start is ``"converged"`` only if the warm start itself
   converged. Values from the refinement step are ``"converged"`` only if that
   step converged; if it was not adopted, the global search's verdict applies.
-  A joint ``two_component`` result also needs the global search to have
-  converged.
+  A joint ``two_component`` fit that keeps the search's values also needs the
+  global search to have converged.
 * In ``laminar_flow`` and static fits, a search whose result has a higher
   chi-squared than its starting values is discarded: the starting values are
   returned, ``"failed"`` with ``quality_flag`` ``"poor"`` and no covariance,

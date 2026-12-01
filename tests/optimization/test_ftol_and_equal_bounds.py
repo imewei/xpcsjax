@@ -734,20 +734,28 @@ def test_sequential_held_covariance_needs_a_measurement(monkeypatch, measured):
 
 
 @pytest.mark.parametrize("sequential", [False, True], ids=["standard", "sequential"])
-def test_shear_transform_returns_the_held_value_exactly(sequential):
-    optimization = {"nlsq": {"shear_transforms": {"enable_gamma_dot_log": True}}}
+@pytest.mark.parametrize(
+    ("name", "value", "transform"),
+    [
+        ("gamma_dot_t0", 0.01, {"enable_gamma_dot_log": True}),  # exp(log(v)) is off by one ulp
+        ("beta", 0.1, {"enable_beta_centering": True, "beta_reference": 1e16}),  # gives 0.0
+    ],
+    ids=["gamma_log", "beta_centering"],
+)
+def test_a_shear_transform_leaves_a_held_value_alone(name, value, transform, sequential):
+    optimization = {"nlsq": {"shear_transforms": transform}}
     if sequential:
         optimization["stratification"] = {"force_sequential_fallback": True}
     extra = {
         "optimization": optimization,
-        "parameter_space": {"bounds": [{"name": "gamma_dot_t0", "min": 0.01, "max": 0.01}]},
+        "parameter_space": {"bounds": [{"name": name, "min": value, "max": value}]},
     }
     config = ConfigManager(config_override=base._config("laminar_flow", extra_top=extra))
 
     result = fit_nlsq_jax(base._synthetic_data("laminar_flow"), config, use_adapter=False)
 
     params = np.asarray(result.parameters).ravel()
-    index = base._physical_index(len(params), base._ALL_PHYSICAL_NAMES, "gamma_dot_t0")
+    index = base._physical_index(len(params), base._ALL_PHYSICAL_NAMES, name)
     assert (result.device_info.get("strategy") == "sequential_per_angle") is sequential
-    assert params[index] == 0.01  # exp(log(0.01)) is one ulp off
+    assert params[index] == value
     assert result.uncertainties[index] == 0.0

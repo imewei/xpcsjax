@@ -152,7 +152,7 @@ the rendered documentation.
   warm start kept over the search, or used to skip it, is `"converged"` only if
   it converged itself. Values from the CMA-ES refinement step are `"converged"`
   only if that step converged, even when the search before it did; a joint
-  `two_component` result needs both.
+  `two_component` fit that keeps the search's values needs both.
 - **A held parameter reports zero uncertainty everywhere** (#100). This covers
   `fixed_parameters`, `active_parameters` and equal bounds. `two_component`
   used to report `NaN` for it, and so did `laminar_flow` and static fits
@@ -163,8 +163,9 @@ the rendered documentation.
 - **Multi-start reports the free uncertainties when a value is held.** The zero
   variance of the held value used to turn the whole covariance into `NaN`.
 - **A held value stays exact** (#100). Averaging the one-angle-at-a-time
-  results could move it by about 1e-10, and the shear log transform by one
-  rounding step, both outside equal bounds. When no angle measured a
+  results could move it by about 1e-10, and a shear transform (log or
+  centering) rounded it during the solve. A held value is no longer
+  transformed. When no angle measured a
   covariance, that fit no longer shows zero covariance rows for held values.
 - **`two_component` with every physics parameter held and `per_angle_mode:
   constant` now raises.** Nothing is left to optimize; it used to end `"failed"`

@@ -910,6 +910,15 @@ class NLSQWrapper(NLSQAdapterBase):
             {"solver_settings": {"loss": loss_name}} if diagnostics_enabled else None
         )
         transform_cfg = parse_shear_transform_config(shear_transforms)
+        if resolved_physical is not None:
+            # A held value is never reparameterised: the round trip rounds it,
+            # and the solve would then run on the rounded value.
+            names, free = resolved_physical.physical_names, resolved_physical.free_mask
+            held = {name for name, is_free in zip(names, free, strict=True) if not is_free}
+            if held & {"gamma_dot_t0", "gamma_dot_0"}:
+                transform_cfg["enable_gamma_dot_log"] = False
+            if "beta" in held:
+                transform_cfg["enable_beta_centering"] = False
 
         # Step 0.5: Unified Memory-Based Strategy Selection
         # Uses pure memory estimation - no legacy point thresholds.
@@ -1084,11 +1093,9 @@ class NLSQWrapper(NLSQAdapterBase):
                 # at every FIXED physical position, mirroring the equivalent
                 # re-zero for the plain and out-of-core tiers above.
                 from xpcsjax.optimization.nlsq.parameter_utils import (
-                    pin_held_values,
                     zero_fixed_uncertainties,
                 )
 
-                seq_result.parameters = pin_held_values(seq_result.parameters, resolved_physical)
                 seq_result.uncertainties = zero_fixed_uncertainties(
                     seq_result.uncertainties, resolved_physical
                 )
@@ -2239,11 +2246,9 @@ class NLSQWrapper(NLSQAdapterBase):
         # position (physics is always the tail, per the layout contract above);
         # every other position keeps whatever the floor produced.
         from xpcsjax.optimization.nlsq.parameter_utils import (
-            pin_held_values,
             zero_fixed_uncertainties,
         )
 
-        result.parameters = pin_held_values(result.parameters, resolved_physical)
         result.uncertainties = zero_fixed_uncertainties(result.uncertainties, resolved_physical)
 
         # Anti-degeneracy: emit the SYMMETRIC top-level activation key set so the
