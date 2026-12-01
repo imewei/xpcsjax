@@ -1302,9 +1302,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py": {
-    "mtime": 1796160228.760131,
-    "seen": 1796161358.3670053,
-    "ast_hash": "3060f5dedf67bb5953faef0a60ac29b9",
+    "mtime": 1796162591.326443,
+    "seen": 1796162651.2481492,
+    "ast_hash": "d04a313f74a2b2aeaf4423388c4ae999",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/heterodyne_hybrid_streaming.py": {
@@ -4236,9 +4236,9 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_layer2_chunked.py": {
-    "mtime": 1796160263.4220955,
-    "seen": 1796161358.3663888,
-    "ast_hash": "5b70d92cabcc8c21d5bb1302e4cba14b",
+    "mtime": 1796162591.326443,
+    "seen": 1796162651.2476203,
+    "ast_hash": "e26e303d225c4af6181b021231e497b1",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming_chunked.py": {
