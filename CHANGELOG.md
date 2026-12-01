@@ -13,6 +13,8 @@ the rendered documentation.
 
 ### Changed
 
+- **`nlsq>=0.8.1` is now required** (from `>=0.7.6`): dropped-chunk detection
+  reads nlsq 0.8.1 internals.
 - **A very small `sigma` that varies is no longer treated as uniform.** The
   `laminar_flow` and static in-memory (including angle-stratified data), large and
   recovery solves dropped `sigma`
