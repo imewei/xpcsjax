@@ -12,7 +12,7 @@ from tests.optimization._heterodyne_fixtures import (
     make_synthetic_two_component,
 )
 from xpcsjax.config import ConfigManager
-from xpcsjax.config.heterodyne_parameter_space import HeterodyneParameterSpace
+from xpcsjax.config.heterodyne_parameter_space import ALL_PARAM_NAMES, HeterodyneParameterSpace
 from xpcsjax.optimization.nlsq import fit_nlsq
 from xpcsjax.optimization.nlsq import heterodyne_core as hc
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
@@ -325,3 +325,47 @@ def test_two_component_equal_bounds_conflicts_are_rejected(initial, match):
 
     with pytest.raises(ValueError, match=match):
         HeterodyneParameterSpace.from_config(raw)
+
+
+def test_sequential_average_keeps_a_held_value_exactly():
+    extra = {
+        "optimization": {
+            "max_iterations": 3,
+            "sequential": {"weighting": "uniform"},
+            "stratification": {"force_sequential_fallback": True},
+        },
+        "parameter_space": {"bounds": [{"name": "alpha", "min": _HELD_ALPHA, "max": _HELD_ALPHA}]},
+    }
+    config = ConfigManager(config_override=base._config("static_anisotropic", extra_top=extra))
+    data = base._synthetic_data("static_anisotropic", n_t=10, n_phi=1)
+
+    result = fit_nlsq_jax(data, config, use_adapter=False)
+
+    names = list(base._PHYSICAL_BY_MODE["static_anisotropic"])
+    index = len(result.parameters) - len(names) + names.index("alpha")
+    assert "Sequential" in str(result.recovery_actions)
+    assert result.parameters[index] == _HELD_ALPHA
+
+
+def _two_component_all_held(per_angle_mode):
+    raw, data = _two_component_config()
+    space = HeterodyneParameterSpace.from_config(raw)
+    raw.setdefault("initial_parameters", {})["fixed_parameters"] = {
+        name: float(space.values[name]) for name in ALL_PARAM_NAMES
+    }
+    nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
+    nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
+    return ConfigManager(config_override=raw), data
+
+
+def test_two_component_constant_mode_with_everything_held_is_an_error():
+    config, data = _two_component_all_held("constant")
+
+    with pytest.raises(ValueError, match="nothing left to optimize"):
+        fit_nlsq(data, config)
+
+
+def test_two_component_everything_held_still_fits_the_scaling():
+    config, data = _two_component_all_held("averaged")
+
+    assert fit_nlsq(data, config).convergence_status == "converged"

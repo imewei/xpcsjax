@@ -300,7 +300,9 @@ Both keys are **physical-parameter-only** and validated at fit time:
   than silently narrowing the free set to whatever names did match.
 * Leaving zero free physical parameters (``fixed_parameters``,
   ``active_parameters`` and equal bounds combined) raises ``ValueError`` in
-  ``laminar_flow`` and static modes — free at least one.
+  ``laminar_flow`` and static modes — free at least one. ``two_component``
+  accepts it and fits the scaling alone, except with ``per_angle_mode:
+  constant``, which holds the scaling too and raises ``ValueError``.
 
 See :doc:`/user_guide/troubleshooting` for the exact error text and how to
 diagnose each case.

@@ -144,6 +144,11 @@ the rendered documentation.
   `fixed_parameters` value that differs from the bounds is an error. In
   `two_component` such a parameter cannot take part in `tied_parameters`; a
   tied child with equal bounds used to be accepted, with its bounds ignored.
+- **A held value stays exact in the one-angle-at-a-time fit** (#100). Averaging
+  the angles' results could move it by about 1e-10, outside equal bounds.
+- **`two_component` with every physics parameter held and `per_angle_mode:
+  constant` now raises.** Nothing is left to optimize; it used to end `"failed"`
+  with `NaN` values. The other modes fit the scaling as before.
 - **A `sigma` grid shared by all angles weights every angle** (#94). A grid of
   shape `(n_t1, n_t2)` or `(1, n_t1, n_t2)` was accepted by the `laminar_flow`
   and static-mode fits and then misread: the stratified residuals weighted every

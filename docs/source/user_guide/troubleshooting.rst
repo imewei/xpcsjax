@@ -180,6 +180,10 @@ Symptom
    ValueError: 'alpha' has equal min/max bounds (-1), which fix it, but
    fixed_parameters gives -1.1. Make them agree.
 
+   ValueError: fixed_parameters/active_parameters/equal min and max bounds
+   leave nothing left to optimize: every physics parameter is fixed or
+   excluded, and per_angle_mode 'constant' also holds contrast and offset. [...]
+
 Cause
 ~~~~~
 
@@ -197,7 +201,9 @@ config-load time. Each message above corresponds to a distinct mistake:
 * ``fixed_parameters`` names a scaling parameter — this key is
   physical-parameter-only by design.
 * ``fixed_parameters``, ``active_parameters`` and equal bounds combine to
-  leave zero free physical parameters.
+  leave zero free physical parameters. In ``two_component`` this is an error
+  only with ``per_angle_mode: constant``; the other modes still fit the
+  scaling.
 * A parameter with equal ``min`` and ``max`` is given a different value in
   ``fixed_parameters``.
 
