@@ -156,3 +156,22 @@ def test_held_value_keeps_zero_uncertainty_when_the_hessian_is_singular(monkeypa
     assert np.all(pcov[index] == 0.0) and np.all(pcov[:, index] == 0.0)
     assert np.all(np.isnan(pcov[np.ix_(others, others)]))
     assert info["covariance_is_placeholder"] is True
+
+
+def test_first_derivatives_do_not_pay_for_the_penalty_hessian():
+    calls = []
+
+    def penalty(p, s):
+        calls.append(1)
+        return 0.1 * s * jnp.sum(p**2)
+
+    objective = ChunkedObjective(_term, _rows(), chunk_size=16, penalty=penalty)
+    params = jnp.array([0.2, 0.35, 0.5, 0.9, 1.05, 1.2, 0.7])
+    objective.value_and_grad(params, jnp.array([0.5, 1.0, 1.5]))
+    assert len(calls) == 1  # the loss callback differentiates the penalty once, not twice
+
+
+@pytest.mark.parametrize("chunk_size", [0, -1])
+def test_a_chunk_size_below_one_is_refused(chunk_size):
+    with pytest.raises(ValueError, match="chunk_size"):
+        ChunkedObjective(_term, _rows(), chunk_size=chunk_size)

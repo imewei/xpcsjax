@@ -50,6 +50,8 @@ class ChunkedObjective:
     ) -> None:
         self._rows = rows
         self._chunk_size = int(chunk_size)
+        if self._chunk_size < 1:
+            raise ValueError(f"chunk_size must be at least 1, got {chunk_size}")
         self._penalty = penalty
         if rows[0] is None:
             raise ValueError("rows[0] sets the number of rows and cannot be None")
@@ -69,15 +71,24 @@ class ChunkedObjective:
             rows = slice(start, start + self._chunk_size)
             yield jax.tree.map(lambda a, rows=rows: a[rows], self._rows)
 
-    def _penalized(self, params, total):
-        """Return ``F``, its gradient in ``z = (params, S)`` and its Hessian."""
-        n = params.shape[0]
+    def _total_loss(self, n):
+        """``F(z) = S + R(params, S)`` for ``z = (params, S)``, ``n`` parameters."""
+        penalty = self._penalty
 
         def total_loss(z):
-            return z[n] + self._penalty(z[:n], z[n])
+            return z[n] + penalty(z[:n], z[n])
 
+        return total_loss
+
+    def _penalized_first(self, params, total):
+        """Return ``F`` and its gradient in ``z = (params, S)``."""
+        return jax.value_and_grad(self._total_loss(params.shape[0]))(jnp.append(params, total))
+
+    def _penalized_second(self, params, total):
+        """Return the gradient and the Hessian of ``F`` in ``z = (params, S)``."""
+        total_loss = self._total_loss(params.shape[0])
         z = jnp.append(params, total)
-        return total_loss(z), jax.grad(total_loss)(z), jax.hessian(total_loss)(z)
+        return jax.grad(total_loss)(z), jax.hessian(total_loss)(z)
 
     # jaxopt's line search calls the loss with compilation disabled, and every
     # chunk would then run op by op (measured: 8.4 s per evaluation on 900,180
@@ -97,7 +108,7 @@ class ChunkedObjective:
             grad = grad + chunk_grad
         if self._penalty is None:
             return total, grad
-        value, dz, _ = self._penalized(params, total)
+        value, dz = self._penalized_first(params, total)
         n = params.shape[0]
         return value, dz[:n] + dz[n] * grad
 
@@ -119,7 +130,7 @@ class ChunkedObjective:
                 grad = grad + chunk_grad
         if self._penalty is None:
             return np.asarray(hess)
-        _, dz, ddz = self._penalized(params, total)
+        dz, ddz = self._penalized_second(params, total)
         # chain rule through S: F(params, S(params))
         jac = jnp.vstack([jnp.eye(n, dtype=params.dtype), grad[None, :]])
         return np.asarray(jac.T @ ddz @ jac + dz[n] * hess)
