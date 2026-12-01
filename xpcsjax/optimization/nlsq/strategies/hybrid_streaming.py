@@ -1470,7 +1470,7 @@ def fit_with_stratified_hybrid_streaming(
             # The FINAL L5 weights, evaluated chunk by chunk after the solve.
             H = objective.hessian(hier_result.x, _current_shear_weights())
         except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
-            logger.warning(f"Could not compute Hessian: {e}. Using identity placeholder.")
+            logger.warning(f"Could not compute Hessian: {e}. Using a NaN placeholder.")
             H = None
 
         covariance_is_placeholder = False

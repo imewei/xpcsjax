@@ -217,7 +217,8 @@ def _mostly_diagonal_rows():
     The public size gate counts every row; layer 2 drops the diagonal ones.
     """
     data = axes._flat_rows(shift=0.0)
-    # as package-built stratified data does; without them the result step cuts a chunk with a missing angle
+    # as package-built stratified data does; without them the result step cuts a chunk
+    # with a missing angle
     data["chunk_sizes"] = [100_200] * 9 + [98_400]
     moved = np.flatnonzero(data["t1_flat"] != data["t2_flat"])[5400:]
     data["t2_flat"][moved] = data["t1_flat"][moved]
@@ -230,7 +231,7 @@ def test_a_public_fit_compiles_nothing_larger_than_a_chunk(monkeypatch):
     real_jit = jax.jit
 
     class Recorded:
-        """A compiled function that notes the longest axis and the row count of each new input shape."""
+        """A compiled function that notes the longest axis and the row count of each new shape."""
 
         def __init__(self, compiled):
             self.compiled, self.seen = compiled, set()
