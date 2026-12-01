@@ -130,6 +130,10 @@ the rendered documentation.
 
 ### Fixed
 
+- **Streaming refuses `t1` and `t2` columns that hold different times** (#98). The
+  stratified streaming route built its time grid from `t1` alone, so such rows were
+  moved or dropped. It now raises `NLSQTimeAxisError`, which is not a `ValueError`,
+  with no fallback.
 - **A CMA-ES search that stagnates counts as converged** (#99). nlsq 0.8.1 ends
   such a search with `ftol` and counts it as converged; xpcsjax accepted only
   `xtol`, so those fits could read `failed` or `marginal`. They can now read

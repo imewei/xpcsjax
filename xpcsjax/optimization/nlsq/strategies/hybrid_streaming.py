@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from xpcsjax.optimization.exceptions import NLSQOptimizationError
+from xpcsjax.optimization.exceptions import NLSQOptimizationError, NLSQTimeAxisError
 from xpcsjax.optimization.nlsq.adaptive_regularization import (
     AdaptiveRegularizationConfig,
 )
@@ -514,10 +514,13 @@ def fit_with_stratified_hybrid_streaming(
         If ``AdaptiveHybridStreamingOptimizer`` is not available; on the
         whitened route (see Notes), also if a solver phase failed or the result
         is rejected (non-finite, or costlier than its start).
+    NLSQTimeAxisError
+        If the ``t1`` and ``t2`` columns hold different times, on every branch.
+        It is not a ``ValueError``, so the wrapper does not fall back.
     ValueError
         If the data or configuration cannot be used, e.g. off the whitened route
-        every point is on the diagonal, or on it ``t1`` and ``t2`` do not share
-        one time axis or ``sigma`` does not fit the data grid.
+        every point is on the diagonal, or on it two times lie within 1e-15 of
+        each other or ``sigma`` does not fit the data grid.
     NLSQNoObservationsError
         On the whitened route, if no row is left to fit, whether through the
         diagonal or ``sigma``. It is not one of the errors the wrapper's
@@ -544,6 +547,26 @@ def fit_with_stratified_hybrid_streaming(
         raise RuntimeError(
             "AdaptiveHybridStreamingOptimizer not available. "
             "Please upgrade NLSQ: pip install --upgrade nlsq"
+        )
+
+    # Every branch indexes t1 and t2 into one grid built from t1, so differing
+    # time sets would move or drop rows. This comes before the configuration is
+    # read: the route turns a ValueError into a stratified least-squares fit.
+    all_phi = []
+    all_t1 = []
+    all_t2 = []
+    if hasattr(stratified_data, "chunks"):
+        for chunk in stratified_data.chunks:
+            all_phi.extend(chunk.phi.tolist())
+            all_t1.extend(chunk.t1.tolist())
+            all_t2.extend(chunk.t2.tolist())
+    else:
+        all_phi = stratified_data.phi_flat.tolist()
+        all_t1 = stratified_data.t1_flat.tolist()
+        all_t2 = stratified_data.t2_flat.tolist()
+    if not np.array_equal(np.unique(all_t1), np.unique(all_t2)):
+        raise NLSQTimeAxisError(
+            "streaming needs one time axis for t1 and t2: they hold different times"
         )
 
     logger.info("Initializing NLSQ AdaptiveHybridStreamingOptimizer...")
@@ -904,19 +927,6 @@ def fit_with_stratified_hybrid_streaming(
     logger.debug(f"Global metadata: q={q}, L={L}, dt={dt}")
 
     # Extract unique values for theory computation
-    all_phi = []
-    all_t1 = []
-    all_t2 = []
-    if hasattr(stratified_data, "chunks"):
-        for chunk in stratified_data.chunks:
-            all_phi.extend(chunk.phi.tolist())
-            all_t1.extend(chunk.t1.tolist())
-            all_t2.extend(chunk.t2.tolist())
-    else:
-        all_phi = stratified_data.phi_flat.tolist()
-        all_t1 = stratified_data.t1_flat.tolist()
-        all_t2 = stratified_data.t2_flat.tolist()
-
     phi_unique = np.array(sorted(set(all_phi)))
     t1_unique = np.array(sorted(set(all_t1)))
     n_phi = len(phi_unique)
@@ -1056,9 +1066,7 @@ def fit_with_stratified_hybrid_streaming(
         y_data = stratified_data.g2_flat
 
     # Equal indices stand for the diagonal below, which needs one distinct time axis.
-    if whitened_route and not (
-        np.array_equal(t1_unique, np.unique(all_t2_data)) and np.all(np.diff(t1_unique) > 1e-15)
-    ):
+    if whitened_route and not np.all(np.diff(t1_unique) > 1e-15):
         raise ValueError("whitened streaming needs one time axis for t1 and t2")
 
     # Convert to indices (vectorized).
