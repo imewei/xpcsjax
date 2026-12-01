@@ -171,6 +171,15 @@ class StratifiedResidualFunctionJIT:
             self.n_real_points,
         ) = self._create_padded_arrays()
 
+        # Repeated angles: one sigma per row, padded like the data, used instead
+        # of a gather from the grid.
+        self.sigma_rows_padded: jnp.ndarray | None = None
+        sigma_rows = getattr(stratified_data, "sigma_rows", None)
+        if sigma_rows is not None:
+            padded = np.ones((self.n_chunks, self.max_chunk_size))
+            padded[np.asarray(self.mask)] = sigma_rows  # row-major = chunk order
+            self.sigma_rows_padded = jnp.asarray(padded)
+
         # Alias matching the sibling non-JIT StratifiedResidualFunction's
         # attribute name (strategies/residual.py). Downstream DOF/uncertainty
         # code (strategies/stratified_ls.py) duck-types on n_total_points via
@@ -333,6 +342,7 @@ class StratifiedResidualFunctionJIT:
         g2_obs_chunk: jnp.ndarray,
         mask_chunk: jnp.ndarray,
         params_all: jnp.ndarray,
+        sigma_rows_chunk: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
         """
         Compute residuals for a single padded chunk.
@@ -354,6 +364,8 @@ class StratifiedResidualFunctionJIT:
         params_all : jnp.ndarray
             All parameters ``[scaling_params, physical_params]``, or just
             ``[physical_params]`` when ``use_fixed_scaling=True``.
+        sigma_rows_chunk : jnp.ndarray, optional
+            One sigma per point (repeated angles); ``None`` gathers from the grid.
 
         Returns
         -------
@@ -494,7 +506,9 @@ class StratifiedResidualFunctionJIT:
             g2_theory_chunk = g2_theory_flat[flat_indices]
 
         # Get sigma values for chunk points
-        if self._sigma_is_unit:
+        if sigma_rows_chunk is not None:
+            sigma_chunk = sigma_rows_chunk
+        elif self._sigma_is_unit:
             sigma_chunk = jnp.ones_like(g2_obs_chunk)
         else:
             # _sigma_is_unit is False <=> sigma_jax was set from a real array in
@@ -540,10 +554,11 @@ class StratifiedResidualFunctionJIT:
         # JAX to retrace the vmap'd function on every optimizer iteration.
         if not hasattr(self, "_cached_chunk_vmap"):
             self._cached_chunk_vmap = jax.vmap(
-                lambda phi, t1, t2, g2, mask, p: self._compute_single_chunk_residuals(
-                    phi, t1, t2, g2, mask, p
+                lambda phi, t1, t2, g2, mask, p, sigma: self._compute_single_chunk_residuals(
+                    phi, t1, t2, g2, mask, p, sigma
                 ),
-                in_axes=(0, 0, 0, 0, 0, None),  # params (p) not batched
+                # params (p) not batched; sigma is batched only when it is per row
+                in_axes=(0, 0, 0, 0, 0, None, None if self.sigma_rows_padded is None else 0),
             )
 
         # Compute residuals for all chunks in parallel
@@ -554,6 +569,7 @@ class StratifiedResidualFunctionJIT:
             self.g2_padded,
             self.mask,
             params,
+            self.sigma_rows_padded,
         )  # Shape: (n_chunks, max_chunk_size)
 
         # Flatten residuals (padding is already masked to zero in _compute_single_chunk_residuals)

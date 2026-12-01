@@ -203,6 +203,26 @@ def full_sigma_grid(
     return grid
 
 
+def sigma_per_row(sigma: Any, phi: Any, *, n_t: int, n_t2: int) -> np.ndarray | None:
+    """Return one sigma per ``(phi, t1, t2)`` meshgrid row when an angle repeats.
+
+    A row carries only its angle's value, so it cannot find its own measurement's
+    slab in a grid indexed by sorted-unique angle. Sigma is taken per measurement
+    instead. ``None`` for unique angles (gather from the grid) or without sigma.
+
+    Raises
+    ------
+    ValueError
+        If sigma does not fit the grid.
+    """
+    phi = np.asarray(phi).ravel()
+    if sigma is None or np.unique(phi).size == phi.size:
+        return None
+    return np.ravel(
+        cast(np.ndarray, full_sigma_grid(sigma, None, n_phi=phi.size, n_t=n_t, n_t2=n_t2))
+    )
+
+
 def sigma_on_data_grid(sigma: Any, data_shape: tuple[int, ...]) -> np.ndarray:
     """Return sigma with the data's shape, keeping the caller's angle order.
 

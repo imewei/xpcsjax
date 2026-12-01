@@ -516,7 +516,8 @@ def fit_nlsq_jax(
         _sigma_arr = getattr(data, "sigma", None)
         if _sigma_arr is not None:
             _sigma_np = np.asarray(_sigma_arr)
-            _has_sigma = not np.allclose(_sigma_np, _sigma_np.flat[0])
+            # The wrapper's test for uniform sigma (wrapper.py).
+            _has_sigma = not np.isclose(_sigma_np.min(), _sigma_np.max(), atol=0.0)
         else:
             _has_sigma = False
         if _has_sigma or on_iteration is not None:
@@ -1495,6 +1496,7 @@ class _SingleFitWorker:
                 n_fev=result.iterations,
                 wall_time=time.perf_counter() - start_time,
                 covariance=result.covariance if hasattr(result, "covariance") else None,
+                recovery_actions=list(result.recovery_actions),
             )
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
             return SingleStartResult(

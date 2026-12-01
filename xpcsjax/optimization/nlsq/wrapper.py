@@ -159,6 +159,7 @@ from xpcsjax.optimization.nlsq.fallback_chain import (
     handle_nlsq_result,
 )
 from xpcsjax.optimization.nlsq.recovery import (
+    DROPPED_CHUNKS_NOTE,
     execute_with_recovery,
 )
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
@@ -200,6 +201,7 @@ from xpcsjax.optimization.nlsq.data_prep import (
     full_sigma_grid,
     rows_to_sorted_phi_index,
     sigma_in_sorted_phi_order,
+    sigma_per_row,
     sigma_on_data_grid,
 )
 from xpcsjax.optimization.nlsq.memory import (
@@ -1147,7 +1149,8 @@ class NLSQWrapper(NLSQAdapterBase):
         sigma_for_solver = self._prepare_sigma_data(stratified_data, n_data)
         if sigma_for_solver is not None:
             _sigma_min, _sigma_max = float(sigma_for_solver.min()), float(sigma_for_solver.max())
-            if np.isclose(_sigma_min, _sigma_max):
+            # Relative only: the default atol (1e-8) calls any tiny sigma uniform.
+            if np.isclose(_sigma_min, _sigma_max, atol=0.0):
                 sigma_for_solver = None
             else:
                 logger.info(
@@ -2220,6 +2223,7 @@ class NLSQWrapper(NLSQAdapterBase):
             n_params_effective=n_dof_effective,
             covariance_is_placeholder=_info_cov_placeholder(info),
             n_data_observed=n_data_observed,
+            dropped_chunks=info.get("dropped_chunks"),
         )
 
         # A fixed physical parameter's true covariance diagonal is exactly 0 --
@@ -2412,7 +2416,9 @@ class NLSQWrapper(NLSQAdapterBase):
         if sigma_raw is None:
             return None
 
-        if hasattr(data, "phi_flat"):
+        if getattr(data, "sigma_rows", None) is not None:
+            sigma_flat = data.sigma_rows  # repeated angles: already one per row
+        elif hasattr(data, "phi_flat"):
             # Stratified data: `sigma` is the full (n_phi, n_t1, n_t2) grid on
             # the ORIGINAL unique phi/t1/t2 axes (copied verbatim from the
             # source data — see StratifiedData.__init__), while phi_flat /
@@ -2627,6 +2633,7 @@ class NLSQWrapper(NLSQAdapterBase):
         stratification_start = time.perf_counter()
 
         # Apply stratification based on mode
+        indices = None
         if use_index_based:
             # Index-based stratification (zero-copy, ~1% memory overhead)
             logger.info("Using index-based stratification (zero-copy)")
@@ -2706,6 +2713,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 original_data: Any,
                 diagnostics: Any = None,
                 chunk_sizes: Any = None,
+                sigma_rows: np.ndarray | None = None,
             ) -> None:
                 # Store flattened stratified arrays
                 self.phi_flat = phi
@@ -2724,6 +2732,9 @@ class NLSQWrapper(NLSQAdapterBase):
                 # Copy critical metadata attributes from original data
                 # These are required for residual function computation
                 self.sigma = original_data.sigma  # Uncertainty/error bars (CRITICAL)
+                # One sigma per flat row when an angle repeats, else None. It
+                # replaces a gather from ``sigma`` wherever it is set.
+                self.sigma_rows = sigma_rows
                 self.q = original_data.q  # Wavevector magnitude (CRITICAL)
                 self.L = original_data.L  # Sample-detector distance (CRITICAL)
 
@@ -2792,6 +2803,14 @@ class NLSQWrapper(NLSQAdapterBase):
                 _end = _offset + _chunk_size
                 perm[_offset:_end] = _offset + rng.permutation(_chunk_size)
                 _offset = _end
+        # Repeated angles only: carry sigma through the same reordering as the rows.
+        sigma_rows = sigma_per_row(data.sigma, phi, n_t=t1.size, n_t2=t2.size)
+        if sigma_rows is not None:
+            if indices is None:  # full-copy branch: same row order as the indices
+                indices, _ = create_angle_stratified_indices(
+                    phi_flat, target_chunk_size=target_chunk_size
+                )
+            sigma_rows = sigma_rows[indices][perm]
         phi_stratified = phi_stratified[perm]
         t1_stratified = t1_stratified[perm]
         t2_stratified = t2_stratified[perm]
@@ -2809,6 +2828,7 @@ class NLSQWrapper(NLSQAdapterBase):
             data,  # Pass original data to copy metadata attributes
             diagnostics,
             chunk_sizes,  # CRITICAL FIX: Pass chunk sizes for boundary-aware re-chunking
+            sigma_rows,
         )
 
         logger.info(f"Stratification complete: {len(g2_stratified):,} points reorganized")
@@ -3096,6 +3116,13 @@ class NLSQWrapper(NLSQAdapterBase):
                     f"{non_positive:.0f} non-positive entries"
                 )
 
+        # Rows are the raw meshgrid; when an angle repeats each keeps its own sigma.
+        sigma_rows = (
+            None
+            if sigma_source is None
+            else sigma_per_row(sigma_source, phi, n_t=t1.size, n_t2=t2.size)
+        )
+
         q_value = float(getattr(data, "q", 1.0))
         L_value = float(getattr(data, "L", 1.0))
         dt_attr = getattr(data, "dt", None)
@@ -3174,6 +3201,7 @@ class NLSQWrapper(NLSQAdapterBase):
             t1_vals: np.ndarray,
             t2_vals: np.ndarray,
             g2_vals: np.ndarray,
+            row_sigma: np.ndarray | None = None,
         ) -> jnp.ndarray:
             """Residual function compatible with sequential optimization.
 
@@ -3244,8 +3272,12 @@ class NLSQWrapper(NLSQAdapterBase):
                     phi_idx, physical_params, contrast_params, offset_params
                 )
                 g2_model = g2_model.at[mask_idx].set(g2_grid[t1_indices[mask], t2_indices[mask]])
-                sigma_slice = sigma_array[phi_idx]
-                sigma_vals[mask] = sigma_slice[t1_indices[mask], t2_indices[mask]]
+                if row_sigma is None:
+                    sigma_slice = sigma_array[phi_idx]
+                    sigma_vals[mask] = sigma_slice[t1_indices[mask], t2_indices[mask]]
+
+            if row_sigma is not None:
+                sigma_vals = row_sigma
 
             return (g2_section - g2_model) / (sigma_vals + 1e-10)
 
@@ -3285,6 +3317,7 @@ class NLSQWrapper(NLSQAdapterBase):
             weighting=weighting,
             min_success_rate=min_success_rate,
             parameter_names=param_names,
+            sigma_rows=sigma_rows,
             **least_squares_kwargs,
         )
 
@@ -3311,7 +3344,9 @@ class NLSQWrapper(NLSQAdapterBase):
         # shear transform internally, matching optimize_per_angle_sequential's
         # contract) — passing combined_physical (already inverse-transformed
         # above) here would double-apply the transform (e.g. exp(exp(x))).
-        final_residuals = residual_func(combined_solver, phi_flat, t1_flat, t2_flat, g2_flat)
+        final_residuals = residual_func(
+            combined_solver, phi_flat, t1_flat, t2_flat, g2_flat, sigma_rows
+        )
         chi_squared = float(np.sum(final_residuals**2))
         n_data = len(phi_flat)
         # A fixed slot (lower == upper) is restored into the vector but was never
@@ -4008,6 +4043,7 @@ class NLSQWrapper(NLSQAdapterBase):
         anti_degeneracy_info: dict[str, Any] | None = None,
         covariance_is_placeholder: bool = False,
         n_data_observed: int | None = None,
+        dropped_chunks: list[str] | None = None,
     ) -> OptimizationResult:
         """Convert NLSQ output to OptimizationResult.
 
@@ -4045,6 +4081,11 @@ class NLSQWrapper(NLSQAdapterBase):
             these instead of ``n_data``, and a fit with no observed degrees of
             freedom reports ``NaN``, quality ``"unknown"`` and a placeholder
             covariance.
+        dropped_chunks : list of str, optional
+            NLSQ's reports of chunks it left out of the fit. Any report makes the
+            result ``"partial"`` (a ``"failed"`` one stays ``"failed"``), with
+            quality ``"unknown"``, a placeholder covariance and a note in
+            ``recovery_actions``.
 
         Returns
         -------
@@ -4063,7 +4104,9 @@ class NLSQWrapper(NLSQAdapterBase):
         n_params = n_params_effective if n_params_effective is not None else len(popt)
         degrees_of_freedom = (n_data if n_data_observed is None else n_data_observed) - n_params
         no_observed_dof = n_data_observed is not None and degrees_of_freedom <= 0
-        covariance_is_placeholder = covariance_is_placeholder or no_observed_dof
+        covariance_is_placeholder = (
+            covariance_is_placeholder or no_observed_dof or bool(dropped_chunks)
+        )
 
         # Covariance / uncertainties under the shared rule (see
         # _uncertainties_from_pcov): a strategy-flagged placeholder is all-NaN
@@ -4099,6 +4142,18 @@ class NLSQWrapper(NLSQAdapterBase):
             if _hit_max_nfev:
                 convergence_status = "max_iter"
 
+        if dropped_chunks:
+            get_logger(__name__).warning(
+                "NLSQ left chunks out of the fit; reporting it as not converged "
+                "with unknown uncertainties."
+            )
+            if convergence_status != "failed":
+                convergence_status = "partial"
+            recovery_actions = [
+                *(recovery_actions or []),
+                *(f"{DROPPED_CHUNKS_NOTE}: {message}" for message in dropped_chunks),
+            ]
+
         # Get device information
         devices = jax.devices()
         device_info = {
@@ -4114,7 +4169,9 @@ class NLSQWrapper(NLSQAdapterBase):
         )
 
         quality_flag = (
-            "unknown" if no_observed_dof else quality_flag_from_reduced_chi2(reduced_chi_squared)
+            "unknown"
+            if no_observed_dof or dropped_chunks
+            else quality_flag_from_reduced_chi2(reduced_chi_squared)
         )
 
         # Build enhanced streaming diagnostics. Batch-statistics enrichment

@@ -47,12 +47,12 @@ logger = get_logger(__name__)
 # ``result.diagnostics.get("convergence_reason")`` against this set rather
 # than trusting ``success`` alone.
 #
-# Verified against the pinned ``nlsq>=0.7.6,<1.0`` backend (nlsq/global_
-# optimization/cmaes_optimizer.py): ``CMAESOptimizer`` only ever assigns
-# ``"xtol"`` (step-size tolerance met — genuine convergence), ``"max_
-# generations"``, or ``"max_restarts"`` (both budget exhaustion, NOT
-# convergence); the dataclass default is ``"not_converged"``. There is no
-# ``cma``/pycma backend in this dependency tree to emit any other reason.
+# This set was written against nlsq before 0.8 (nlsq/global_optimization/
+# cmaes_optimizer.py), where ``CMAESOptimizer`` assigned ``"xtol"`` (step-size
+# tolerance met — genuine convergence), ``"max_generations"`` or
+# ``"max_restarts"`` (budget exhaustion, NOT convergence), with the default
+# ``"not_converged"``. nlsq 0.8.1, now the minimum, can also report ``"ftol"``
+# for a stagnated run, which is not listed here yet (issue #99).
 CMAES_CONVERGED_REASONS = frozenset({"xtol"})
 
 

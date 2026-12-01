@@ -252,6 +252,8 @@ class AngleSubset:
         Time 2 values
     g2_exp : np.ndarray
         Experimental g2 values
+    sigma : np.ndarray, optional
+        One sigma per point; passed to the residual function after ``g2`` when set
     """
 
     phi_angle: float
@@ -261,6 +263,12 @@ class AngleSubset:
     t1: np.ndarray
     t2: np.ndarray
     g2_exp: np.ndarray
+    sigma: np.ndarray | None = None
+
+    @property
+    def extra_residual_args(self) -> tuple[np.ndarray, ...]:
+        """Per-row arguments the residual function takes after ``g2``."""
+        return () if self.sigma is None else (self.sigma,)
 
 
 @dataclass
@@ -310,6 +318,7 @@ def _select_jacobian_sample(subset: AngleSubset, sample_size: int) -> dict[str, 
             "g2": subset.g2_exp,
             "scale": 1.0,
             "indices": slice(None),
+            "extra": subset.extra_residual_args,
         }
 
     idx: slice | np.ndarray
@@ -325,6 +334,7 @@ def _select_jacobian_sample(subset: AngleSubset, sample_size: int) -> dict[str, 
         "t1": subset.t1[idx],
         "t2": subset.t2[idx],
         "g2": subset.g2_exp[idx],
+        "extra": tuple(arr[idx] for arr in subset.extra_residual_args),
         "scale": scale,
         "indices": idx,
         "size": size,
@@ -341,7 +351,9 @@ def _estimate_initial_jacobian_norms(
         return None
 
     def sample_residual_vector(p: np.ndarray) -> np.ndarray:
-        return residual_func(p, sample["phi"], sample["t1"], sample["t2"], sample["g2"])
+        return residual_func(
+            p, sample["phi"], sample["t1"], sample["t2"], sample["g2"], *sample.get("extra", ())
+        )
 
     try:
         jac = _jax_jacobian(sample_residual_vector, params)
@@ -392,6 +404,7 @@ def split_data_by_angle(
     t2: np.ndarray,
     g2_exp: np.ndarray,
     min_points_per_angle: int = 10,
+    sigma_rows: np.ndarray | None = None,
 ) -> list[AngleSubset]:
     """Split dataset into per-angle subsets.
 
@@ -407,6 +420,8 @@ def split_data_by_angle(
         Experimental g2 values (flattened)
     min_points_per_angle : int, optional
         Minimum points required per angle, default: 10
+    sigma_rows : np.ndarray, optional
+        One sigma per point, split with the other arrays
 
     Returns
     -------
@@ -468,6 +483,7 @@ def split_data_by_angle(
             t1=t1_np[indices],
             t2=t2_np[indices],
             g2_exp=g2_np[indices],
+            sigma=None if sigma_rows is None else np.asarray(sigma_rows)[indices],
         )
 
         subsets.append(subset)
@@ -559,7 +575,14 @@ def optimize_single_angle(
         # already known and needs no solve.
         if initial_params.shape[0] == 0:
             residuals_at_fixed = np.asarray(
-                residual_func(initial_params, subset.phi, subset.t1, subset.t2, subset.g2_exp)
+                residual_func(
+                    initial_params,
+                    subset.phi,
+                    subset.t1,
+                    subset.t2,
+                    subset.g2_exp,
+                    *subset.extra_residual_args,
+                )
             )
             success = bool(np.all(np.isfinite(residuals_at_fixed)))
             cost = float(0.5 * np.sum(residuals_at_fixed**2)) if success else np.inf
@@ -600,7 +623,14 @@ def optimize_single_angle(
         # the JAX flavor, not numpy.
         def residuals(params: np.ndarray) -> jnp.ndarray:
             return jnp.asarray(
-                residual_func(params, subset.phi, subset.t1, subset.t2, subset.g2_exp)
+                residual_func(
+                    params,
+                    subset.phi,
+                    subset.t1,
+                    subset.t2,
+                    subset.g2_exp,
+                    *subset.extra_residual_args,
+                )
             )
 
         # Get NLSQ engine and run optimization
@@ -855,6 +885,7 @@ def optimize_per_angle_sequential(
     weighting: str = "inverse_variance",
     min_success_rate: float = 0.5,
     parameter_names: Sequence[str] | None = None,
+    sigma_rows: np.ndarray | None = None,
     **optimizer_kwargs,
 ) -> SequentialResult:
     """Optimize parameters sequentially for each phi angle.
@@ -883,6 +914,10 @@ def optimize_per_angle_sequential(
         Minimum fraction of angles that must converge (0.0-1.0), default: 0.5
     parameter_names : Sequence[str], optional
         Parameter ordering used to align per-parameter kwargs (e.g., x_scale)
+    sigma_rows : np.ndarray, optional
+        One sigma per point, for data whose rows cannot find their sigma by
+        value (repeated angles). Each angle's share is passed to
+        ``residual_func`` after ``g2``.
     **optimizer_kwargs
         Additional arguments passed to NLSQ LeastSquares.least_squares
 
@@ -934,7 +969,7 @@ def optimize_per_angle_sequential(
     )
 
     # Split data by angle
-    subsets = split_data_by_angle(phi, t1, t2, g2_exp)
+    subsets = split_data_by_angle(phi, t1, t2, g2_exp, sigma_rows=sigma_rows)
 
     # Strip fixed parameters (lower == upper) before passing to TRF solver
     lower_bounds, upper_bounds = bounds

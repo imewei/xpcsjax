@@ -10,8 +10,11 @@ This module provides:
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import logging
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -45,6 +48,114 @@ def safe_uncertainties_from_pcov(pcov: np.ndarray, n_params: int) -> np.ndarray:
             "variances; reporting NaN uncertainty there."
         )
     return np.where(ok, np.sqrt(np.clip(diag, 0.0, None)), np.nan)
+
+
+DROPPED_CHUNKS_NOTE = "nlsq_dropped_chunks"  # prefix of the recovery_actions entries
+_FINALIZE = "_finalize_chunked_results"  # nlsq 0.8.1, LargeDatasetFitter
+_wrap_lock = threading.Lock()
+_capture = threading.local()  # .sink: the calling thread's open capture
+
+
+class NLSQInternalsError(Exception):
+    """NLSQ lacks the internals that dropped-chunk detection reads.
+
+    Not a ``ValueError`` or ``RuntimeError``: the recovery and fallback loops
+    must not retry it.
+    """
+
+
+class _Sink(list[str]):
+    error: NLSQInternalsError | None = None
+
+
+def _internals_error(what: str) -> NLSQInternalsError:
+    return NLSQInternalsError(
+        f"Cannot detect dropped chunks: {what}. xpcsjax reads internals of nlsq 0.8.1 "
+        f"(LargeDatasetFitter.{_FINALIZE}); install that version."
+    )
+
+
+def _chunk_reports(fitter: Any, result: Any) -> list[str]:
+    """List the two ways NLSQ leaves chunks out of a finalised chunked fit."""
+    chunks = result["chunk_results"]
+    failed = [chunk for chunk in chunks if not chunk.get("success")]
+    n_unusable = fitter._n_unusable_cov_chunks
+    reports = []
+    if failed:
+        reports.append(
+            f"{len(failed)} of {len(chunks)} chunks failed and were dropped from the fit "
+            f"({sum(chunk.get('n_points', 0) for chunk in failed)} points; indices "
+            f"{[chunk.get('chunk_idx') for chunk in failed]}); "
+            "the result uses the remaining data only."
+        )
+    if n_unusable:
+        reports.append(
+            f"{n_unusable} of {result['n_chunks']} chunks had unusable covariance and "
+            "were excluded from the precision-weighted combination."
+        )
+    return reports
+
+
+def _wrap_chunk_finalize() -> None:
+    """Install, once and for good, the wrap that reports dropped chunks."""
+    try:
+        from nlsq.streaming.large_dataset import LargeDatasetFitter
+
+        original = getattr(LargeDatasetFitter, _FINALIZE)
+    except (ImportError, AttributeError) as exc:
+        raise _internals_error(str(exc)) from exc
+    if getattr(original, "_xpcsjax_reports_chunks", False):
+        return
+
+    @functools.wraps(original)
+    def finalize(self: Any, *args: Any, **kwargs: Any) -> Any:
+        sink = getattr(_capture, "sink", None)
+        if sink is not None and not hasattr(self, "_n_unusable_cov_chunks"):
+            # The original would raise inside NLSQ, which swallows it.
+            sink.error = _internals_error("_n_unusable_cov_chunks is missing")
+        result = original(self, *args, **kwargs)
+        if sink is not None:
+            try:
+                sink.extend(_chunk_reports(self, result))
+            except (AttributeError, KeyError, TypeError) as exc:
+                # NLSQ catches whatever is raised here and returns a failed fit,
+                # which would be retried: capture_dropped_chunks raises it instead.
+                sink.error = _internals_error(f"{type(exc).__name__}: {exc}")
+        return result
+
+    finalize._xpcsjax_reports_chunks = True  # type: ignore[attr-defined]
+    setattr(LargeDatasetFitter, _FINALIZE, finalize)
+
+
+@contextlib.contextmanager
+def capture_dropped_chunks() -> Iterator[list[str]]:
+    """Collect the chunks NLSQ leaves out of a chunked fit run by this thread.
+
+    ``curve_fit_large``'s chunked engine returns a bare ``(popt, pcov)``, so the
+    counts are read where NLSQ finalises the chunked result, which it does on the
+    calling thread. A nested capture takes the reports of the fits run inside it.
+
+    Raises
+    ------
+    NLSQInternalsError
+        If NLSQ no longer has the internals read here. It replaces an exception
+        raised by the body, which becomes its cause.
+    """
+    with _wrap_lock:
+        _wrap_chunk_finalize()
+    found = _Sink()
+    outer = getattr(_capture, "sink", None)
+    _capture.sink = found
+    try:
+        yield found
+    except Exception as exc:
+        if found.error is not None:
+            raise found.error from exc
+        raise
+    finally:
+        _capture.sink = outer
+    if found.error is not None:
+        raise found.error
 
 
 def execute_with_recovery(
@@ -207,22 +318,25 @@ def execute_with_recovery(
                     # only a bare numeric scalar needs conversion.
                     x_scale_large = x_scale_value
 
-                result = curve_fit_large_fn(
-                    residual_fn,
-                    xdata,
-                    ydata,
-                    p0=current_params.tolist(),
-                    sigma=sigma,
-                    bounds=bounds,
-                    loss=loss_name,
-                    x_scale=x_scale_large,
-                    verbose=2,
-                    show_progress=show_progress,
-                    stability="auto",
-                    **_tol_kwargs,
-                )
+                with capture_dropped_chunks() as dropped_chunks:
+                    result = curve_fit_large_fn(
+                        residual_fn,
+                        xdata,
+                        ydata,
+                        p0=current_params.tolist(),
+                        sigma=sigma,
+                        bounds=bounds,
+                        loss=loss_name,
+                        x_scale=x_scale_large,
+                        verbose=2,
+                        show_progress=show_progress,
+                        stability="auto",
+                        **_tol_kwargs,
+                    )
                 popt, pcov, info = handle_nlsq_result_fn(result, OptimizationStrategy.LARGE)
                 info["initial_cost"] = initial_cost
+                if dropped_chunks:
+                    info["dropped_chunks"] = list(dropped_chunks)
             else:
                 x_scale_array = np.abs(current_params) + 1e-3
 

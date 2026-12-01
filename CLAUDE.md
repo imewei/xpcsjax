@@ -102,7 +102,7 @@ If you need to add or amend these flags, do it **inside `xpcsjax/__init__.py` on
 
 ### NLSQ engine: xpcsjax owns strategy, NLSQ owns the trust-region solve
 
-The split with the upstream NLSQ library (`nlsq>=0.7.6`) is:
+The split with the upstream NLSQ library (`nlsq>=0.8.1`) is:
 
 - **NLSQ owns:** `CurveFit` JIT cache, `curve_fit()`, the trust-region (Levenberg-Marquardt) solve. `WorkflowSelector` was removed in NLSQ v0.6.0 — do **not** call it.
 - **xpcsjax owns:** memory-aware strategy routing (`select_nlsq_strategy`), the 5-layer anti-degeneracy controller (`anti_degeneracy_controller.py`), CMA-ES escape (config-gated — homodyne additionally requires the parameter bounds' scale ratio to exceed a static threshold; heterodyne's flat `enable_cmaes` is flag-only — decided before the solve runs, never a runtime auto-trigger), LHS multistart, bounds + parameter transforms, angle-stratified chunking for large datasets, and shear-weighting.
@@ -121,7 +121,7 @@ The 5 anti-degeneracy layers, in order:
 | L4 | Gradient Collapse Monitoring | `gradient_monitor.py` | all |
 | L5 | Shear-Sensitivity Weighting | `shear_weighting.py` | `laminar_flow` only |
 
-Layer gating has two orthogonal axes: **model-lineage gating** (via `_LAYER_GATES` in `anti_degeneracy_controller.py`) and **per-angle mode gating** (via `per_angle_mode_actual` resolution). Layers absent from `_LAYER_GATES` are default-active for all analysis modes; only L5 is model-lineage-gated. L5 up-weights data near the flow direction φ0 to exploit the shear-sensitivity peak, which exists only when the kernel has a shear rate — so L5 is active for `laminar_flow` **only**. The static modes (`static_anisotropic`, `static_isotropic`) have no flow direction and `two_component` (heterodyne) has no shear rate, so L5 short-circuits for all of them.
+Layer gating has two orthogonal axes: **model-lineage gating** (via `_LAYER_GATES` in `anti_degeneracy_controller.py`) and **per-angle mode gating** (via `per_angle_mode_actual` resolution). Layers absent from `_LAYER_GATES` are default-active for all analysis modes; only L5 is model-lineage-gated. L5 up-weights data near the flow direction φ0 to exploit the shear-sensitivity peak, which exists only when the kernel has a shear rate — so L5 is active for `laminar_flow` **only**. The static modes (`static_anisotropic`, `static_isotropic`) have no flow direction and `two_component` (heterodyne) has no shear rate, so L5 short-circuits for all of them. Not applied on whitened `laminar_flow` streaming (`averaged`/`constant`); diagnostics report `laminar_flow_inactive`.
 
 **L2's per-angle mode gate (2026-08-09, #50):** The `HierarchicalOptimizer` class is *constructed* only when `per_angle_mode_actual == "individual"` (see `anti_degeneracy_controller.py:465`). For `averaged` and `constant` modes, the L2 setup banner fires when `hierarchical_enable` is configured (to maintain the "configured-not-executed" log parity contract), but `self.hierarchical` stays `None` and the `.fit()` call is never safe. Callers must check `use_hierarchical` or `l2_applicable` before invoking L2. The heterodyne hybrid-streaming path documents an equivalent gate at "L2 (`HierarchicalOptimizer`) gated to `individual`/`fourier`" below; the laminar standard in-memory path runs no L2 at all regardless (see the "Gap A is NOT a parity gap" note further down).
 

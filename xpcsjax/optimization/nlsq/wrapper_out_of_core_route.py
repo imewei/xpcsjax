@@ -134,6 +134,8 @@ def run_out_of_core_route(
             # covariance the same way). Those fitted slots are degrees of freedom.
             n_params_effective = None
     dof = n_params_effective if n_params_effective is not None else len(popt)
+    # The strategy's count (fixed parameters removed) is the one its covariance used.
+    dof = info.get("n_params_effective", dof)
     # laminar_flow counts the rows that carry a residual, as the covariance does.
     n_observed = info.get("n_observed") if analysis_mode == AnalysisMode.LAMINAR_FLOW else None
     no_observed_dof = n_observed is not None and n_observed <= dof
