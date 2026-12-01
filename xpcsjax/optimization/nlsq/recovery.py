@@ -11,15 +11,13 @@ This module provides:
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
-import re
 import threading
-import warnings
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
-from nlsq.result.optimize_warning import OptimizeWarning
 
 from xpcsjax.optimization.nlsq.covariance import _rho
 from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
@@ -52,87 +50,104 @@ def safe_uncertainties_from_pcov(pcov: np.ndarray, n_params: int) -> np.ndarray:
     return np.where(ok, np.sqrt(np.clip(diag, 0.0, None)), np.nan)
 
 
-# The two warnings of nlsq 0.8.1's LargeDatasetFitter._finalize_chunked_results.
-_DROPPED_CHUNKS = r"\d+ of \d+ chunks (?:failed and were dropped|had unusable covariance)"
 DROPPED_CHUNKS_NOTE = "nlsq_dropped_chunks"  # prefix of the recovery_actions entries
-_capture_lock = threading.Lock()
-_capture_sinks: dict[int, list[str]] = {}  # thread ident -> that thread's messages
-_capture_undo: list[Callable[[], None]] = []
+_FINALIZE = "_finalize_chunked_results"  # nlsq 0.8.1, LargeDatasetFitter
+_wrap_lock = threading.Lock()
+_capture = threading.local()  # .sink: the calling thread's open capture
 
 
-def _hook_warnings() -> Callable[[], None]:
-    """Route the dropped-chunk warnings to their thread's sink; return the undo."""
-    previous = warnings.showwarning
-    # Another thread's catch_warnings can put a closed capture's hook back: replace
-    # it, so one report is not recorded twice.
-    previous = getattr(previous, "_dropped_chunk_previous", previous)
+class NLSQInternalsError(Exception):
+    """NLSQ lacks the internals that dropped-chunk detection reads.
 
-    def show(
-        message: Any,
-        category: Any,
-        filename: str,
-        lineno: int,
-        file: Any = None,
-        line: str | None = None,
-    ) -> None:
-        sink = _capture_sinks.get(threading.get_ident())
-        if (
-            sink is not None
-            and issubclass(category, OptimizeWarning)
-            and re.match(_DROPPED_CHUNKS, str(message))
-        ):
-            sink.append(str(message))
-        previous(message, category, filename, lineno, file, line)
+    Not a ``ValueError`` or ``RuntimeError``: the recovery and fallback loops
+    must not retry it.
+    """
 
-    # "always": neither an "ignore" filter nor the once-per-location registry may
-    # eat these two messages. No other warning is affected.
-    warnings.filterwarnings("always", message=_DROPPED_CHUNKS, category=OptimizeWarning)
-    entry = warnings.filters[0]
-    show._dropped_chunk_previous = previous  # type: ignore[attr-defined]
-    warnings.showwarning = show
 
-    def undo() -> None:
-        if warnings.showwarning is show:
-            warnings.showwarning = previous
-        if entry in warnings.filters:
-            warnings.filters.remove(entry)  # type: ignore[attr-defined]
-            warnings._filters_mutated()  # type: ignore[attr-defined]
+class _Sink(list[str]):
+    error: NLSQInternalsError | None = None
 
-    return undo
+
+def _internals_error(what: str) -> NLSQInternalsError:
+    return NLSQInternalsError(
+        f"Cannot detect dropped chunks: {what}. xpcsjax reads internals of nlsq 0.8.1 "
+        f"(LargeDatasetFitter.{_FINALIZE}); install that version."
+    )
+
+
+def _chunk_reports(fitter: Any, result: Any) -> list[str]:
+    """List the two ways NLSQ leaves chunks out of a finalised chunked fit."""
+    chunks = result["chunk_results"]
+    failed = [chunk for chunk in chunks if not chunk.get("success")]
+    n_unusable = fitter._n_unusable_cov_chunks
+    reports = []
+    if failed:
+        reports.append(
+            f"{len(failed)} of {len(chunks)} chunks failed and were dropped from the fit "
+            f"({sum(chunk.get('n_points', 0) for chunk in failed)} points; indices "
+            f"{[chunk.get('chunk_idx') for chunk in failed]}); "
+            "the result uses the remaining data only."
+        )
+    if n_unusable:
+        reports.append(
+            f"{n_unusable} of {result['n_chunks']} chunks had unusable covariance and "
+            "were excluded from the precision-weighted combination."
+        )
+    return reports
+
+
+def _wrap_chunk_finalize() -> None:
+    """Install, once and for good, the wrap that reports dropped chunks."""
+    try:
+        from nlsq.streaming.large_dataset import LargeDatasetFitter
+
+        original = getattr(LargeDatasetFitter, _FINALIZE)
+    except (ImportError, AttributeError) as exc:
+        raise _internals_error(str(exc)) from exc
+    if getattr(original, "_xpcsjax_reports_chunks", False):
+        return
+
+    @functools.wraps(original)
+    def finalize(self: Any, *args: Any, **kwargs: Any) -> Any:
+        result = original(self, *args, **kwargs)
+        sink = getattr(_capture, "sink", None)
+        if sink is not None:
+            try:
+                sink.extend(_chunk_reports(self, result))
+            except (AttributeError, KeyError, TypeError) as exc:
+                # NLSQ catches whatever is raised here and returns a failed fit,
+                # which would be retried: capture_dropped_chunks raises it instead.
+                sink.error = _internals_error(f"{type(exc).__name__}: {exc}")
+        return result
+
+    finalize._xpcsjax_reports_chunks = True  # type: ignore[attr-defined]
+    setattr(LargeDatasetFitter, _FINALIZE, finalize)
 
 
 @contextlib.contextmanager
 def capture_dropped_chunks() -> Iterator[list[str]]:
-    """Collect NLSQ's failed / unusable chunk warnings raised by this thread.
+    """Collect the chunks NLSQ leaves out of a chunked fit run by this thread.
 
-    A nested capture takes the reports raised inside it.
+    ``curve_fit_large``'s chunked engine returns a bare ``(popt, pcov)``, so the
+    counts are read where NLSQ finalises the chunked result, which it does on the
+    calling thread. A nested capture takes the reports of the fits run inside it.
 
-    ``curve_fit_large``'s chunked engine returns a bare ``(popt, pcov)``; these
-    warnings are its only report of chunks left out of the fit.
-
-    shortcut: warning state is process-global, so a ``warnings.catch_warnings``
-    block that another thread leaves during the solve (or Python's opt-in
-    context-aware warnings) can remove the hook and the drop goes unseen; one
-    entered during a capture and left after it puts the hook and its filter back
-    until the next capture ends. Revisit when nlsq returns its chunk diagnostics.
+    Raises
+    ------
+    NLSQInternalsError
+        If NLSQ no longer has the internals read here.
     """
-    found: list[str] = []
-    ident = threading.get_ident()
-    with _capture_lock:
-        if not _capture_sinks:
-            _capture_undo.append(_hook_warnings())
-        outer = _capture_sinks.get(ident)
-        _capture_sinks[ident] = found
+    with _wrap_lock:
+        _wrap_chunk_finalize()
+    found = _Sink()
+    outer = getattr(_capture, "sink", None)
+    _capture.sink = found
     try:
         yield found
     finally:
-        with _capture_lock:
-            if outer is None:
-                del _capture_sinks[ident]
-            else:
-                _capture_sinks[ident] = outer
-            if not _capture_sinks:
-                _capture_undo.pop()()
+        _capture.sink = outer
+    if found.error is not None:
+        raise found.error
 
 
 def execute_with_recovery(
@@ -313,7 +328,7 @@ def execute_with_recovery(
                 popt, pcov, info = handle_nlsq_result_fn(result, OptimizationStrategy.LARGE)
                 info["initial_cost"] = initial_cost
                 if dropped_chunks:
-                    info["dropped_chunks"] = dropped_chunks
+                    info["dropped_chunks"] = list(dropped_chunks)
             else:
                 x_scale_array = np.abs(current_params) + 1e-3
 

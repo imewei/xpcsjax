@@ -1,5 +1,6 @@
 """Parameter counts, per-row sigma, dropped chunks, the time step and sigma uniformity."""
 
+import inspect
 import logging
 import threading
 import time
@@ -7,10 +8,13 @@ import types
 import warnings
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
-from nlsq import CurveFit
+from nlsq import CurveFit, curve_fit_large
 from nlsq.result.optimize_warning import OptimizeWarning
+from nlsq.streaming.large_dataset import LargeDatasetFitter
+from nlsq.streaming.specs import Chunked
 
 from tests.optimization import _hybrid_streaming_fixtures as small
 from tests.optimization.test_fixed_parameters_integration import (
@@ -31,6 +35,7 @@ from tests.optimization.test_observed_row_count import (
 from xpcsjax.config import ConfigManager
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.optimization.nlsq import core as core_module
+from xpcsjax.optimization.nlsq import recovery
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
 from xpcsjax.optimization.nlsq.multistart import (
@@ -424,46 +429,214 @@ def test_chunked_fit_without_a_drop_is_unchanged(monkeypatch):
     assert not [a for a in result.recovery_actions if a.startswith("nlsq_dropped_chunks")]
 
 
-def test_dropped_chunk_capture_is_per_thread_and_forwards():
-    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
+def _small_chunked_fit(**kwargs):
+    """400 rows in 4 chunks through NLSQ's real chunked engine; row 0 is x == 0."""
+    x = np.arange(400) / 100.0
+    return curve_fit_large(
+        lambda x, a, b: a * jnp.exp(-b * x),
+        x,
+        2.0 * np.exp(-1.3 * x),
+        p0=[1.0, 1.0],
+        strategy=Chunked(chunk_size=_CHUNK),
+        **kwargs,
+    )
 
-    drop = "1 of 4 chunks failed and were dropped from the fit"
+
+_FAILED = (
+    "1 of 4 chunks failed and were dropped from the fit (100 points; indices [0]); "
+    "the result uses the remaining data only."
+)
+_UNUSABLE = (
+    "1 of 4 chunks had unusable covariance and were excluded from the "
+    "precision-weighted combination."
+)
+
+
+@pytest.mark.parametrize("show_progress", [False, True])
+def test_chunks_are_finalised_on_the_calling_thread(monkeypatch, show_progress):
+    final = inspect.unwrap(LargeDatasetFitter._finalize_chunked_results)
+    threads = []
+
+    def spy(self, *args, **kwargs):
+        threads.append(threading.get_ident())
+        return final(self, *args, **kwargs)
+
+    monkeypatch.setattr(LargeDatasetFitter, "_finalize_chunked_results", spy)
+    _break_chunk(monkeypatch, "failed")
+    with recovery.capture_dropped_chunks() as found:
+        _small_chunked_fit(show_progress=show_progress)
+
+    assert threads == [threading.get_ident()]
+    assert found == [_FAILED]
+
+
+def test_nested_captures_keep_their_own_reports(monkeypatch):
+    def broken(fault):
+        with monkeypatch.context() as patch:
+            _break_chunk(patch, fault)
+            _small_chunked_fit()
+
+    with recovery.capture_dropped_chunks() as outer:
+        broken("failed")
+        with recovery.capture_dropped_chunks() as inner:
+            broken("unusable")
+        broken("failed")
+
+    assert inner == [_UNUSABLE]
+    assert outer == [_FAILED, _FAILED]
+
+
+def test_dropped_chunk_capture_is_per_thread(monkeypatch):
+    original = CurveFit.curve_fit
     barrier = threading.Barrier(2, timeout=60)
     found = {}
 
-    def run(name, message):
-        with capture_dropped_chunks() as sink:
-            barrier.wait()
-            if message:
-                # Twice from one line: the once-per-location registry must not eat it.
-                for _ in range(2):
-                    warnings.warn(message, OptimizeWarning, stacklevel=1)
-            barrier.wait()
-        found[name] = sink
+    def chunk_fit(self, f, x, y, *args, **kwargs):
+        if threading.current_thread().name == "dropping" and 0 in np.asarray(x):
+            raise RuntimeError("injected chunk failure")
+        return original(self, f, x, y, *args, **kwargs)
 
-    before = (list(warnings.filters), warnings.showwarning)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.filterwarnings("always", category=UserWarning)
-        warnings.simplefilter("ignore", OptimizeWarning)  # a UserWarning subclass: set last
-        inside = (list(warnings.filters), warnings.showwarning)
-        threads = [
-            threading.Thread(target=run, args=("dropping", drop)),
-            threading.Thread(target=run, args=("clean", None)),
-        ]
-        for thread in threads:
+    monkeypatch.setattr(CurveFit, "curve_fit", chunk_fit)
+
+    def run():
+        with recovery.capture_dropped_chunks() as sink:
+            barrier.wait()
+            _small_chunked_fit()
+            barrier.wait()
+        found[threading.current_thread().name] = sink
+
+    threads = [threading.Thread(target=run, name=name) for name in ("dropping", "clean")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=120)
+
+    assert found == {"dropping": [_FAILED], "clean": []}
+
+
+def test_dropped_chunk_is_seen_through_another_threads_warning_scope(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def other():
+        with warnings.catch_warnings(record=True):
+            entered.set()
+            release.wait(timeout=60)
+
+    thread = threading.Thread(target=other)
+    _break_chunk(monkeypatch, "failed")
+    broken = CurveFit.curve_fit
+
+    def chunk_fit(self, *args, **kwargs):
+        if not entered.is_set():  # the other thread's block opens during the solve
             thread.start()
-        for thread in threads:
-            thread.join()
-        assert (list(warnings.filters), warnings.showwarning) == inside
-        with capture_dropped_chunks() as sink:
-            warnings.warn("something else", UserWarning, stacklevel=1)
-            warnings.warn("another optimize warning", OptimizeWarning, stacklevel=1)
-    assert found == {"dropping": [drop, drop], "clean": []}
+            assert entered.wait(timeout=60)
+        return broken(self, *args, **kwargs)
+
+    monkeypatch.setattr(CurveFit, "curve_fit", chunk_fit)
+    try:
+        with recovery.capture_dropped_chunks() as found:
+            _small_chunked_fit()
+    finally:
+        release.set()
+        thread.join(timeout=60)
+
+    assert found == [_FAILED]
+
+
+def test_chunked_fit_without_a_capture_only_warns(monkeypatch):
+    state = (list(warnings.filters), warnings.showwarning)
+    with recovery.capture_dropped_chunks() as sink:  # the wrap is installed
+        assert (list(warnings.filters), warnings.showwarning) == state
+    _break_chunk(monkeypatch, "failed")
+
+    with pytest.warns(OptimizeWarning, match="failed and were dropped"):
+        popt, _ = _small_chunked_fit()
+
     assert sink == []
-    # Unrelated warnings keep the caller's filters: shown or ignored as before.
-    messages = [str(w.message) for w in seen]
-    assert "something else" in messages and "another optimize warning" not in messages
-    assert (list(warnings.filters), warnings.showwarning) == before
+    np.testing.assert_allclose(popt, [2.0, 1.3], rtol=1e-6)
+
+
+def test_chunk_wrap_is_installed_once_and_passes_through(monkeypatch):
+    result = {"chunk_results": [], "n_chunks": 0}
+    calls = []
+
+    def stub(self, *args, **kwargs):
+        calls.append((self, args, kwargs))
+        return result
+
+    monkeypatch.setattr(LargeDatasetFitter, "_finalize_chunked_results", stub)
+    barrier = threading.Barrier(8, timeout=60)
+
+    def enter():
+        barrier.wait()
+        with recovery.capture_dropped_chunks():
+            pass
+
+    threads = [threading.Thread(target=enter) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    wrapped = LargeDatasetFitter._finalize_chunked_results
+    assert wrapped.__wrapped__ is stub
+    fitter = object()  # without a capture nothing is read from it
+    assert wrapped(fitter, 1, two=2) is result
+    assert calls == [(fitter, (1,), {"two": 2})]
+
+
+def test_too_many_failed_chunks_return_no_result(monkeypatch):
+    original = CurveFit.curve_fit
+
+    def chunk_fit(self, f, x, y, *args, **kwargs):
+        if np.min(x) < 3.0:  # three of the four chunks
+            raise RuntimeError("injected chunk failure")
+        return original(self, f, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(CurveFit, "curve_fit", chunk_fit)
+
+    with recovery.capture_dropped_chunks() as found:
+        with pytest.raises(RuntimeError, match="chunked fit failed"):
+            _small_chunked_fit()
+
+    assert found == []
+
+
+@pytest.mark.parametrize(("missing", "n_solves"), [("method", 0), ("attribute", 1)])
+def test_missing_nlsq_internals_raise_and_are_not_retried(monkeypatch, missing, n_solves):
+    if missing == "method":
+        monkeypatch.delattr(LargeDatasetFitter, "_finalize_chunked_results")
+    else:
+        final = inspect.unwrap(LargeDatasetFitter._finalize_chunked_results)
+
+        def renamed(self, *args, **kwargs):
+            out = final(self, *args, **kwargs)
+            del self._n_unusable_cov_chunks
+            return out
+
+        monkeypatch.setattr(LargeDatasetFitter, "_finalize_chunked_results", renamed)
+    _break_chunk(monkeypatch, None)
+    large, solves = wrapper_module.curve_fit_large, []
+
+    def counted(*args, **kwargs):
+        solves.append(1)
+        return large(*args, **kwargs)
+
+    monkeypatch.setattr(wrapper_module, "curve_fit_large", counted)
+    data, config, physical = _large_inputs()
+    truth = np.array([0.3, 1.0, *physical])
+    width = 0.5 * np.abs(truth) + 1e-3
+
+    with pytest.raises(recovery.NLSQInternalsError, match="nlsq 0.8.1"):
+        wrapper_module.NLSQWrapper().fit(
+            data,
+            config,
+            initial_params=truth * 1.02,
+            bounds=(truth - width, truth + width),
+            analysis_mode="laminar_flow",
+        )
+
+    assert len(solves) == n_solves
 
 
 def test_multistart_keeps_a_dropped_chunk_best_unknown():
@@ -625,36 +798,6 @@ def test_adapter_warns_that_tiny_heteroscedastic_sigma_is_dropped(monkeypatch, c
     assert "sigma weighting" in caplog.text
 
 
-def test_dropped_chunk_hook_put_back_by_another_thread_records_once():
-    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
-
-    drop = "1 of 4 chunks failed and were dropped from the fit"
-    entered, release = threading.Event(), threading.Event()
-
-    def other():
-        with warnings.catch_warnings():
-            entered.set()
-            release.wait(timeout=60)
-
-    with warnings.catch_warnings(record=True) as seen:
-        before = (list(warnings.filters), warnings.showwarning)
-        thread = threading.Thread(target=other)
-        try:
-            with capture_dropped_chunks():
-                thread.start()
-                assert entered.wait(timeout=60)
-        finally:
-            release.set()
-            thread.join(timeout=60)
-        # Leaving its block, the other thread put the closed capture's hook back.
-        assert warnings.showwarning is not before[1]
-        with capture_dropped_chunks() as sink:
-            warnings.warn(drop, OptimizeWarning, stacklevel=1)
-        assert sink == [drop]
-        assert [str(w.message) for w in seen] == [drop]
-        assert (list(warnings.filters), warnings.showwarning) == before
-
-
 @pytest.mark.parametrize("raise_on_total_failure", [True, False])
 def test_multistart_reports_a_dropped_start_over_a_lower_failed_one(raise_on_total_failure):
     note = "nlsq_dropped_chunks: 1 of 4 chunks failed and were dropped from the fit"
@@ -708,25 +851,3 @@ def test_single_start_fit_carries_the_dropped_chunk_flag(monkeypatch):
     fixed = len(result.parameters) - len(physical) + list(physical).index("D_offset")
     assert result.uncertainties[fixed] == 0.0
     assert np.isnan(np.delete(result.uncertainties, fixed)).all()
-
-
-def test_only_nlsq_reports_are_recorded_and_captures_nest():
-    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
-
-    before, inside, after = (
-        f"{n} of 4 chunks failed and were dropped from the fit" for n in (1, 2, 3)
-    )
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        state = (list(warnings.filters), warnings.showwarning)
-        with capture_dropped_chunks() as outer:
-            warnings.warn(before, UserWarning, stacklevel=1)
-            assert outer == []
-            warnings.warn(before, OptimizeWarning, stacklevel=1)
-            with capture_dropped_chunks() as inner:
-                warnings.warn(inside, OptimizeWarning, stacklevel=1)
-            warnings.warn(after, OptimizeWarning, stacklevel=1)
-        assert (list(warnings.filters), warnings.showwarning) == state
-    assert inner == [inside]
-    assert outer == [before, after]
-    assert len(seen) == 4
