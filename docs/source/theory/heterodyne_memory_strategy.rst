@@ -231,9 +231,12 @@ per-angle scaling switched off, custom ``group_variance_indices`` under layer 3,
 and two times within 1e-15 of each other. The layer 2 (hierarchical) branch weights its own loss.
 ``device_info`` records ``fallback_occurred`` and ``fallback_reason``.
 
-The layer 2 branch does not stream: it computes its loss on all data at once.
-``device_info`` then records ``data_streamed`` (``False``) and
-``not_streamed_reason``, without ``fallback_occurred``, and a warning is logged.
+The layer 2 branch computes its loss, gradient and Hessian in chunks of
+``chunk_size`` rows and adds them up. The input data and the final residual
+vector stay in memory, and the result is still built by evaluating the model on
+all rows at once. A Hessian that is non-finite, not positive-definite or
+numerically rank-deficient gives NaN uncertainties with
+``covariance_is_placeholder``.
 
 Some weak-shear ``averaged`` fits end at the iteration limit and report
 ``max_iter``.

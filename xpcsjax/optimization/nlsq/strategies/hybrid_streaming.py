@@ -9,7 +9,6 @@ This module provides:
 
 from __future__ import annotations
 
-import functools
 import time
 from collections.abc import Callable
 from typing import Any, cast
@@ -48,6 +47,7 @@ from xpcsjax.optimization.nlsq.shear_weighting import (
     ShearSensitivityWeighting,
 )
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
+from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import (
     configure_streaming_layers,
     l3_is_enabled,
@@ -69,12 +69,6 @@ except ImportError:
     HYBRID_STREAMING_AVAILABLE = False
     AdaptiveHybridStreamingOptimizer = None
     HybridStreamingConfig = None
-
-
-_LAYER2_NOT_STREAMED = (
-    "Layer 2 (hierarchical) optimization computes the loss on all data at once; "
-    "the data were not streamed."
-)
 
 
 def _sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
@@ -1078,9 +1072,8 @@ def fit_with_stratified_hybrid_streaming(
 
     # B2: Store grid indices as int32 (not float64).  Grid indices are
     # non-negative integers; int32 covers any realistic grid (max ~2.1B).
-    # The float64 cast wasted ~276 MB at 23M pts and the consumption sites
-    # (model_fn_pointwise lines 1258-1260, loss_fn phi_indices_jax line 1712)
-    # cast back to int32 anyway.  JAX_ENABLE_X64 stays on — this is indices,
+    # The float64 cast wasted ~276 MB at 23M pts and the consumption site
+    # (model_fn_pointwise) casts back to int32 anyway.  JAX_ENABLE_X64 stays on — this is indices,
     # not physical data.
     x_data = np.column_stack(
         [phi_idx_arr.astype(np.int32), t1_idx_arr.astype(np.int32), t2_idx_arr.astype(np.int32)]
@@ -1353,10 +1346,7 @@ def fit_with_stratified_hybrid_streaming(
         # Use hierarchical two-stage optimization
         logger.info("=" * 60)
         logger.info("ANTI-DEGENERACY EXECUTION: Hierarchical Two-Stage Optimization")
-        logger.warning(_LAYER2_NOT_STREAMED)
 
-        # Pre-extract phi indices for shear weighting (x_data[:, 0] contains phi indices)
-        phi_indices_jax = jnp.asarray(x_data[:, 0])  # already int32 (B2)
         shear_weighter_local = cast(
             ShearSensitivityWeighting | None,
             anti_degeneracy_components.get("shear_weighter"),
@@ -1374,8 +1364,8 @@ def fit_with_stratified_hybrid_streaming(
                 shear_weighter_local.get_weights_jax() if shear_weighter_local is not None else None
             )
 
-        def _loss_core(params: Any, shear_w: Any) -> Any:
-            """Loss function for hierarchical optimizer.
+        def _data_term(params: Any, rows: tuple[Any, ...], shear_w: Any) -> Any:
+            """Sum over ``rows`` of the layer-5-weighted, sigma-weighted squared residuals.
 
             CRITICAL: Must use jnp (JAX) operations, NOT np (NumPy).
             Using np.mean breaks the JAX autodiff computation graph,
@@ -1384,67 +1374,53 @@ def fit_with_stratified_hybrid_streaming(
             Layer 5: Shear-sensitivity weighting is applied here to prevent
             gradient cancellation for shear parameters (gamma_dot_t0, phi0);
             ``shear_w`` is the per-angle weight table (traced; see above).
+            sigma weighting is orthogonal to shear weighting and applies in
+            BOTH branches: residuals are divided by sigma once (identity when
+            sigma is None), so shear weighting, when also active, combines
+            with it rather than overriding it.
             """
-            # Convert params to JAX array if needed for tracing
-            params_jax = jnp.asarray(params)
-            pred = active_model_fn(x_data, *params_jax)
-
-            # Convert y_data to JAX for proper gradient flow
-            y_data_jax = jnp.asarray(y_data)
-            residuals = y_data_jax - pred
-
-            # Layer 5: Apply shear-sensitivity weighting if enabled
-            # This emphasizes angles parallel/antiparallel to flow direction,
-            # preventing gradient cancellation for shear parameters
-            # sigma weighting (Finding #4, 2026-07-23) is orthogonal to shear
-            # weighting and must apply in BOTH branches below -- pre-divide
-            # residuals by sigma once (identity when sigma is None) so shear
-            # weighting, when also active, combines with it rather than
-            # silently overriding it.
-            residuals_sw = _sigma_weighted_residuals(residuals, sigma)
+            x_rows, y_rows, sigma_chunk = rows
+            residuals = _sigma_weighted_residuals(
+                y_rows - active_model_fn(x_rows, *params), sigma_chunk
+            )
             if _shear_enabled:
-                # Shear-weighted loss instead of uniform MSE, evaluated on the
-                # TRACED weight table (via `weights=`) so phi0 updates reach
-                # the jitted gradient. Passing the already sigma-divided
-                # residuals means sum(w * r**2) becomes sum(w * (r/sigma)**2)
-                # -- both layers combined. The plain branch differs: sigma is
-                # None on the whitened route; other routes pass it, NLSQ refuses
-                # it and the caller falls back.
+                # Emphasizes angles parallel/antiparallel to the flow direction,
+                # evaluated on the TRACED weight table so phi0 updates reach the
+                # compiled evaluation.
                 assert shear_weighter_local is not None
-                weighted_loss = shear_weighter_local.apply_weights_to_loss(
-                    residuals_sw, phi_indices_jax, weights=shear_w
+                return shear_weighter_local.apply_weights_to_loss(
+                    residuals, x_rows[:, 0], weights=shear_w
                 )
-            else:
-                weighted_loss = jnp.mean(residuals_sw**2) * len(y_data)
+            return jnp.sum(residuals**2)
 
-            # Add adaptive regularization if enabled
-            if adaptive_regularizer is not None:
-                # Use JAX-compatible method for autodiff compatibility
-                # Note: weighted_loss already includes the normalization
-                mse_for_reg = weighted_loss / len(y_data)
-                reg_term = adaptive_regularizer.compute_regularization_jax(
-                    params_jax, mse_for_reg, len(y_data)
-                )
-                return weighted_loss + reg_term
-            return weighted_loss
+        n_hier_rows = len(y_data)
 
-        # Jit once outside the per-call closures. ``jax.grad(lambda p: ...)``
-        # inside grad_fn re-traced on every call (op-by-op dispatch over the
-        # full residual graph), then re-evaluated loss_fn(params) again just
-        # for the L4 monitor; _vag now supplies both the gradient and the
-        # loss value from one compiled call (mirrors stratified_ls.py's
-        # "do not re-trace the large residual graph" jitted loss/value_and_grad
-        # pair).
-        _vag = jax.jit(jax.value_and_grad(_loss_core, argnums=0))
+        def _regularization(params: Any, data_loss: Any) -> Any:
+            """Adaptive regularization term; depends on the accumulated loss."""
+            assert adaptive_regularizer is not None
+            return adaptive_regularizer.compute_regularization_jax(
+                params, data_loss / n_hier_rows, n_hier_rows
+            )
+
+        # The loss, gradient and Hessian are sums over chunks of ``chunk_size``
+        # rows: no evaluation holds more than one chunk (ChunkedObjective). The
+        # penalty is applied once, on the accumulated loss. One call supplies the
+        # gradient and the loss value for the L4 monitor.
+        objective = ChunkedObjective(
+            _data_term,
+            (x_data, np.asarray(y_data), sigma),
+            chunk_size=chunk_size,
+            penalty=_regularization if adaptive_regularizer is not None else None,
+        )
 
         def loss_fn(params: Any) -> Any:
             """Loss on the live L5 weights (HierarchicalOptimizer.fit)."""
-            # Compiled loss -- same value grad_fn's _vag call discards.
-            return _vag(params, _current_shear_weights())[0]
+            return objective.value_and_grad(params, _current_shear_weights())[0]
 
         def grad_fn(params: Any) -> Any:
             """Gradient function with optional monitoring."""
-            loss_val, grad = _vag(params, _current_shear_weights())
+            value_and_grad: Any = objective.value_and_grad(params, _current_shear_weights())
+            loss_val, grad = value_and_grad
 
             # Layer 4: Gradient monitoring
             if gradient_monitor is not None:
@@ -1491,14 +1467,8 @@ def fit_with_stratified_hybrid_streaming(
         no_observed_dof = is_laminar_flow and n_hier_data <= n_hier_params
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
         try:
-            popt_jax = jnp.asarray(hier_result.x)
-            # Bind the FINAL L5 weights once; the Hessian is a post-solve
-            # quantity so a fresh trace here is correct (and keeps the
-            # ``jax.hessian(fn)(p)`` call shape tests monkeypatch).
-            _w_final = _current_shear_weights()
-            _loss_final = functools.partial(_loss_core, shear_w=_w_final)
-
-            H = np.asarray(jax.jit(jax.hessian(_loss_final))(popt_jax))
+            # The FINAL L5 weights, evaluated chunk by chunk after the solve.
+            H = objective.hessian(hier_result.x, _current_shear_weights())
         except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
             logger.warning(f"Could not compute Hessian: {e}. Using identity placeholder.")
             H = None
@@ -1519,7 +1489,7 @@ def fit_with_stratified_hybrid_streaming(
             # correct unbounded uncertainty, so fall back to the placeholder
             # (mirrors heterodyne_hybrid_streaming.py's equivalent guard). The
             # count is the rows accumulated, not the observed count behind s2.
-            pcov_checked = hessian_covariance(H, s2_hier, len(y_data))
+            pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
             if pcov_checked is not None:
                 pcov_hier = pcov_checked
                 logger.info(
@@ -1857,8 +1827,6 @@ def fit_with_stratified_hybrid_streaming(
             "n_rows_dropped_sigma": n_rows_dropped_sigma,
         }
 
-    if use_hierarchical:
-        info["not_streamed_reason"] = _LAYER2_NOT_STREAMED
     # Add anti-degeneracy defense diagnostics
     info["anti_degeneracy"] = {
         "per_angle_mode": anti_degeneracy_components["per_angle_mode"],
