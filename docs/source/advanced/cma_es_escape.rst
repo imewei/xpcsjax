@@ -140,6 +140,20 @@ recovers the covariance — and hence the uncertainties — which the
 CMA-ES search itself does not produce. The result reports
 ``nlsq_refined`` and ``method_used`` in its ``diagnostics``.
 
+What the fit returns
+--------------------
+
+* ``convergence_status`` is the verdict of the fit that supplied the returned
+  values. A kept warm start is ``"converged"`` only if the warm start itself
+  converged. Values from the refinement step are ``"converged"`` only if that
+  step converged; if it was not adopted, the global search's verdict applies.
+  A joint ``two_component`` fit that keeps the search's values also needs the
+  global search to have converged.
+* In ``laminar_flow`` and static fits, a search whose result has a higher
+  chi-squared than its starting values is discarded: the starting values are
+  returned, ``"failed"`` with ``quality_flag`` ``"poor"`` and no covariance,
+  and a warning is logged.
+
 Configuration
 -------------
 

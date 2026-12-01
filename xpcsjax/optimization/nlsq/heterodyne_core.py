@@ -2227,7 +2227,11 @@ def _fit_joint_cmaes_multi_phi(
             # converged/good off a keep-better SSR win with no confidence
             # behind it (same reasoning as the "cmaes_warmstart_kept" branch
             # below).
-            if cres.diagnostics.get("convergence_reason") not in CMAES_CONVERGED_REASONS:
+            # The returned values must have converged too (an adopted refinement
+            # that ran out of evaluations has not).
+            if cres.diagnostics.get(
+                "convergence_reason"
+            ) not in CMAES_CONVERGED_REASONS or not cres.diagnostics.get("converged", True):
                 _kept_result_success = False
         else:
             x_final, escape = x_warm, "cmaes_warmstart_kept"
@@ -2574,7 +2578,10 @@ def _cmaes_joint_candidate(
         config=cfg_cmaes,
     )
     if cres.success and cres.parameters is not None:
-        converged = cres.diagnostics.get("convergence_reason") in CMAES_CONVERGED_REASONS
+        # Both the global search and the returned point must have converged.
+        converged = cres.diagnostics.get(
+            "convergence_reason"
+        ) in CMAES_CONVERGED_REASONS and cres.diagnostics.get("converged", True)
         return np.asarray(cres.parameters, dtype=np.float64), converged
     return None, False
 
@@ -4460,10 +4467,34 @@ def _fit_cmaes(
                 result.covariance = np.full_like(result.covariance, np.nan)
                 result.metadata["covariance_is_placeholder"] = True
 
+    # A search that ends worse than the values it started from is no answer.
+    # ``cmaes_cost`` is inf for an ineligible result, so score its point here.
+    if winner == "cmaes":
+        cost_args = (param_manager, t, q, dt, phi_angle, c2_jax, weights_jax)
+        start_cost = _off_diag_cost(initial_varying, *cost_args, contrast_val, offset_val)
+        search_cost = _off_diag_cost(result.parameters, *cost_args, contrast_val, offset_val)
+        if np.isfinite(start_cost) and not (search_cost <= start_cost):
+            logger.warning(
+                "CMA-ES ended worse than the starting values (cost=%.6e against %.6e); "
+                "returning the starting values, marked failed.",
+                search_cost,
+                start_cost,
+            )
+            result = NLSQResult(
+                parameters=np.asarray(initial_varying, dtype=np.float64),
+                parameter_names=list(param_manager.varying_names),
+                success=False,
+                message="The search ended worse than the starting values",
+                final_cost=start_cost,
+                metadata={**result.metadata, "covariance_is_placeholder": True},
+            )
+            winner = "start"
+
     # ------------------------------------------------------------------
     # Post-fit: update model, classify quality
     # ------------------------------------------------------------------
-    if result.success:
+    # A kept or returned point has a fitted correlation even when not converged.
+    if result.success or winner == "start" or (winner == "cmaes" and cmaes_result.success):
         full_fitted = param_manager.expand_varying_to_full(result.parameters)
         fitted_c2 = compute_c2_heterodyne(
             jnp.asarray(full_fitted), t, q, dt, phi_angle, contrast_val, offset_val
@@ -4474,6 +4505,8 @@ def _fit_cmaes(
     _normalize_chi2_by_noise(result, c2_jax, weights_jax, len(param_manager.varying_names))
 
     quality_flag = classify_quality_flag(result.reduced_chi_squared)
+    if winner == "start":
+        quality_flag = "poor"
     result.metadata["optimizer"] = "cmaes"
     result.metadata["cmaes_winner"] = winner
     result.metadata["cmaes_cost"] = cmaes_cost
@@ -4481,10 +4514,15 @@ def _fit_cmaes(
     result.metadata["quality_flag"] = quality_flag
     # Diagnostics-contract symmetry with the joint escapes (which tag
     # nlsq_diagnostics["global_escape"]). For the per-angle path the tag rides
-    # in per-angle metadata: "cmaes" when CMA-ES won Phase 3, else
-    # "cmaes_warmstart_kept" (CMA-ES ran but the NLSQ warm-start was kept) —
-    # mirroring the joint escape's "<kind>" / "<kind>_warmstart_kept" values.
-    result.metadata["global_escape"] = "cmaes" if winner == "cmaes" else "cmaes_warmstart_kept"
+    # in per-angle metadata: "cmaes" when CMA-ES won Phase 3,
+    # "cmaes_warmstart_kept" when the NLSQ warm-start was kept (mirroring the
+    # joint escape's "<kind>" / "<kind>_warmstart_kept" values), and
+    # "cmaes_start_kept" when the search ended worse than its starting values.
+    result.metadata["global_escape"] = {
+        "cmaes": "cmaes",
+        "nlsq": "cmaes_warmstart_kept",
+        "start": "cmaes_start_kept",
+    }[winner]
 
     _log_result(result)
     return result
@@ -4509,7 +4547,9 @@ def _cmaes_to_nlsq_result(
     return NLSQResult(
         parameters=np.asarray(cmaes_result.parameters),
         parameter_names=list(parameter_names),
-        success=bool(cmaes_result.success),
+        # The search's own verdict: ``success`` also admits an unconverged
+        # search that a refinement polished.
+        success=bool(diag.get("converged", cmaes_result.success)),
         message=str(cmaes_result.message),
         covariance=np.asarray(cmaes_result.covariance)
         if cmaes_result.covariance is not None

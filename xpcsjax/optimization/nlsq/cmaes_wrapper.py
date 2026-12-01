@@ -47,13 +47,13 @@ logger = get_logger(__name__)
 # ``result.diagnostics.get("convergence_reason")`` against this set rather
 # than trusting ``success`` alone.
 #
-# This set was written against nlsq before 0.8 (nlsq/global_optimization/
-# cmaes_optimizer.py), where ``CMAESOptimizer`` assigned ``"xtol"`` (step-size
-# tolerance met — genuine convergence), ``"max_generations"`` or
-# ``"max_restarts"`` (budget exhaustion, NOT convergence), with the default
-# ``"not_converged"``. nlsq 0.8.1, now the minimum, can also report ``"ftol"``
-# for a stagnated run, which is not listed here yet (issue #99).
-CMAES_CONVERGED_REASONS = frozenset({"xtol"})
+# These are the reasons nlsq 0.8.1 itself counts as converged
+# (nlsq/global_optimization/cmaes_optimizer.py): ``"xtol"`` (step-size
+# tolerance met) and ``"ftol"`` (for five generations in a row, the finite
+# fitness values within a generation stayed within ``tol_fun``, relative, of
+# each other). ``"max_generations"``, ``"max_restarts"`` and
+# ``"not_converged"`` are not convergence.
+CMAES_CONVERGED_REASONS = frozenset({"xtol", "ftol"})
 
 
 def _format_bounds_summary(bounds: tuple[np.ndarray, np.ndarray]) -> str:
@@ -1173,6 +1173,16 @@ class CMAESWrapper:
         if sigma is not None:
             residuals = residuals / sigma
         cmaes_chi_squared = float(np.sum(residuals**2))
+        # nlsq also ends a run whose every candidate failed with "ftol"; the
+        # point it returns then was never evaluated and may be finite here. It
+        # judges candidates by residuals only, so check the point itself too.
+        finite = (
+            np.all(np.isfinite(cmaes_params))
+            and np.isfinite(cmaes_chi_squared)
+            and np.isfinite(cmaes_diag.get("best_fitness", cmaes_chi_squared))
+        )
+        if convergence_reason in CMAES_CONVERGED_REASONS and not finite:
+            convergence_reason = diagnostics["convergence_reason"] = "non_finite_fitness"
 
         # Calculate evaluations per second for performance insight
         evals_per_sec = evaluations / search_phase.duration if search_phase.duration > 0 else 0
@@ -1307,10 +1317,11 @@ class CMAESWrapper:
         # heterodyne_core (which picks CMA-ES vs NLSQ off this flag) is not misled.
         success = cmaes_converged or nlsq_refined
         # ``success`` stays the candidate-ELIGIBILITY flag callers gate on (an
-        # adopted refinement makes the point usable). ``converged`` is the honest
-        # verdict: the global search converged, or the adopted refinement did.
+        # adopted refinement makes the point usable). ``converged`` is the verdict
+        # of the returned point: the refinement's when it was adopted, else the
+        # global search's.
         diagnostics["converged"] = bool(
-            cmaes_converged or (nlsq_refined and diagnostics.get("refinement_converged", False))
+            diagnostics.get("refinement_converged", False) if nlsq_refined else cmaes_converged
         )
         if nlsq_refined and not cmaes_converged:
             logger.warning(

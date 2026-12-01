@@ -130,6 +130,46 @@ the rendered documentation.
 
 ### Fixed
 
+- **A CMA-ES search that stagnates counts as converged** (#99). nlsq 0.8.1 ends
+  such a search with `ftol` and counts it as converged; xpcsjax accepted only
+  `xtol`, so those fits could read `failed` or `marginal`. They can now read
+  `converged`. A run that ends `ftol` or `xtol` without a finite parameter
+  vector, chi-squared and fitness is reported with the reason
+  `non_finite_fitness` and is not converged.
+- **Equal lower and upper bounds fix a physical parameter** (#100). The
+  `laminar_flow`, static and `two_component` in-memory fits failed on such
+  bounds, and the out-of-core fit counted the parameter and gave it an
+  uncertainty. It is now held at that value like a `fixed_parameters` entry: not
+  counted, zero uncertainty, and a different starting value is ignored. A
+  `fixed_parameters` value that differs from the bounds is an error. In
+  `two_component` such a parameter cannot take part in `tied_parameters`; a
+  tied child with equal bounds used to be accepted, with its bounds ignored.
+- **A CMA-ES search that ends worse than its starting values returns them**,
+  marked `"failed"` with `quality_flag` `"poor"` and no covariance. This
+  concerns `laminar_flow` and static fits, mainly when the warm start is off or
+  fails; the worse values used to be returned, sometimes as `"converged"`.
+- **The convergence status comes from the fit whose values are returned.** A
+  warm start kept over the search, or used to skip it, is `"converged"` only if
+  it converged itself. Values from the CMA-ES refinement step are `"converged"`
+  only if that step converged, even when the search before it did; a joint
+  `two_component` fit that keeps the search's values needs both.
+- **A held parameter reports zero uncertainty everywhere** (#100). This covers
+  `fixed_parameters`, `active_parameters` and equal bounds. `two_component`
+  used to report `NaN` for it, and so did `laminar_flow` and static fits
+  without a measured covariance (global search, multi-start, failed fit).
+  `two_component` also reports a zero covariance row and column for it when a
+  covariance was measured. A failed fit now carries the held value instead of
+  the starting value, or instead of leaving it out.
+- **Multi-start reports the free uncertainties when a value is held.** The zero
+  variance of the held value used to turn the whole covariance into `NaN`.
+- **A held value stays exact** (#100). Averaging the one-angle-at-a-time
+  results could move it by about 1e-10, and a shear transform (log or
+  centering) rounded it during the solve. A held value is no longer
+  transformed. When no angle measured a
+  covariance, that fit no longer shows zero covariance rows for held values.
+- **`two_component` with every physics parameter held and `per_angle_mode:
+  constant` now raises.** Nothing is left to optimize; it used to end `"failed"`
+  with `NaN` values. The other modes fit the scaling as before.
 - **A `sigma` grid shared by all angles weights every angle** (#94). A grid of
   shape `(n_t1, n_t2)` or `(1, n_t1, n_t2)` was accepted by the `laminar_flow`
   and static-mode fits and then misread: the stratified residuals weighted every

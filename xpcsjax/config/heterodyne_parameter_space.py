@@ -417,6 +417,10 @@ class HeterodyneParameterSpace:
                             )
                         space.vary[param_name] = new_vary
 
+        # --- Equal min/max bounds fix a physics parameter at that value. Runs
+        # before the ties so their fixed-parent rule sees it. ---
+        _apply_equal_bounds(space)
+
         # --- Tied parameters: forces vary[child]=False after every other
         # overlay (flat/bounds/grouped) has resolved space.vary, so a later
         # grouped-format vary:true cannot silently undo a tie. Must run before
@@ -535,6 +539,15 @@ def _apply_initial_parameters(space: ParameterSpace, config: dict[str, Any]) -> 
         )
 
 
+def _apply_equal_bounds(space: ParameterSpace) -> None:
+    """Hold every physics parameter whose bounds are equal at that value."""
+    for name in ALL_PARAM_NAMES:
+        lower, upper = space.bounds[name]
+        if lower == upper:
+            space.values[name] = lower
+            space.vary[name] = False
+
+
 def _apply_fixed_parameters(space: ParameterSpace, config: dict[str, Any]) -> None:
     """Apply ``initial_parameters.fixed_parameters`` to *space*.
 
@@ -572,9 +585,17 @@ def _apply_fixed_parameters(space: ParameterSpace, config: dict[str, Any]) -> No
                 f"for {canonical!r} (keys: {sorted(fixed_raw)}); remove the duplicate."
             )
         seen_canonical.add(canonical)
-        space.values[canonical] = coerce_finite_float(
+        fixed_value = coerce_finite_float(
             value, context=f"initial_parameters.fixed_parameters[{canonical!r}]"
         )
+        if canonical in ALL_PARAM_NAMES:
+            lower, upper = space.bounds[canonical]
+            if lower == upper and fixed_value != lower:
+                raise ValueError(
+                    f"{canonical!r} has equal min/max bounds ({lower:g}), which fix it, "
+                    f"but fixed_parameters gives {fixed_value:g}. Make them agree."
+                )
+        space.values[canonical] = fixed_value
         space.vary[canonical] = False
         logger.debug("fixed_parameters: fixed %s = %.6g", canonical, value)
 
@@ -740,6 +761,12 @@ def _validate_tie(
         )
     if child == parent:
         raise ValueError(f"tied_parameters: '{child}' cannot be tied to itself")
+    if space.bounds[child][0] == space.bounds[child][1]:
+        raise ValueError(
+            f"tied_parameters: '{child}' has equal min/max bounds, which fix it -- "
+            "a tied child's value is derived from its parent. Give it a range, or "
+            "remove the tie."
+        )
     if parent in children:
         raise ValueError(
             f"tied_parameters: '{parent}' is itself a tied child (tied to "
@@ -765,7 +792,8 @@ def _validate_tie(
     if not space.vary.get(parent, False):
         raise ValueError(
             f"tied_parameters: parent '{parent}' is not varying (fixed via "
-            f"active_parameters or vary: false) -- tying '{child}' to a "
+            "active_parameters, vary: false or equal min/max bounds) -- "
+            f"tying '{child}' to a "
             f"fixed parent is not supported; fix '{child}' directly "
             "instead via active_parameters."
         )

@@ -1773,7 +1773,11 @@ def fit_with_stratified_hybrid_streaming(
             if idx < len(param_statuses) and idx < len(popt):
                 status = param_statuses[idx]
                 uncertainty = perr[idx] if idx < len(perr) else 0.0
-                if status != "active" and (uncertainty == 0.0 or uncertainty < 1e-15):
+                if (
+                    status != "active"
+                    and uncertainty < 1e-15
+                    and lower_bounds[idx] != upper_bounds[idx]  # held there on purpose
+                ):
                     param_name = (
                         physical_param_names_local[i]
                         if i < len(physical_param_names_local)

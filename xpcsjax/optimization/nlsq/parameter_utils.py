@@ -37,14 +37,15 @@ _MIN_PHYSICAL_CONTRAST = 1e-6
 class ResolvedPhysicalParameters:
     """Which physical parameters are free vs. fixed for one NLSQ solve.
 
-    ``free_mask`` comes from ``ParameterManager.get_optimizable_parameters()``
-    (active-minus-fixed, physics-only by contract). ``values_full`` has the
-    CONFIGURED fixed value substituted in at every fixed position -- it is
-    NOT simply the caller's original values array.
+    ``free_mask`` is ``ParameterManager.get_optimizable_parameters()``
+    (active-minus-fixed, physics-only by contract) without the parameters
+    whose lower and upper bounds are equal. ``values_full`` has the
+    CONFIGURED fixed value (or the equal bound) substituted in at every such
+    position -- it is NOT simply the caller's original values array.
 
-    When neither ``active_parameters`` nor ``fixed_parameters`` is set (the
-    template default), ``free_mask`` is all-``True`` and ``values_full``
-    equals the input unchanged -- a provable no-op.
+    When neither ``active_parameters`` nor ``fixed_parameters`` is set and no
+    bounds are equal (the template default), ``free_mask`` is all-``True`` and
+    ``values_full`` equals the input unchanged -- a provable no-op.
     """
 
     physical_names: list[str]
@@ -73,7 +74,8 @@ def resolve_optimized_physical_parameters(
     ValueError
         If ``fixed_parameters`` names a scaling parameter, if
         ``fixed_parameters`` or ``active_parameters`` names an unrecognized
-        parameter (e.g. a typo), or if the resulting free set is empty and
+        parameter (e.g. a typo), if a ``fixed_parameters`` value differs from
+        that parameter's equal bounds, or if the resulting free set is empty and
         ``allow_all_fixed`` is False. (A scaling name in ``active_parameters``
         cannot reach this function at all --
         ``ParameterManager.get_active_parameters()`` silently strips
@@ -126,22 +128,33 @@ def resolve_optimized_physical_parameters(
     free_mask = np.array([name in optimizable for name in physical_names], dtype=bool)
 
     values_full = np.array(values_full, dtype=np.float64)  # copy -- never mutate caller's array
+    lower_full = np.asarray(lower_full, dtype=np.float64)
+    upper_full = np.asarray(upper_full, dtype=np.float64)
+    equal_bounds = lower_full == upper_full  # fixes the parameter at that value
+    free_mask &= ~equal_bounds
     for i, name in enumerate(physical_names):
         if name in fixed_params:
+            if equal_bounds[i] and float(fixed_params[name]) != lower_full[i]:
+                raise ValueError(
+                    f"{name!r} has equal min/max bounds ({lower_full[i]:g}), which fix it, "
+                    f"but fixed_parameters gives {fixed_params[name]!r}. Make them agree."
+                )
             values_full[i] = fixed_params[name]
+        elif equal_bounds[i]:
+            values_full[i] = lower_full[i]
 
     if not allow_all_fixed and not free_mask.any():
         raise ValueError(
-            "fixed_parameters/active_parameters leave nothing left to "
-            f"optimize: every physical parameter in {physical_names!r} is "
-            "fixed or excluded. Free at least one parameter."
+            "fixed_parameters/active_parameters/equal min and max bounds leave "
+            f"nothing left to optimize: every physical parameter in {physical_names!r} "
+            "is fixed or excluded. Free at least one parameter."
         )
 
     return ResolvedPhysicalParameters(
         physical_names=list(physical_names),
         values_full=values_full,
-        lower_full=np.asarray(lower_full, dtype=np.float64),
-        upper_full=np.asarray(upper_full, dtype=np.float64),
+        lower_full=lower_full,
+        upper_full=upper_full,
         free_mask=free_mask,
     )
 
@@ -250,6 +263,41 @@ def zero_fixed_uncertainties(
         if not free:
             unc[-n_physical + i] = 0.0
     return unc
+
+
+def failed_fit_vector(
+    x0: np.ndarray,
+    resolved_physical: "ResolvedPhysicalParameters | None",
+    *,
+    stripped: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Parameters and uncertainties to report for a fit that never solved.
+
+    Parameters
+    ----------
+    x0 : np.ndarray
+        The starting vector, physical parameters last.
+    resolved_physical : ResolvedPhysicalParameters or None
+        Which physical parameters are held, and at what value.
+    stripped : bool, optional
+        True when ``x0`` no longer carries the held slots.
+
+    Returns
+    -------
+    tuple of np.ndarray
+        ``x0`` with every held value in place; ``NaN`` uncertainty for the
+        free entries and zero for the held ones.
+    """
+    params = np.array(x0, dtype=float)
+    if resolved_physical is None or resolved_physical.free_mask.all():
+        return params, np.full(params.size, np.nan)
+    free = resolved_physical.free_mask
+    n_prefix = params.size - int(free.sum() if stripped else free.size)
+    tail = params[n_prefix:] if stripped else params[n_prefix:][free]
+    params = np.concatenate(
+        [params[:n_prefix], restore_by_mask_numpy(tail, resolved_physical.values_full, free)]
+    )
+    return params, zero_fixed_uncertainties(np.full(params.size, np.nan), resolved_physical)
 
 
 def restore_by_mask_numpy(

@@ -173,9 +173,16 @@ Symptom
    which is not supported for this analysis mode -- fixed_parameters
    only constrains physical parameters here.
 
-   ValueError: fixed_parameters/active_parameters leave nothing left to
-   optimize: every physical parameter in [...] is fixed or excluded.
-   Free at least one parameter.
+   ValueError: fixed_parameters/active_parameters/equal min and max
+   bounds leave nothing left to optimize: every physical parameter in
+   [...] is fixed or excluded. Free at least one parameter.
+
+   ValueError: 'alpha' has equal min/max bounds (-1), which fix it, but
+   fixed_parameters gives -1.1. Make them agree.
+
+   ValueError: fixed_parameters/active_parameters/equal min and max bounds
+   leave nothing left to optimize: every physics parameter is fixed or
+   excluded, and per_angle_mode 'constant' also holds contrast and offset. [...]
 
 Cause
 ~~~~~
@@ -193,8 +200,12 @@ config-load time. Each message above corresponds to a distinct mistake:
   error at all.
 * ``fixed_parameters`` names a scaling parameter — this key is
   physical-parameter-only by design.
-* ``fixed_parameters`` and ``active_parameters`` combine to leave zero
-  free physical parameters.
+* ``fixed_parameters``, ``active_parameters`` and equal bounds combine to
+  leave zero free physical parameters. In ``two_component`` this is an error
+  only with ``per_angle_mode: constant``; the other modes still fit the
+  scaling.
+* A parameter with equal ``min`` and ``max`` is given a different value in
+  ``fixed_parameters``.
 
 Fix
 ~~~
@@ -204,7 +215,9 @@ Fix
    configured mode.
 2. To hold contrast/offset at a fixed value, use ``per_angle_scaling``
    initial values instead of ``fixed_parameters``.
-3. Free at least one physical parameter between the two keys.
+3. Free at least one physical parameter.
+4. Make the ``fixed_parameters`` value equal to the bounds, or widen the
+   bounds.
 
 ``convergence_status == "max_iter"``
 ------------------------------------

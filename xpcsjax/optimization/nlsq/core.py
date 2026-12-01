@@ -642,12 +642,15 @@ def fit_nlsq_jax(
                 adapter_error,
                 wrapper_error,
             )
-            n_params = len(x0)
-            # No solve happened: uncertainties are UNKNOWN (NaN + placeholder
-            # flag), never a zeros/identity sentinel that reads as a real value.
+            from xpcsjax.optimization.nlsq.parameter_utils import failed_fit_vector
+
+            failed_params, failed_unc = failed_fit_vector(np.asarray(x0), resolved_physical)
+            n_params = failed_params.size
+            # No solve happened: free uncertainties are UNKNOWN (NaN + placeholder
+            # flag), never a zeros/identity sentinel; held ones are zero.
             result = OptimizationResult(
-                parameters=np.asarray(x0),
-                uncertainties=np.full(n_params, np.nan),
+                parameters=failed_params,
+                uncertainties=failed_unc,
                 covariance=np.full((n_params, n_params), np.nan),
                 chi_squared=float("inf"),
                 reduced_chi_squared=float("inf"),
@@ -1644,9 +1647,9 @@ def fit_nlsq_multistart(
 
         # values_full must be the ACTUAL initial/configured physical values,
         # not the lower bound -- resolve_optimized_physical_parameters only
-        # overwrites values_full at genuinely fixed_parameters-listed
-        # positions (see its docstring); an active_parameters-excluded
-        # (but not fixed_parameters) position is left exactly as passed in
+        # overwrites values_full at fixed_parameters-listed and equal-bound
+        # positions (see its docstring); a position that is only
+        # active_parameters-excluded is left exactly as passed in
         # here, and _SingleFitWorker later restores that slot from it. Using
         # lower_bounds silently moved an excluded parameter to its lower
         # bound instead of leaving it at its initial value. `initial_params`
@@ -1760,16 +1763,26 @@ def fit_nlsq_multistart(
         f"basins={result.n_unique_basins}"
     )
 
+    result.resolved_physical = resolved_physical
     return result
 
 
-def _cmaes_failed_result(x0: np.ndarray, execution_time: float, e: Exception) -> OptimizationResult:
-    """Build the standard failed CMA-ES result (extracted byte-identical, Phase 6)."""
-    n_params = len(x0)
+def _cmaes_failed_result(
+    x0: np.ndarray,
+    execution_time: float,
+    e: Exception,
+    held_physical: Any = None,
+    stripped: bool = False,
+) -> OptimizationResult:
+    """Build the standard failed CMA-ES result."""
+    from xpcsjax.optimization.nlsq.parameter_utils import failed_fit_vector
+
+    parameters, uncertainties = failed_fit_vector(x0, held_physical, stripped=stripped)
+    n_params = parameters.size
     return OptimizationResult(
-        parameters=np.asarray(x0),
-        # No solve happened: unknown uncertainties, flagged — not zeros/identity.
-        uncertainties=np.full(n_params, np.nan),
+        parameters=parameters,
+        # No solve happened: free uncertainties unknown and flagged, held ones zero.
+        uncertainties=uncertainties,
         covariance=np.full((n_params, n_params), np.nan),
         chi_squared=float("inf"),
         reduced_chi_squared=float("inf"),
@@ -1972,6 +1985,23 @@ def fit_nlsq_cmaes(
                 per_angle_scaling=per_angle_scaling,
                 _skip_global_selection=True,
             )
+
+    # Resolved up front too, so a fit that fails early still reports held values.
+    _held_physical = None
+    if HAS_PARAMETER_MANAGER:
+        from xpcsjax.optimization.nlsq.parameter_utils import (
+            resolve_optimized_physical_parameters,
+        )
+
+        _names = _get_physical_param_names(analysis_mode)
+        _held_physical = resolve_optimized_physical_parameters(
+            param_manager,
+            _names,
+            values_full=np.asarray(x0)[-len(_names) :],
+            lower_full=np.asarray(lower_bounds)[-len(_names) :],
+            upper_full=np.asarray(upper_bounds)[-len(_names) :],
+        )
+    _cmaes_phys_free_mask = None
 
     # Prepare data arrays for CMA-ES
     # Need to build model function and flatten data
@@ -2422,7 +2452,11 @@ def fit_nlsq_cmaes(
             # scaling-head layout (0 for physics-only, 2 for averaged, 2*n_phi for the
             # individual/per-angle CMA-ES vector). Slicing a fixed 2-element head would
             # read the wrong index (e.g. D_offset instead of phi0) in individual mode.
-            physical_params = x0[len(x0) - n_physical :]
+            physical_params = np.where(  # equal bounds fix a value x0 may not hold yet
+                bounds[0][-n_physical:] == bounds[1][-n_physical:],
+                bounds[0][-n_physical:],
+                x0[len(x0) - n_physical :],
+            )
             phi0_idx = _get_physical_param_names(analysis_mode).index("phi0")
             # If phi0 is itself a fixed_parameters override, x0's warm-started
             # value may not equal the configured override yet (this runs
@@ -2492,7 +2526,6 @@ def fit_nlsq_cmaes(
         )
 
         physical_names = _get_physical_param_names(analysis_mode)
-        _cmaes_phys_free_mask = None
         resolved_physical = None
         if HAS_PARAMETER_MANAGER:
             resolved_physical = resolve_optimized_physical_parameters(
@@ -2618,6 +2651,8 @@ def fit_nlsq_cmaes(
         nlsq_warmstart_chi2 = float("inf")
         nlsq_warmstart_params = None
         nlsq_warmstart_cov = None
+        nlsq_warmstart_converged = False
+        x0_start = np.clip(np.asarray(x0, dtype=np.float64), bounds[0], bounds[1])
 
         warmstart_enabled = cmaes_dict.get("nlsq_warmstart", True)
         if warmstart_enabled:
@@ -2635,6 +2670,7 @@ def fit_nlsq_cmaes(
                     nlsq_warmstart_chi2 = warmstart_result["chi_squared"]
                     nlsq_warmstart_params = warmstart_result["popt"]
                     nlsq_warmstart_cov = warmstart_result["pcov"]
+                    nlsq_warmstart_converged = bool(warmstart_result["success"])
                     # Use NLSQ solution as CMA-ES starting point
                     x0 = np.asarray(nlsq_warmstart_params)
                     logger.info(
@@ -2704,6 +2740,7 @@ def fit_nlsq_cmaes(
                 success=True,
                 diagnostics={
                     "selected": "nlsq_warmstart_auto_skip",
+                    "converged": nlsq_warmstart_converged,
                     "warmstart_reduced_chi2": warmstart_reduced_chi2,
                     "warmstart_raw_chi2": nlsq_warmstart_chi2,
                     "warmstart_skip_threshold": warmstart_skip_threshold,
@@ -2757,6 +2794,7 @@ def fit_nlsq_cmaes(
                 diagnostics={
                     **cmaes_result.diagnostics,
                     "selected": "nlsq_warmstart",
+                    "converged": nlsq_warmstart_converged,
                     "cmaes_chi_squared": cmaes_result.chi_squared,
                     "nlsq_warmstart_chi_squared": nlsq_warmstart_chi2,
                 },
@@ -2780,6 +2818,37 @@ def fit_nlsq_cmaes(
                         f"CMA-ES chi2={cmaes_result.chi_squared:.4e} <= "
                         f"NLSQ chi2={nlsq_warmstart_chi2:.4e}"
                     )
+
+        # A search that ends worse than the values it started from is no answer.
+        if cmaes_result.diagnostics.get("selected") not in (
+            "nlsq_warmstart",
+            "nlsq_warmstart_auto_skip",
+        ):
+            start_residuals = ydata - np.asarray(model_for_cmaes(xdata, *x0_start))
+            if sigma_flat is not None:
+                start_residuals = start_residuals / sigma_flat
+            start_chi2 = float(np.sum(start_residuals**2))
+            if np.isfinite(start_chi2) and not (cmaes_result.chi_squared <= start_chi2):
+                logger.warning(
+                    f"[CMA-ES] Search ended worse than the starting values "
+                    f"(chi2={cmaes_result.chi_squared:.4e} against {start_chi2:.4e}); "
+                    "returning the starting values, marked failed."
+                )
+                cmaes_result = CMAESResult(
+                    parameters=x0_start,
+                    covariance=None,
+                    chi_squared=start_chi2,
+                    success=False,
+                    diagnostics={
+                        **cmaes_result.diagnostics,
+                        "selected": "start",
+                        "converged": False,
+                        "cmaes_chi_squared": cmaes_result.chi_squared,
+                    },
+                    method_used="cmaes",
+                    nlsq_refined=False,
+                    message="The search ended worse than the starting values",
+                )
 
         execution_time = time.time() - start_time
 
@@ -2962,6 +3031,8 @@ def fit_nlsq_cmaes(
         )
 
         quality_flag = quality_flag_from_reduced_chi2(reduced_chi_squared)
+        if cmaes_result.diagnostics.get("selected") == "start":
+            quality_flag = "poor"
 
     except ValueError as e:
         if (
@@ -2983,11 +3054,15 @@ def fit_nlsq_cmaes(
             raise
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
-        return _cmaes_failed_result(x0, execution_time, e)
+        return _cmaes_failed_result(
+            x0, execution_time, e, _held_physical, _cmaes_phys_free_mask is not None
+        )
     except (RuntimeError, TypeError, OSError, MemoryError) as e:
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
-        return _cmaes_failed_result(x0, execution_time, e)
+        return _cmaes_failed_result(
+            x0, execution_time, e, _held_physical, _cmaes_phys_free_mask is not None
+        )
     else:
         # Result construction below is intentionally OUTSIDE the except clauses
         # above: a ValueError raised here (e.g. OptimizationResult.__post_init__
@@ -3021,6 +3096,9 @@ def fit_nlsq_cmaes(
                 _cm_cov, _cm_unc, _ = finalize_covariance(None, result_param_count)
             else:
                 _cm_unc = np.sqrt(np.clip(_d, 0.0, None))
+        from xpcsjax.optimization.nlsq.parameter_utils import zero_fixed_uncertainties
+
+        _cm_unc = zero_fixed_uncertainties(_cm_unc, resolved_physical)
         result = OptimizationResult(
             parameters=final_params,
             uncertainties=_cm_unc,

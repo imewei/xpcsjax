@@ -272,10 +272,11 @@ class HeterodyneParameterManager:
         ``n_varying + n_scaling``; ``covariance_reduced`` is square of that
         size. The scaling block (and all its cross-covariance with physics)
         passes through unchanged; the physics block expands from
-        ``n_varying`` to 14, filling any ordinary fixed (non-tied) physics
-        row/column with NaN (no covariance was computed for a constant) and
-        mirroring each tied child's row/column onto its parent's (same free
-        variable, not independently estimated).
+        ``n_varying`` to 14 and mirrors each tied child's row/column onto its
+        parent's (same free variable, not independently estimated). A held
+        physics parameter (not varying, not tied) is a constant: its
+        uncertainty is zero, and so are its covariance row and column when a
+        covariance was measured at all (else they are NaN like the rest).
 
         Parameters
         ----------
@@ -284,9 +285,10 @@ class HeterodyneParameterManager:
         covariance_reduced : numpy.ndarray or None
             Shape ``(n_varying + n_scaling, n_varying + n_scaling)``, or
             ``None`` (e.g. a global-escape result with no covariance solve)
-            -> the physics/scaling covariance block of the output is all-NaN.
+            -> the output covariance is all-NaN.
         uncertainties_reduced : numpy.ndarray or None
-            Shape ``(n_varying + n_scaling,)``, or ``None`` -> all-NaN output.
+            Shape ``(n_varying + n_scaling,)``, or ``None`` -> NaN for every
+            entry that is not held.
         n_scaling : int
             Number of scaling DOF in the reduced vector (0 for ``constant``,
             2 for ``averaged``, ``2 * n_phi`` for ``individual``).
@@ -374,6 +376,21 @@ class HeterodyneParameterManager:
                     fi = full_scaling_pos[i]
                     cov_full[fa, fi] = cov_r[physics_pos[a], scaling_pos[i]]
                     cov_full[fi, fa] = cov_r[scaling_pos[i], physics_pos[a]]
+
+        # Zero rows of held slots are not a measurement.
+        measured = False
+        if covariance_reduced is not None:
+            variance = np.diag(covariance_reduced)
+            measured = bool(np.any(np.isfinite(variance) & (variance > 0)))
+        varying = set(self.varying_indices)
+        for idx in range(14):
+            if idx in varying:
+                continue
+            held = full_physics_pos[idx]  # a tied child is overwritten below
+            unc_full[held] = 0.0
+            if measured:
+                cov_full[held, :] = 0.0
+                cov_full[:, held] = 0.0
 
         for child_idx, parent_idx in self.tied_idx_pairs:
             fc = full_physics_pos[child_idx]

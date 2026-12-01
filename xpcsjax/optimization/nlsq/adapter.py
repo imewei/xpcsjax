@@ -80,9 +80,11 @@ from xpcsjax.optimization.nlsq.adapter_base import (
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
+    failed_fit_vector,
     restore_by_mask_jax,
     restore_by_mask_numpy,
     strip_by_mask,
+    zero_fixed_uncertainties,
 )
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.utils.logging import get_logger
@@ -1463,11 +1465,8 @@ class NLSQAdapter(NLSQAdapterBase):
                 ]
             )
             # `n_params` (computed above from the pre-narrowing initial_params)
-            # must track this reassignment too -- the except block below pairs
-            # `parameters=initial_params` (narrowed) with
-            # `uncertainties=np.zeros(n_params)` (would otherwise stay at the
-            # stale full-length count), which OptimizationResult's
-            # length-consistency check rejects.
+            # follows the narrowed vector; the except block below rebuilds the
+            # full vector with `failed_fit_vector`.
             n_params = len(initial_params)
             bounds = (
                 np.concatenate(
@@ -1642,10 +1641,14 @@ class NLSQAdapter(NLSQAdapterBase):
             logger.error("NLSQ optimization failed: %s", e)
             # Return failed result (T012, T017: include cache metadata)
             execution_time = time.time() - start_time
+            failed_params, failed_unc = failed_fit_vector(
+                initial_params, resolved_physical, stripped=_phys_free_mask is not None
+            )
+            n_params = failed_params.size
             return OptimizationResult(
-                parameters=initial_params,
-                # No solve: unknown uncertainties, flagged (never zeros/identity).
-                uncertainties=np.full(n_params, np.nan),
+                parameters=failed_params,
+                # No solve: free uncertainties unknown and flagged, held ones zero.
+                uncertainties=failed_unc,
                 covariance=np.full((n_params, n_params), np.nan),
                 chi_squared=float("inf"),
                 reduced_chi_squared=float("inf"),
@@ -1675,6 +1678,9 @@ class NLSQAdapter(NLSQAdapterBase):
             execution_time=execution_time,
             cache_hit=cache_hit,
             jit_compiled=jit_compiled,
+        )
+        opt_result.uncertainties = zero_fixed_uncertainties(
+            opt_result.uncertainties, resolved_physical
         )
 
         logger.info(
