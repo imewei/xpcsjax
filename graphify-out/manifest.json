@@ -1044,9 +1044,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/adapter.py": {
-    "mtime": 1796080387.7277668,
-    "seen": 1796083248.915641,
-    "ast_hash": "3106db3aeef504d00d6e21a957b86df2",
+    "mtime": 1796092452.130649,
+    "seen": 1796093243.6779473,
+    "ast_hash": "e3f2c04230ae348a2990fff5acadb224",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/__init__.py": {
@@ -1308,9 +1308,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/heterodyne_hybrid_streaming.py": {
-    "mtime": 1795874715.1838846,
-    "seen": 1795875451.000552,
-    "ast_hash": "796f82e067b265532b7f3a83dfa4b783",
+    "mtime": 1796092452.130649,
+    "seen": 1796093243.678032,
+    "ast_hash": "9eb6d28e442a547645a99c4675665776",
     "semantic_hash": ""
   },
   "xpcsjax/data/angle_filtering.py": {
@@ -1554,9 +1554,9 @@
     "semantic_hash": "eaf5f0192ecf12f6f90005af566836de"
   },
   "xpcsjax/runtime/utils/system_validator.py": {
-    "mtime": 1789550825.8231254,
-    "seen": 1789550844.806813,
-    "ast_hash": "a7075ad5c66accf8fca9d206441087a6",
+    "mtime": 1796092452.129649,
+    "seen": 1796093243.6780741,
+    "ast_hash": "af7ce18fede2d2041801aa877034902b",
     "semantic_hash": ""
   },
   "xpcsjax/runtime/utils/__init__.py": {
@@ -1722,9 +1722,9 @@
     "semantic_hash": "91e52653d19d9aad95d2bb147d97a6d9"
   },
   "docs/source/installation.rst": {
-    "mtime": 1789590207.5931451,
-    "seen": 1795742487.2236688,
-    "ast_hash": "e57602c3895169158bfa97c5d84c6bf4",
+    "mtime": 1796091557.9417775,
+    "seen": 1796093243.6782336,
+    "ast_hash": "b9e116b2a909697a4306da05d0db6a8b",
     "semantic_hash": ""
   },
   "docs/source/changelog.rst": {
@@ -1746,15 +1746,15 @@
     "semantic_hash": ""
   },
   "docs/source/development/nlsq_integration.rst": {
-    "mtime": 1788583945.274626,
-    "seen": 1789453660.4954624,
-    "ast_hash": "95d12f3d2da1f28a87f87e48ac4bb381",
+    "mtime": 1796091557.9427776,
+    "seen": 1796093243.6782162,
+    "ast_hash": "6eec0e7f9b0710c671fdefd118f6315d",
     "semantic_hash": ""
   },
   "docs/source/development/contributing.rst": {
-    "mtime": 1789492038.2053163,
-    "seen": 1789495437.410422,
-    "ast_hash": "d3733ab0f0594ea3d7c1ab8a71c93e85",
+    "mtime": 1796091557.9417775,
+    "seen": 1796093243.6782112,
+    "ast_hash": "bf3541051c23d6dff80d460e2c5fbe46",
     "semantic_hash": ""
   },
   "docs/source/development/testing.rst": {
@@ -1782,9 +1782,9 @@
     "semantic_hash": "84a1b55fa965b5e73d7e54b5a3a788a1"
   },
   "docs/source/advanced/architecture.rst": {
-    "mtime": 1789491996.4566262,
-    "seen": 1789495437.4103763,
-    "ast_hash": "12953a5f404fac8b67a4dcbe06f2db92",
+    "mtime": 1796091557.9407775,
+    "seen": 1796093243.678173,
+    "ast_hash": "aff9b968b4b14fb7ce0cf0c9608b46ee",
     "semantic_hash": ""
   },
   "docs/source/advanced/anti_degeneracy.rst": {
@@ -1848,9 +1848,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/nlsq_fitting.rst": {
-    "mtime": 1796086836.7737203,
-    "seen": 1796087030.4453764,
-    "ast_hash": "b1080266bf230d7e2611c93d4cddcc74",
+    "mtime": 1796091557.9417775,
+    "seen": 1796093243.6782687,
+    "ast_hash": "feff2244832bcb8afdf6d581227b505a",
     "semantic_hash": ""
   },
   "docs/source/user_guide/visualization.rst": {
@@ -1860,9 +1860,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/troubleshooting.rst": {
-    "mtime": 1788583942.0166245,
-    "seen": 1789453660.4954875,
-    "ast_hash": "c1b6e125b7b9c3c4dfe3749631aa8eda",
+    "mtime": 1796091557.9417775,
+    "seen": 1796093243.678272,
+    "ast_hash": "3b6012a148c9583f27c2bcfb0e3a13e4",
     "semantic_hash": ""
   },
   "docs/source/user_guide/analysis_modes.rst": {
@@ -1932,9 +1932,9 @@
     "semantic_hash": ""
   },
   "docs/source/api/optimization.rst": {
-    "mtime": 1795746638.6179137,
-    "seen": 1795749371.7199924,
-    "ast_hash": "b582d56f1b19afecea12422118e54237",
+    "mtime": 1796091557.9407775,
+    "seen": 1796093243.678198,
+    "ast_hash": "92e7f51076d2bebf9e2a8a315fbce16e",
     "semantic_hash": ""
   },
   "docs/source/api/public.rst": {
