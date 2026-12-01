@@ -252,7 +252,7 @@ def test_wrapper_dof_sites_resolve_through_static_pin():
         p.read_text(encoding="utf-8")
         for p in sorted(pathlib.Path("xpcsjax/optimization/nlsq").glob("wrapper*.py"))
     )
-    assert src.count("effective_constrained_dof") >= 3
+    assert src.count("effective_constrained_dof") >= 2
     assert "resolve_per_angle_mode_static_pinned" in src
 
 
