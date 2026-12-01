@@ -86,9 +86,10 @@ test:
   imports:
     - xpcsjax
   commands:
-    # `pip check` is omitted. It was needed because nlsq 0.7.x METADATA listed
-    # dev/docs/GUI packages as unconditional Requires-Dist; nlsq 0.8.1 marks
-    # them with extras, but re-enabling the check has not been tried.
+    # `pip check` is omitted. It was needed because nlsq 0.7.6 METADATA listed
+    # dev/docs/GUI packages as unconditional Requires-Dist; 0.8.1 METADATA has
+    # no dev/docs requirement and puts GUI and GPU behind extras. Re-enabling
+    # the check has not been tried.
     - xpcsjax --help
   requires:
     - pip

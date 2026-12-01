@@ -129,9 +129,8 @@ where :math:`N` is the number of independent residuals included in
 the fit and :math:`p` the active parameter count. A parameter fixed through
 ``fixed_parameters``, or left out of ``active_parameters``, is not estimated and
 is not counted. A parameter held only by equal bounds is not fixed in this
-sense: an out-of-core fit still counts it, and an in-memory fit with equal
-bounds fails. Some ``laminar_flow`` routes set residuals to zero and leave
-those rows out of :math:`N`:
+sense: an out-of-core fit still counts it. Some ``laminar_flow`` routes set
+residuals to zero and leave those rows out of :math:`N`:
 
 * stratified least squares and streaming: :math:`N` counts the rows off the
   diagonal whose :math:`\sigma` is finite and above 1e-10;

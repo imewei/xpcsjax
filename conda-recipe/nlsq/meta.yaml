@@ -56,7 +56,7 @@ requirements:
 test:
   imports:
     - nlsq
-  # pip check is omitted. It was needed for nlsq 0.7.x METADATA (dev/docs
+  # pip check is omitted. It was needed for nlsq 0.7.6 METADATA (dev/docs/GUI
   # packages as unconditional Requires-Dist); it has not been tried on 0.8.1.
   commands:
     - nlsq --help
