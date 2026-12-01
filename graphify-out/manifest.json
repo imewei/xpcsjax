@@ -4236,15 +4236,15 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_layer2_chunked.py": {
-    "mtime": 1796158609.1908848,
-    "seen": 1796159609.303442,
-    "ast_hash": "45ac9ee7a0a06f3e5d77284a12aa531f",
+    "mtime": 1796159632.4766922,
+    "seen": 1796159891.8607028,
+    "ast_hash": "4559f458ca7a85639dd84172c6cca5a0",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/hybrid_streaming_chunked.py": {
-    "mtime": 1796158558.5208273,
-    "seen": 1796158575.9884276,
-    "ast_hash": "a6108ee8831764efff7820f70ad4684b",
+    "mtime": 1796159644.9796817,
+    "seen": 1796159891.861215,
+    "ast_hash": "23a87cfd644f97766acfec4dbe7f349c",
     "semantic_hash": ""
   }
 }
