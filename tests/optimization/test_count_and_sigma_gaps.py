@@ -605,9 +605,14 @@ def test_sigma_uniformity_is_relative_to_its_size(monkeypatch, uniform):
         assert result.chi_squared > 1e10  # (residual / sigma)^2, not the raw SSR
 
 
-def test_adapter_warns_that_tiny_heteroscedastic_sigma_is_dropped(monkeypatch, caplog):
-    sigma = np.full((3, 20, 20), 1e-9)
-    sigma[:, ::2] *= 2.0
+@pytest.mark.parametrize(
+    "per_angle",
+    # The second differs by more than rtol only between its minimum and maximum.
+    [(1e-9, 2e-9, 1e-9), (1.000006e-9, 1e-9, 1.000012e-9)],
+    ids=["factor_two", "extrema_only"],
+)
+def test_adapter_warns_that_tiny_heteroscedastic_sigma_is_dropped(monkeypatch, caplog, per_angle):
+    sigma = np.ones((3, 20, 20)) * np.array(per_angle)[:, None, None]
     data, config, _ = _wrapper_inputs("laminar_flow", sigma, {})
 
     def stop(*args, **kwargs):
