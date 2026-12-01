@@ -126,9 +126,12 @@ The reduced statistic is:
    \chi^2_\nu \;=\; \frac{\chi^2}{N - p}
 
 where :math:`N` is the number of independent residuals included in
-the fit and :math:`p` the active parameter count (a fixed parameter is not
-estimated, so it is not counted). Some ``laminar_flow`` routes
-set residuals to zero and leave those rows out of :math:`N`:
+the fit and :math:`p` the active parameter count. A parameter fixed through
+``fixed_parameters``, or left out of ``active_parameters``, is not estimated and
+is not counted. A parameter held only by equal bounds is not fixed in this
+sense: an out-of-core fit still counts it, and an in-memory fit with equal
+bounds fails. Some ``laminar_flow`` routes set residuals to zero and leave
+those rows out of :math:`N`:
 
 * stratified least squares and streaming: :math:`N` counts the rows off the
   diagonal whose :math:`\sigma` is finite and above 1e-10;
@@ -208,8 +211,12 @@ Typical tags are:
   to another strategy mid-fit (e.g. ``strategy_fallback_to_out_of_core``).
 * ``"nlsq_dropped_chunks: <report>"`` — NLSQ's chunked solver (1,000,000 or
   more residual rows) left chunks out of the fit because they failed or had an
-  unusable covariance. The result is ``"partial"`` with ``quality_flag``
-  ``"unknown"`` and ``NaN`` uncertainties.
+  unusable covariance. The result is ``"partial"`` (a single fit that is
+  ``"failed"`` stays ``"failed"``; multi-start reports ``"partial"``) with
+  ``quality_flag`` ``"unknown"`` and ``NaN`` uncertainties, except that a fixed
+  parameter still reports 0.0 on a flagged single fit. Detection reads
+  internals of nlsq 0.8.1; without them such a fit raises
+  ``NLSQInternalsError``.
 
 The trail is a plain ``list[str]``, append-only, and survives
 serialisation, so it can be audited after the fact.

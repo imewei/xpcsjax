@@ -29,32 +29,39 @@ the rendered documentation.
   has `convergence_status` `"partial"` (`success` False; a single fit that is
   `"failed"` stays so, while multi-start reports `"partial"`), `quality_flag`
   `"unknown"`, `NaN` covariance and uncertainties, `covariance_is_placeholder`,
-  and an `nlsq_dropped_chunks:` entry per NLSQ report in `recovery_actions`.
+  and in `recovery_actions` an `nlsq_dropped_chunks:` entry for failed chunks
+  and one for unusable covariance.
   Fitted parameters and chi-squared do not change.
   A fixed parameter still reports 0.0 uncertainty on a flagged single fit
   (multi-start reports `NaN`). Multi-start keeps the flag, and ranks a successful
   start with no dropped chunk above one that dropped some, even with a higher
   chi-squared. When no start succeeds and some dropped chunks, it does not raise
   and returns the best of those. Fits without a dropped chunk are unchanged.
-  While such a solve runs, a warning filter set by the caller does not apply to
-  these two NLSQ reports.
+  Detection reads internals of nlsq 0.8.1
+  (`LargeDatasetFitter._finalize_chunked_results`); with an nlsq that lacks
+  them, such a fit raises `NLSQInternalsError`.
 - **A repeated phi angle keeps its own `sigma`.** When one angle was measured
-  more than once and `sigma` differs between the measurements, some rows were
-  weighted with another measurement's `sigma`: in stratified least squares, the
-  in-memory fit on angle-stratified data, sequential fits and non-whitened
-  streaming (half the rows for angles [0, 45, 45, 90], up to three quarters when
-  unsorted). Whitened streaming raised `ValueError` instead and the fit fell
-  back to stratified least squares. Each row now uses its own measurement's
-  `sigma`, so fitted parameters, chi-squared,
-  uncertainties and the observed-row count change in those fits, and whitened
-  streaming now runs. Fits with unique angles are unchanged. Repeated angles
-  still share one contrast and offset.
+  more than once and `sigma` differs between the measurements, rows could be
+  weighted with another measurement's `sigma`, rows of other angles included: in
+  stratified least squares, the in-memory fit on angle-stratified data,
+  sequential fits, and non-whitened streaming with the hierarchical layer.
+  Whitened streaming raised `ValueError` instead and the fit fell back to
+  stratified least squares. Each row now uses its own measurement's `sigma`, so
+  parameters, chi-squared and uncertainties change in those fits, and whitened
+  streaming now runs. Where the measurements mask different cells, the
+  observed-row count of stratified and in-memory fits changes too. Fits with
+  unique angles are unchanged. Repeated angles still share one contrast and
+  offset.
 - **Out-of-core divides reduced chi-squared by the parameter count its
   covariance used.** With fixed physical parameters it still counted them, so
-  reduced chi-squared was too high by (n - p_free) / (n - p_all). It now drops
-  slightly in those fits, in `laminar_flow` and the static modes, and
-  `quality_flag` can change at a threshold. `chi_squared`, covariance and fitted
-  parameters do not change.
+  reduced chi-squared was too high by a factor (n - p_free) / (n - p_all). It
+  now drops slightly in those fits, in `laminar_flow` and the static modes, and
+  `quality_flag` can change at a threshold. In a `laminar_flow` fit whose rows
+  with a residual outnumber the free parameters but not all parameters, reduced
+  chi-squared and covariance were a `NaN` placeholder with `quality_flag`
+  `"unknown"`; reduced chi-squared is now finite, and so is the covariance when
+  the free parameters are identifiable. `chi_squared`, fitted parameters and,
+  in all other cases, the covariance do not change.
 - **`laminar_flow` fits that zero some residuals count only the other rows**
   (#93). `reduced_chi_squared` used to divide by every residual row, including
   the zeroed ones. It now divides by the counted rows minus parameters, and the

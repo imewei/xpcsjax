@@ -176,9 +176,11 @@ as :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.convergence_statu
     heterodyne joint fit, or a fallback/executor path that finished
     without a clean success flag. Typically pairs with a ``"marginal"``
     ``quality_flag``; inspect the per-angle diagnostics before reporting.
-    A fit whose chunked solver dropped chunks is also ``"partial"``, with
-    ``quality_flag`` ``"unknown"`` and ``NaN`` uncertainties (see the
-    ``nlsq_dropped_chunks`` entry in ``recovery_actions``).
+    A fit whose chunked solver dropped chunks is also ``"partial"`` (a single
+    fit that is ``"failed"`` stays ``"failed"``), with ``quality_flag``
+    ``"unknown"`` and ``NaN`` uncertainties; a fixed parameter still reports
+    0.0 on a flagged single fit (see the ``nlsq_dropped_chunks`` entry in
+    ``recovery_actions``).
 
 What to do when convergence_status != 'converged'
 -------------------------------------------------
