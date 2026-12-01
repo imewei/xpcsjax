@@ -211,13 +211,14 @@ and on the plain branch the gradient monitor does too.
 ``laminar_flow`` always carries ``sigma`` (0.01 is filled in when the data has
 none). Its plain branch streams a fit when per-angle scaling is on in
 ``averaged`` or ``constant`` mode, no custom ``group_variance_indices`` is set
-while layer 3 is on, and no two times lie within 1e-15 of each other. On every
-branch, ``t1`` and ``t2`` columns that hold different times raise
-``NLSQTimeAxisError``, with no fallback. Data and model are then divided by
-``sigma``, and NLSQ is given none. Diagonal rows and rows with ``sigma`` at or
+while layer 3 is on, and no two times lie within 1e-15 of each other. Data and
+model are then divided by ``sigma``, and NLSQ is given none. Diagonal rows and rows with ``sigma`` at or
 below 1e-10, or not finite, are left out; a warning and
 ``n_rows_dropped_sigma`` in the streaming diagnostics count the off-diagonal rows
 dropped for ``sigma``. If no row remains, the fit raises an error.
+
+On every streaming branch, ``t1`` and ``t2`` columns that hold different times
+raise ``NLSQTimeAxisError``, with no fallback.
 
 An eligible fit falls back to stratified least-squares if a solver phase fails,
 if its result is rejected (a non-finite parameter or cost, or a weighted cost
