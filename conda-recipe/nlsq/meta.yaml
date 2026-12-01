@@ -50,8 +50,10 @@ requirements:
     - pyyaml >=6.0.3
     # Global optimization -- built and hosted on imewei channel
     - evosax >=0.2.0
-    # PySide6 and pyqtgraph are nlsq's optional `gui` extra: nlsq-gui needs
-    # them installed.
+    # Qt GUI -- mandatory in this recipe, which ships the nlsq-gui entry point.
+    # nlsq's METADATA lists both in its optional `gui` extra; floors from there.
+    - pyside6 >=6.10.0
+    - pyqtgraph >=0.14.0
 
 test:
   imports:
