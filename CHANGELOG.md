@@ -146,13 +146,13 @@ the rendered documentation.
   tied child with equal bounds used to be accepted, with its bounds ignored.
 - **A CMA-ES search that ends worse than its starting values returns them**,
   marked `"failed"` with `quality_flag` `"poor"` and no covariance. This
-  concerns `laminar_flow`, static and per-angle `two_component` fits, mainly
-  when the warm start is off or fails; the worse values used to be returned,
-  sometimes as `"converged"`.
+  concerns `laminar_flow` and static fits, mainly when the warm start is off or
+  fails; the worse values used to be returned, sometimes as `"converged"`.
 - **The convergence status comes from the fit whose values are returned.** A
   warm start kept over the search, or used to skip it, is `"converged"` only if
-  it converged itself, and a per-angle `two_component` search rescued only by
-  the refinement is `"failed"`.
+  it converged itself. Values from the CMA-ES refinement step are `"converged"`
+  only if that step converged, even when the search before it did; a joint
+  `two_component` result needs both.
 - **A held parameter reports zero uncertainty everywhere** (#100). This covers
   `fixed_parameters`, `active_parameters` and equal bounds. `two_component`
   used to report `NaN` for it, and so did `laminar_flow` and static fits
@@ -160,8 +160,12 @@ the rendered documentation.
   `two_component` also reports a zero covariance row and column for it when a
   covariance was measured. A failed fit now carries the held value instead of
   the starting value, or instead of leaving it out.
-- **A held value stays exact in the one-angle-at-a-time fit** (#100). Averaging
-  the angles' results could move it by about 1e-10, outside equal bounds.
+- **Multi-start reports the free uncertainties when a value is held.** The zero
+  variance of the held value used to turn the whole covariance into `NaN`.
+- **A held value stays exact** (#100). Averaging the one-angle-at-a-time
+  results could move it by about 1e-10, and the shear log transform by one
+  rounding step, both outside equal bounds. When no angle measured a
+  covariance, that fit no longer shows zero covariance rows for held values.
 - **`two_component` with every physics parameter held and `per_angle_mode:
   constant` now raises.** Nothing is left to optimize; it used to end `"failed"`
   with `NaN` values. The other modes fit the scaling as before.

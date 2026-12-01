@@ -377,7 +377,11 @@ class HeterodyneParameterManager:
                     cov_full[fa, fi] = cov_r[physics_pos[a], scaling_pos[i]]
                     cov_full[fi, fa] = cov_r[scaling_pos[i], physics_pos[a]]
 
-        measured = covariance_reduced is not None and bool(np.isfinite(covariance_reduced).any())
+        # Zero rows of held slots are not a measurement.
+        measured = False
+        if covariance_reduced is not None:
+            variance = np.diag(covariance_reduced)
+            measured = bool(np.any(np.isfinite(variance) & (variance > 0)))
         varying = set(self.varying_indices)
         for idx in range(14):
             if idx in varying:

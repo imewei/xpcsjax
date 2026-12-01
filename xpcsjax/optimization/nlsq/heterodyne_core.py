@@ -2227,7 +2227,11 @@ def _fit_joint_cmaes_multi_phi(
             # converged/good off a keep-better SSR win with no confidence
             # behind it (same reasoning as the "cmaes_warmstart_kept" branch
             # below).
-            if cres.diagnostics.get("convergence_reason") not in CMAES_CONVERGED_REASONS:
+            # The returned values must have converged too (an adopted refinement
+            # that ran out of evaluations has not).
+            if cres.diagnostics.get(
+                "convergence_reason"
+            ) not in CMAES_CONVERGED_REASONS or not cres.diagnostics.get("converged", True):
                 _kept_result_success = False
         else:
             x_final, escape = x_warm, "cmaes_warmstart_kept"
@@ -2574,7 +2578,10 @@ def _cmaes_joint_candidate(
         config=cfg_cmaes,
     )
     if cres.success and cres.parameters is not None:
-        converged = cres.diagnostics.get("convergence_reason") in CMAES_CONVERGED_REASONS
+        # Both the global search and the returned point must have converged.
+        converged = cres.diagnostics.get(
+            "convergence_reason"
+        ) in CMAES_CONVERGED_REASONS and cres.diagnostics.get("converged", True)
         return np.asarray(cres.parameters, dtype=np.float64), converged
     return None, False
 

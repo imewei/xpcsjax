@@ -123,6 +123,22 @@ def test_expand_reduced_result_fixed_physics_param_without_a_covariance(measured
     assert np.all(np.isnan(cov_full))
 
 
+def test_expand_reduced_result_held_scaling_rows_are_not_a_measurement():
+    """Zero rows of held scaling must not turn an unknown held physics row into zeros."""
+    pm = _manager(active=[n for n in ALL_PARAM_NAMES if n != "D0_ref"])
+    n = len(pm.varying_indices)
+    cov = np.full((n + 2, n + 2), np.nan)
+    cov[n:, :] = 0.0
+    cov[:, n:] = 0.0
+
+    _, cov_full, unc_full = pm.expand_reduced_result(
+        np.ones(n + 2), cov, np.full(n + 2, np.nan), n_scaling=2, scaling_first=False
+    )
+    d0_ref_idx = list(ALL_PARAM_NAMES).index("D0_ref")
+    assert unc_full[d0_ref_idx] == 0.0
+    assert np.all(np.isnan(cov_full[d0_ref_idx, : len(ALL_PARAM_NAMES)]))
+
+
 def test_expand_reduced_result_tied_child_mirrors_parent_covariance():
     pm = _manager(tied={"D0_ref": "D0_sample"})
     n_varying = len(pm.varying_indices)

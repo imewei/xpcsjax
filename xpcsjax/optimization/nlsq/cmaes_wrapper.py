@@ -1317,10 +1317,11 @@ class CMAESWrapper:
         # heterodyne_core (which picks CMA-ES vs NLSQ off this flag) is not misled.
         success = cmaes_converged or nlsq_refined
         # ``success`` stays the candidate-ELIGIBILITY flag callers gate on (an
-        # adopted refinement makes the point usable). ``converged`` is the honest
-        # verdict: the global search converged, or the adopted refinement did.
+        # adopted refinement makes the point usable). ``converged`` is the verdict
+        # of the returned point: the refinement's when it was adopted, else the
+        # global search's.
         diagnostics["converged"] = bool(
-            cmaes_converged or (nlsq_refined and diagnostics.get("refinement_converged", False))
+            diagnostics.get("refinement_converged", False) if nlsq_refined else cmaes_converged
         )
         if nlsq_refined and not cmaes_converged:
             logger.warning(

@@ -143,17 +143,16 @@ CMA-ES search itself does not produce. The result reports
 What the fit returns
 --------------------
 
-These rules apply to ``laminar_flow`` and static fits and to the per-angle
-``two_component`` search.
-
-* ``convergence_status`` is the verdict of whichever fit supplied the returned
+* ``convergence_status`` is the verdict of the fit that supplied the returned
   values. A kept warm start is ``"converged"`` only if the warm start itself
-  converged, and a search that only the refinement rescued is ``"failed"``.
-* A search whose result has a higher chi-squared than its starting values is
-  discarded: the starting values are returned, ``"failed"`` with
-  ``quality_flag`` ``"poor"`` and no covariance, and a warning is logged. The
-  per-angle ``two_component`` metadata then reads
-  ``global_escape: cmaes_start_kept``.
+  converged. Values from the refinement step are ``"converged"`` only if that
+  step converged; if it was not adopted, the global search's verdict applies.
+  A joint ``two_component`` result also needs the global search to have
+  converged.
+* In ``laminar_flow`` and static fits, a search whose result has a higher
+  chi-squared than its starting values is discarded: the starting values are
+  returned, ``"failed"`` with ``quality_flag`` ``"poor"`` and no covariance,
+  and a warning is logged.
 
 Configuration
 -------------

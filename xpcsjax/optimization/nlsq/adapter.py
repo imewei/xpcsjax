@@ -1465,11 +1465,8 @@ class NLSQAdapter(NLSQAdapterBase):
                 ]
             )
             # `n_params` (computed above from the pre-narrowing initial_params)
-            # must track this reassignment too -- the except block below pairs
-            # `parameters=initial_params` (narrowed) with
-            # `uncertainties=np.zeros(n_params)` (would otherwise stay at the
-            # stale full-length count), which OptimizationResult's
-            # length-consistency check rejects.
+            # follows the narrowed vector; the except block below rebuilds the
+            # full vector with `failed_fit_vector`.
             n_params = len(initial_params)
             bounds = (
                 np.concatenate(
@@ -1650,7 +1647,7 @@ class NLSQAdapter(NLSQAdapterBase):
             n_params = failed_params.size
             return OptimizationResult(
                 parameters=failed_params,
-                # No solve: unknown uncertainties, flagged (never zeros/identity).
+                # No solve: free uncertainties unknown and flagged, held ones zero.
                 uncertainties=failed_unc,
                 covariance=np.full((n_params, n_params), np.nan),
                 chi_squared=float("inf"),

@@ -1084,9 +1084,11 @@ class NLSQWrapper(NLSQAdapterBase):
                 # at every FIXED physical position, mirroring the equivalent
                 # re-zero for the plain and out-of-core tiers above.
                 from xpcsjax.optimization.nlsq.parameter_utils import (
+                    pin_held_values,
                     zero_fixed_uncertainties,
                 )
 
+                seq_result.parameters = pin_held_values(seq_result.parameters, resolved_physical)
                 seq_result.uncertainties = zero_fixed_uncertainties(
                     seq_result.uncertainties, resolved_physical
                 )
@@ -2237,9 +2239,11 @@ class NLSQWrapper(NLSQAdapterBase):
         # position (physics is always the tail, per the layout contract above);
         # every other position keeps whatever the floor produced.
         from xpcsjax.optimization.nlsq.parameter_utils import (
+            pin_held_values,
             zero_fixed_uncertainties,
         )
 
+        result.parameters = pin_held_values(result.parameters, resolved_physical)
         result.uncertainties = zero_fixed_uncertainties(result.uncertainties, resolved_physical)
 
         # Anti-degeneracy: emit the SYMMETRIC top-level activation key set so the

@@ -27,6 +27,7 @@ from xpcsjax.optimization.nlsq.cmaes_wrapper import (
 from xpcsjax.optimization.nlsq.core import fit_nlsq_cmaes, fit_nlsq_jax
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+from xpcsjax.optimization.nlsq.strategies import sequential as sequential_module
 
 # --- #99: the reasons nlsq counts as converged --------------------------------
 
@@ -607,3 +608,146 @@ def test_two_component_search_verdict_is_not_the_polish(monkeypatch, converged):
     assert result.success is converged
     assert result.metadata["cmaes_winner"] == "cmaes"
     assert result.fitted_correlation is not None
+
+
+# --- the verdict belongs to the returned values -------------------------------
+
+
+def _refined_search(monkeypatch, reason, max_nfev):
+    class _Search:
+        def __init__(self, config):
+            pass
+
+        def fit(self, f, xdata, ydata, p0, bounds, sigma=None):
+            return {"popt": np.asarray(p0), "cmaes_diagnostics": {"convergence_reason": reason}}
+
+    monkeypatch.setattr("nlsq.global_optimization.CMAESOptimizer", _Search)
+    config = CMAESWrapperConfig(
+        normalize=False,
+        refinement_workflow="standard",
+        refinement_max_nfev=max_nfev,
+        auto_memory=False,
+    )
+    x = np.arange(1.0, 9.0)
+    return CMAESWrapper(config).fit(
+        lambda x, a: a * x, x, 2.0 * x, np.array([1.0]), (np.array([0.0]), np.array([4.0]))
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "max_nfev", "converged"),
+    [("xtol", 1, False), ("max_generations", 200, True)],
+    ids=["refinement_unconverged", "refinement_converged"],
+)
+def test_refined_values_carry_the_refinement_verdict(monkeypatch, reason, max_nfev, converged):
+    result = _refined_search(monkeypatch, reason, max_nfev)
+
+    assert result.nlsq_refined
+    assert result.diagnostics["refinement_converged"] is converged
+    assert result.diagnostics["converged"] is converged
+
+
+@pytest.mark.skipif(not hc.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize(("per_angle_mode", "n_phi"), [("individual", 2), ("auto", 3)])
+def test_joint_search_needs_its_refinement_to_converge_too(monkeypatch, per_angle_mode, n_phi):
+    def fake(model_func, xdata, ydata, p0, bounds, sigma=None, config=None):
+        return CMAESResult(
+            parameters=np.asarray(p0, dtype=np.float64),
+            covariance=None,
+            chi_squared=0.0,
+            success=True,
+            diagnostics={"convergence_reason": "ftol", "converged": False},
+            method_used="cmaes",
+            nlsq_refined=True,
+        )
+
+    monkeypatch.setattr(hc, "fit_with_cmaes", fake)
+    monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
+    model, c2, phi = make_synthetic_two_component(n_phi=n_phi, n_t=12)
+    config = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": per_angle_mode,
+            "enable_cmaes": True,
+            "cmaes_max_iterations": 5,
+            "max_nfev": 30,
+        }
+    )
+
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, config, None)
+
+    assert result.nlsq_diagnostics.get("global_escape") == "cmaes"
+    assert result.convergence_status == "failed"
+
+
+# --- held values on the remaining routes --------------------------------------
+
+
+def test_multi_start_keeps_the_free_covariance_when_a_value_is_held():
+    result = _held_alpha_fit(nlsq={"multi_start": {"enable": True, "n_starts": 1, "n_workers": 1}})
+
+    _assert_held_alpha(result)
+    names = list(base._PHYSICAL_BY_MODE["static_anisotropic"])
+    index = len(result.parameters) - len(names) + names.index("alpha")
+    assert np.all(np.delete(result.uncertainties, index) > 0.0)
+    assert np.all(np.isfinite(result.covariance))
+    assert np.all(result.covariance[index] == 0.0)
+    assert np.all(result.covariance[:, index] == 0.0)
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_sequential_held_covariance_needs_a_measurement(monkeypatch, measured):
+    def solve(subset, residual_func, initial_params, bounds, **kwargs):
+        n = len(initial_params)
+        return {
+            "parameters": np.asarray(initial_params),
+            "covariance": np.eye(n) if measured else np.full((n, n), np.nan),
+            "cost": 1.0,
+            "success": True,
+            "n_iterations": 1,
+            "message": "",
+            "n_points": subset.n_points,
+            "phi_angle": subset.phi_angle,
+            "jac_initial_norms": None,
+            "jac_final_norms": None,
+        }
+
+    monkeypatch.setattr(sequential_module, "optimize_single_angle", solve)
+    n_points = 12
+    t = np.linspace(0.0, 1.0, n_points)
+
+    result = sequential_module.optimize_per_angle_sequential(
+        phi=np.zeros(n_points),
+        t1=t,
+        t2=t,
+        g2_exp=t,
+        residual_func=lambda params, *args: t,
+        initial_params=np.array([1.0, 2.0]),
+        bounds=(np.array([0.0, 2.0]), np.array([5.0, 2.0])),
+    )
+
+    covariance = result.combined_covariance
+    if measured:
+        assert np.all(covariance[1] == 0.0) and np.all(covariance[:, 1] == 0.0)
+    else:
+        assert np.all(np.isnan(covariance))
+
+
+@pytest.mark.parametrize("sequential", [False, True], ids=["standard", "sequential"])
+def test_shear_transform_returns_the_held_value_exactly(sequential):
+    optimization = {"nlsq": {"shear_transforms": {"enable_gamma_dot_log": True}}}
+    if sequential:
+        optimization["stratification"] = {"force_sequential_fallback": True}
+    extra = {
+        "optimization": optimization,
+        "parameter_space": {"bounds": [{"name": "gamma_dot_t0", "min": 0.01, "max": 0.01}]},
+    }
+    config = ConfigManager(config_override=base._config("laminar_flow", extra_top=extra))
+
+    result = fit_nlsq_jax(base._synthetic_data("laminar_flow"), config, use_adapter=False)
+
+    params = np.asarray(result.parameters).ravel()
+    index = base._physical_index(len(params), base._ALL_PHYSICAL_NAMES, "gamma_dot_t0")
+    assert (result.device_info.get("strategy") == "sequential_per_angle") is sequential
+    assert params[index] == 0.01  # exp(log(0.01)) is one ulp off
+    assert result.uncertainties[index] == 0.0

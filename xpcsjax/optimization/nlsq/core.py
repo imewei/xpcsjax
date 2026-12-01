@@ -646,8 +646,8 @@ def fit_nlsq_jax(
 
             failed_params, failed_unc = failed_fit_vector(np.asarray(x0), resolved_physical)
             n_params = failed_params.size
-            # No solve happened: uncertainties are UNKNOWN (NaN + placeholder
-            # flag), never a zeros/identity sentinel that reads as a real value.
+            # No solve happened: free uncertainties are UNKNOWN (NaN + placeholder
+            # flag), never a zeros/identity sentinel; held ones are zero.
             result = OptimizationResult(
                 parameters=failed_params,
                 uncertainties=failed_unc,
@@ -1781,7 +1781,7 @@ def _cmaes_failed_result(
     n_params = parameters.size
     return OptimizationResult(
         parameters=parameters,
-        # No solve happened: unknown uncertainties, flagged — not zeros/identity.
+        # No solve happened: free uncertainties unknown and flagged, held ones zero.
         uncertainties=uncertainties,
         covariance=np.full((n_params, n_params), np.nan),
         chi_squared=float("inf"),

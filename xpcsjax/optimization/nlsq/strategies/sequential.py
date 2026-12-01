@@ -1077,6 +1077,9 @@ def optimize_per_angle_sequential(
     if has_fixed:  # the weighted average rounds; a held value must stay exact
         combined_params = np.array(combined_params, dtype=float)
         combined_params[~free_mask] = np.asarray(initial_params)[~free_mask]
+        # Zero rows of held values are not a measurement on their own.
+        if free_mask.any() and not np.any(np.diag(combined_cov)[free_mask] > 0):
+            combined_cov = np.full_like(combined_cov, np.nan, dtype=float)
 
     logger.info(
         f"Sequential optimization complete:\n"

@@ -265,6 +265,21 @@ def zero_fixed_uncertainties(
     return unc
 
 
+def pin_held_values(
+    parameters: np.ndarray, resolved_physical: "ResolvedPhysicalParameters | None"
+) -> np.ndarray:
+    """Write every held physical value back exactly (physics is the tail).
+
+    A transform round trip (``exp(log(v))``) can move a held value by one ulp.
+    """
+    if resolved_physical is None or resolved_physical.free_mask.all():
+        return parameters
+    free = resolved_physical.free_mask
+    pinned = np.array(parameters, dtype=float)
+    pinned[-free.size :][~free] = resolved_physical.values_full[~free]
+    return pinned
+
+
 def failed_fit_vector(
     x0: np.ndarray,
     resolved_physical: "ResolvedPhysicalParameters | None",

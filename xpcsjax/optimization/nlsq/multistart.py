@@ -353,7 +353,20 @@ class MultiStartResult:
         # ONE covariance rule (covariance.finalize_covariance): an absent or
         # non-real best covariance is all-NaN + covariance_is_placeholder, never
         # zeros / identity that read as measured values.
-        _ms_cov, _ms_unc, _ms_placeholder = finalize_covariance(best.covariance, n_params)
+        # A held value has zero variance by design, so judge the free block
+        # alone (physics is the tail); held rows are zero beside it.
+        free = np.ones(n_params, dtype=bool)
+        if self.resolved_physical is not None:
+            mask = self.resolved_physical.free_mask
+            free[-mask.size :] = mask
+        block = None
+        if best.covariance is not None and np.shape(best.covariance) == (n_params, n_params):
+            block = np.asarray(best.covariance)[np.ix_(free, free)]
+        free_cov, free_unc, _ms_placeholder = finalize_covariance(block, int(free.sum()))
+        _ms_cov = np.full((n_params, n_params), np.nan if _ms_placeholder else 0.0)
+        _ms_cov[np.ix_(free, free)] = free_cov
+        _ms_unc = np.full(n_params, np.nan)
+        _ms_unc[free] = free_unc
         _ms_unc = zero_fixed_uncertainties(_ms_unc, self.resolved_physical)
         multistart_diagnostics["covariance_is_placeholder"] = bool(_ms_placeholder)
 
