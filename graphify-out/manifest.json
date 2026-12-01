@@ -1056,9 +1056,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/cmaes_wrapper.py": {
-    "mtime": 1795674420.7346282,
-    "seen": 1795742487.2235057,
-    "ast_hash": "626683b9e225bb19f43409a1946baecd",
+    "mtime": 1796100070.2245631,
+    "seen": 1796100672.227798,
+    "ast_hash": "e337d45c7b0193b93fced66e5117e167",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/heterodyne_results.py": {
@@ -1194,9 +1194,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper.py": {
-    "mtime": 1796080387.7307668,
-    "seen": 1796083248.915696,
-    "ast_hash": "033c80eba5499a76627fba1e56d00e0e",
+    "mtime": 1796100067.1885695,
+    "seen": 1796100672.227896,
+    "ast_hash": "ff64b352b4039f862a9c6cb632446e9b",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/validation.py": {
@@ -1278,9 +1278,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/out_of_core.py": {
-    "mtime": 1796080387.728767,
-    "seen": 1796083248.9156897,
-    "ast_hash": "f55a971a09ecf557169db98375882d15",
+    "mtime": 1796100065.6465726,
+    "seen": 1796100672.2278838,
+    "ast_hash": "4f373eeb4917ecc4916af656eedcb001",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/strategies/residual.py": {
@@ -3816,9 +3816,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper_out_of_core_route.py": {
-    "mtime": 1796052144.1644585,
-    "seen": 1796052210.6723323,
-    "ast_hash": "d591b3daebfdae8022e6d5af6d426f64",
+    "mtime": 1796100057.5175896,
+    "seen": 1796100672.227898,
+    "ast_hash": "bdfc8dea65a4b6a7c060fdfafbf11f34",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/wrapper_stratified_route.py": {
@@ -4218,9 +4218,9 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_count_and_sigma_gaps.py": {
-    "mtime": 1796095182.1520805,
-    "seen": 1796096242.7041826,
-    "ast_hash": "f0253abf6357c13d657701fc2d5e1461",
+    "mtime": 1796100079.9735427,
+    "seen": 1796100672.2271628,
+    "ast_hash": "98caf0cc1595ba15c433d1f6899cdca3",
     "semantic_hash": ""
   }
 }
