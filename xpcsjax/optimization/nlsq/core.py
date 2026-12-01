@@ -2651,6 +2651,8 @@ def fit_nlsq_cmaes(
         nlsq_warmstart_chi2 = float("inf")
         nlsq_warmstart_params = None
         nlsq_warmstart_cov = None
+        nlsq_warmstart_converged = False
+        x0_start = np.clip(np.asarray(x0, dtype=np.float64), bounds[0], bounds[1])
 
         warmstart_enabled = cmaes_dict.get("nlsq_warmstart", True)
         if warmstart_enabled:
@@ -2668,6 +2670,7 @@ def fit_nlsq_cmaes(
                     nlsq_warmstart_chi2 = warmstart_result["chi_squared"]
                     nlsq_warmstart_params = warmstart_result["popt"]
                     nlsq_warmstart_cov = warmstart_result["pcov"]
+                    nlsq_warmstart_converged = bool(warmstart_result["success"])
                     # Use NLSQ solution as CMA-ES starting point
                     x0 = np.asarray(nlsq_warmstart_params)
                     logger.info(
@@ -2737,6 +2740,7 @@ def fit_nlsq_cmaes(
                 success=True,
                 diagnostics={
                     "selected": "nlsq_warmstart_auto_skip",
+                    "converged": nlsq_warmstart_converged,
                     "warmstart_reduced_chi2": warmstart_reduced_chi2,
                     "warmstart_raw_chi2": nlsq_warmstart_chi2,
                     "warmstart_skip_threshold": warmstart_skip_threshold,
@@ -2790,6 +2794,7 @@ def fit_nlsq_cmaes(
                 diagnostics={
                     **cmaes_result.diagnostics,
                     "selected": "nlsq_warmstart",
+                    "converged": nlsq_warmstart_converged,
                     "cmaes_chi_squared": cmaes_result.chi_squared,
                     "nlsq_warmstart_chi_squared": nlsq_warmstart_chi2,
                 },
@@ -2813,6 +2818,37 @@ def fit_nlsq_cmaes(
                         f"CMA-ES chi2={cmaes_result.chi_squared:.4e} <= "
                         f"NLSQ chi2={nlsq_warmstart_chi2:.4e}"
                     )
+
+        # A search that ends worse than the values it started from is no answer.
+        if cmaes_result.diagnostics.get("selected") not in (
+            "nlsq_warmstart",
+            "nlsq_warmstart_auto_skip",
+        ):
+            start_residuals = ydata - np.asarray(model_for_cmaes(xdata, *x0_start))
+            if sigma_flat is not None:
+                start_residuals = start_residuals / sigma_flat
+            start_chi2 = float(np.sum(start_residuals**2))
+            if np.isfinite(start_chi2) and not (cmaes_result.chi_squared <= start_chi2):
+                logger.warning(
+                    f"[CMA-ES] Search ended worse than the starting values "
+                    f"(chi2={cmaes_result.chi_squared:.4e} against {start_chi2:.4e}); "
+                    "returning the starting values, marked failed."
+                )
+                cmaes_result = CMAESResult(
+                    parameters=x0_start,
+                    covariance=None,
+                    chi_squared=start_chi2,
+                    success=False,
+                    diagnostics={
+                        **cmaes_result.diagnostics,
+                        "selected": "start",
+                        "converged": False,
+                        "cmaes_chi_squared": cmaes_result.chi_squared,
+                    },
+                    method_used="cmaes",
+                    nlsq_refined=False,
+                    message="The search ended worse than the starting values",
+                )
 
         execution_time = time.time() - start_time
 
@@ -2995,6 +3031,8 @@ def fit_nlsq_cmaes(
         )
 
         quality_flag = quality_flag_from_reduced_chi2(reduced_chi_squared)
+        if cmaes_result.diagnostics.get("selected") == "start":
+            quality_flag = "poor"
 
     except ValueError as e:
         if (

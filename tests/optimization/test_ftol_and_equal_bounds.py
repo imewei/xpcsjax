@@ -477,3 +477,133 @@ def test_two_component_everything_held_still_fits_the_scaling():
     config, data = _two_component_all_held("averaged")
 
     assert fit_nlsq(data, config).convergence_status == "converged"
+
+
+# --- a search must not end worse than it started, and its own verdict counts ----
+
+
+def _search_result(parameters, chi_squared, converged):
+    return CMAESResult(
+        parameters=np.asarray(parameters, dtype=np.float64),
+        covariance=None,
+        chi_squared=chi_squared,
+        success=True,
+        diagnostics={"convergence_reason": "ftol", "converged": converged},
+        method_used="cmaes",
+        nlsq_refined=True,
+    )
+
+
+def _warm_start(converged, chi_squared):
+    def run(self, *, p0, **kwargs):
+        return {
+            "adoptable": True,
+            "success": converged,
+            "popt": np.asarray(p0, dtype=np.float64),
+            "pcov": None,
+            "chi_squared": chi_squared,
+        }
+
+    return run
+
+
+@pytest.mark.skipif(not homodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize("warmstart", ["off", "not_adopted"])
+def test_search_worse_than_the_start_returns_the_start(monkeypatch, warmstart):
+    seen = {}
+
+    def worse(self, model_func, xdata, ydata, p0, bounds, sigma=None, **kwargs):
+        seen["start"] = np.array(p0, dtype=np.float64)
+        return _search_result(bounds[1], 1e30, converged=True)
+
+    monkeypatch.setattr(CMAESWrapper, "fit", worse)
+    monkeypatch.setattr(
+        CMAESWrapper,
+        "_run_nlsq_refinement",
+        lambda self, **kwargs: {"adoptable": False, "success": False, "chi_squared": None},
+    )
+    cmaes = {"enable": True, "auto_select": False, "nlsq_warmstart": warmstart != "off"}
+
+    result = _held_alpha_fit({"cmaes": cmaes}, use_adapter=False)
+
+    assert (result.convergence_status, result.quality_flag) == ("failed", "poor")
+    assert result.chi_squared < 1e30
+    # D0 and D_offset are the free physical parameters around the held alpha.
+    np.testing.assert_array_equal(result.parameters[[-3, -1]], seen["start"][-2:])
+    _assert_held_alpha(result)
+
+
+@pytest.mark.skipif(not homodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+def test_search_no_worse_than_the_start_is_kept(monkeypatch):
+    def same(self, model_func, xdata, ydata, p0, bounds, sigma=None, **kwargs):
+        return _search_result(p0, 0.0, converged=True)
+
+    monkeypatch.setattr(CMAESWrapper, "fit", same)
+    cmaes = {"enable": True, "auto_select": False, "nlsq_warmstart": False}
+
+    result = _held_alpha_fit({"cmaes": cmaes}, use_adapter=False)
+
+    assert result.convergence_status == "converged"
+    assert result.chi_squared == 0.0
+
+
+@pytest.mark.skipif(not homodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize("auto_skip", [False, True], ids=["after_search", "auto_skip"])
+@pytest.mark.parametrize("converged", [False, True])
+def test_kept_warm_start_reports_its_own_verdict(monkeypatch, converged, auto_skip):
+    def worse(self, model_func, xdata, ydata, p0, bounds, sigma=None, **kwargs):
+        return _search_result(bounds[1], 1e30, converged=not converged)
+
+    monkeypatch.setattr(CMAESWrapper, "fit", worse)
+    monkeypatch.setattr(CMAESWrapper, "_run_nlsq_refinement", _warm_start(converged, 0.0))
+    cmaes = {"enable": True, "auto_select": False, "warmstart_auto_skip": auto_skip}
+
+    result = _held_alpha_fit({"cmaes": cmaes}, use_adapter=False)
+
+    assert result.chi_squared == 0.0
+    assert result.convergence_status == ("converged" if converged else "failed")
+
+
+def _per_angle_search(monkeypatch, search):
+    """Run the per-angle search with a local fit that raises."""
+
+    def no_local_fit(*args, **kwargs):
+        raise RuntimeError("forced")
+
+    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=12)
+    manager = model.param_manager
+    lower, upper = manager.get_bounds()
+    start = np.clip(manager.get_initial_values(), lower, upper)
+    monkeypatch.setattr(hc, "_fit_local", no_local_fit)
+    monkeypatch.setattr(hc, "fit_with_cmaes", lambda **kwargs: search(start, upper))
+    return hc._fit_cmaes(model, c2[0], float(phi[0]), NLSQConfig(), None), start
+
+
+@pytest.mark.skipif(not hc.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize("eligible", [True, False])
+def test_two_component_search_worse_than_the_start_returns_the_start(monkeypatch, eligible):
+    def search(start, upper):
+        result = _search_result(upper, 1e30, converged=True)
+        result.success = eligible
+        return result
+
+    result, start = _per_angle_search(monkeypatch, search)
+
+    assert not result.success
+    np.testing.assert_array_equal(result.parameters, start)
+    assert result.metadata["cmaes_winner"] == "start"
+    assert result.metadata["global_escape"] == "cmaes_start_kept"
+    assert result.metadata["quality_flag"] == "poor"
+    assert result.fitted_correlation is not None
+
+
+@pytest.mark.skipif(not hc.HAS_CMAES, reason="cmaes backend not importable")
+@pytest.mark.parametrize("converged", [False, True])
+def test_two_component_search_verdict_is_not_the_polish(monkeypatch, converged):
+    result, start = _per_angle_search(
+        monkeypatch, lambda start, upper: _search_result(start, 0.0, converged)
+    )
+
+    assert result.success is converged
+    assert result.metadata["cmaes_winner"] == "cmaes"
+    assert result.fitted_correlation is not None

@@ -144,6 +144,15 @@ the rendered documentation.
   `fixed_parameters` value that differs from the bounds is an error. In
   `two_component` such a parameter cannot take part in `tied_parameters`; a
   tied child with equal bounds used to be accepted, with its bounds ignored.
+- **A CMA-ES search that ends worse than its starting values returns them**,
+  marked `"failed"` with `quality_flag` `"poor"` and no covariance. This
+  concerns `laminar_flow`, static and per-angle `two_component` fits, mainly
+  when the warm start is off or fails; the worse values used to be returned,
+  sometimes as `"converged"`.
+- **The convergence status comes from the fit whose values are returned.** A
+  warm start kept over the search, or used to skip it, is `"converged"` only if
+  it converged itself, and a per-angle `two_component` search rescued only by
+  the refinement is `"failed"`.
 - **A held parameter reports zero uncertainty everywhere** (#100). This covers
   `fixed_parameters`, `active_parameters` and equal bounds. `two_component`
   used to report `NaN` for it, and so did `laminar_flow` and static fits
