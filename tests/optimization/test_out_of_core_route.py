@@ -3,11 +3,10 @@ and strategy-recheck call sites in ``NLSQWrapper.fit`` can never drift again.
 
 Before this fix, the initial trigger resolved ``per_angle_mode`` with the
 plain (non-pinned) resolver while the recheck trigger used
-``resolve_per_angle_mode_static_pinned``. For a static analysis mode with an
-explicit ``per_angle_mode: "constant"`` token and the SAME dense popt, the
-initial branch reported DOF=n_physical (3) and the recheck branch reported
-DOF=n_physical+2*n_phi (13) -- different ``reduced_chi_squared`` for an
-identical fit depending on which trigger happened to fire.
+``resolve_per_angle_mode_static_pinned``, so the same fit got different
+``reduced_chi_squared`` depending on which trigger fired. The route now takes
+its degrees of freedom from the solver's ``n_params_effective`` (falling back
+to the length of the fitted vector), so no per-angle-mode token can change it.
 """
 
 from __future__ import annotations
@@ -40,7 +39,24 @@ def _canned_ooc(*, initial_params, **_kwargs):
     )
 
 
-def _run(*, per_angle_mode: str, analysis_mode: AnalysisMode, n_phi: int, n_physical: int):
+def _canned_ooc_counting(n_effective: int):
+    """A solver double that reports its own effective parameter count."""
+
+    def fit(*, initial_params, **kwargs):
+        popt, pcov, info = _canned_ooc(initial_params=initial_params, **kwargs)
+        return popt, pcov, {**info, "n_params_effective": n_effective}
+
+    return fit
+
+
+def _run(
+    *,
+    per_angle_mode: str,
+    analysis_mode: AnalysisMode,
+    n_phi: int,
+    n_physical: int,
+    fit_ooc=_canned_ooc,
+):
     popt = np.zeros(n_physical + 2 * n_phi)
     return run_out_of_core_route(
         stratified_data=None,
@@ -58,24 +74,25 @@ def _run(*, per_angle_mode: str, analysis_mode: AnalysisMode, n_phi: int, n_phys
         start_time=0.0,
         strategy_reason="forced",
         recovery_tag="out_of_core_delegation",
-        fit_ooc=_canned_ooc,
+        fit_ooc=fit_ooc,
     )
 
 
-def test_static_mode_constant_token_is_pinned_to_individual_dof():
-    """Static mode + explicit 'constant' must resolve DOF through the pin
-    (-> individual -> n_physical + 2*n_phi = 13), never the raw token's
-    n_physical (3, the pre-fix initial-branch bug)."""
+@pytest.mark.parametrize("per_angle_mode", ["constant", "individual"])
+def test_static_mode_dof_is_the_solver_count_not_the_token(per_angle_mode):
+    """The route divides by the solver's ``n_params_effective`` (4 here, fewer
+    than the 13 fitted slots because fixed parameters are removed), whatever
+    ``per_angle_mode`` token the config carries."""
     n_phi, n_physical = 5, 3
     result = _run(
-        per_angle_mode="constant",
+        per_angle_mode=per_angle_mode,
         analysis_mode=AnalysisMode.STATIC_ANISOTROPIC,
         n_phi=n_phi,
         n_physical=n_physical,
+        fit_ooc=_canned_ooc_counting(4),
     )
-    expected_dof = n_physical + 2 * n_phi  # pinned to "individual"
-    expected_reduced_chi2 = 130.0 / max(1, 1_000_000 - expected_dof)
-    assert result.reduced_chi_squared == pytest.approx(expected_reduced_chi2)
+    assert len(result.parameters) == n_physical + 2 * n_phi
+    assert result.reduced_chi_squared == pytest.approx(130.0 / (1_000_000 - 4))
 
 
 def test_laminar_mode_constant_token_is_not_pinned():
