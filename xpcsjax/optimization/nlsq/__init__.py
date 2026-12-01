@@ -783,7 +783,7 @@ def _fit_nlsq_heterodyne(
     if weights is not None:
         weights = _np.asarray(weights)
 
-    if model.param_manager.n_varying == 0:
+    if getattr(getattr(model, "param_manager", None), "n_varying", None) == 0:
         from xpcsjax.optimization.nlsq.heterodyne_core import _resolve_effective_mode
 
         if _resolve_effective_mode(nlsq_cfg, len(phi)) == "constant":
