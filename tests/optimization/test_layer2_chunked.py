@@ -1,0 +1,91 @@
+"""Layer 2 computes its loss, gradient and Hessian in chunks (#98)."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
+
+from xpcsjax.optimization.nlsq.adaptive_regularization import (
+    AdaptiveRegularizationConfig,
+    AdaptiveRegularizer,
+)
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
+
+_TIMES = jnp.linspace(0.1, 1.0, 10)
+
+
+def _term(params, rows, weights):
+    x, y, sigma = rows
+    phi = x[:, 0]
+    decay = jnp.exp(-2.0 * params[6] * _TIMES[x[:, 1]])
+    model = (params[3:6][phi] + params[:3][phi] * decay).squeeze()  # as the real model does
+    residuals = hs._sigma_weighted_residuals(y - model, sigma)
+    return jnp.sum(weights[phi] * residuals**2)
+
+
+def _rows():
+    """97 rows: six chunks of 16 and one of a single row."""
+    rng = np.random.default_rng(0)
+    x = np.column_stack([rng.integers(0, 3, 97), rng.integers(0, 10, 97)]).astype(np.int32)
+    sigma = rng.uniform(0.5, 1.5, 97)
+    sigma[16:32] = 0.0  # one whole chunk without a usable sigma
+    sigma[3], sigma[40] = 0.0, np.nan
+    return x, rng.uniform(0.9, 1.5, 97), sigma
+
+
+@pytest.mark.parametrize("mode", ["relative", "absolute", None])
+def test_chunked_derivatives_equal_the_full_data_ones(mode):
+    rows = _rows()
+    n = len(rows[1])
+    penalty = None
+    if mode:
+        regularizer = AdaptiveRegularizer(
+            AdaptiveRegularizationConfig(mode=mode, auto_tune_lambda=False, lambda_base=10.0),
+            n_phi=3,
+            n_optimized=6,
+        )
+
+        def penalty(p, s):
+            return regularizer.compute_regularization_jax(p, s / n, n)
+
+    objective = ChunkedObjective(_term, rows, chunk_size=16, penalty=penalty)
+    assert objective.n_rows == 97
+
+    def full(p, weights):
+        total = _term(p, rows, weights)
+        return total if penalty is None else total + penalty(p, total)
+
+    params = jnp.array([0.2, 0.35, 0.5, 0.9, 1.05, 1.2, 0.7])
+    for weights in (jnp.array([0.5, 1.0, 1.5]), jnp.array([1.4, 0.9, 0.7])):
+        value, grad = objective.value_and_grad(params, weights)
+        got = (value, grad, objective.hessian(params, weights))
+        want = (
+            full(params, weights),
+            jax.grad(full)(params, weights),
+            jax.hessian(full)(params, weights),
+        )
+        for g, w in zip(got, want, strict=True):
+            atol = 1e-12 * float(jnp.max(jnp.abs(w)))
+            np.testing.assert_allclose(g, w, rtol=1e-10, atol=atol)
+
+
+def test_chunks_stay_compiled_when_the_caller_disabled_jit():
+    traces = []
+
+    def term(params, rows, aux):
+        traces.append(1)  # a compiled function runs this only while it is traced
+        return jnp.sum((rows[0] * params[0]) ** 2)
+
+    objective = ChunkedObjective(term, (np.arange(64.0),), chunk_size=16)
+
+    def both():
+        objective.value_and_grad(jnp.ones(1))
+        objective.hessian(jnp.ones(1))
+
+    with jax.disable_jit():  # as jaxopt's line search calls the loss
+        both()
+        first = len(traces)
+        both()
+
+    assert len(traces) == first  # the second pass reuses the compiled functions
