@@ -1319,7 +1319,7 @@ def test_streaming_l2_ssr_finite_for_individual():
 
 def test_streaming_l2_real_data_non_psd_hessian_falls_back_to_placeholder(caplog):
     """A genuine bounded-L2 solve whose Hessian is NOT positive-definite must fall
-    back to the honest identity placeholder, not a misleading covariance.
+    back to the honest NaN placeholder, not a misleading covariance.
 
     L2 uses bounded L-BFGS-B, so a solution resting on a bound is not an interior
     stationary point and its unconstrained Hessian need not be positive-definite.
@@ -1336,7 +1336,7 @@ def test_streaming_l2_real_data_non_psd_hessian_falls_back_to_placeholder(caplog
     see CLAUDE.md's documented precedent for this exact class of platform
     fragility) `inv` succeeds but returns a negative-diagonal covariance instead.
     Both are non-PSD Hessians from the same underlying degeneracy and both
-    correctly route to the identity placeholder -- see the block comment above
+    correctly route to the NaN placeholder -- see the block comment above
     the covariance computation in `heterodyne_hybrid_streaming.py` for the full
     rationale on both guards. This test asserts the OUTCOME (placeholder fires,
     for one of these two specific reasons) rather than committing to exactly
@@ -1413,23 +1413,17 @@ def test_streaming_l2_real_data_non_psd_hessian_falls_back_to_placeholder(caplog
 
     n = popt.shape[0]
     assert pcov.shape == (n, n)
-    assert np.all(np.isfinite(pcov))
-    assert np.array_equal(pcov, np.eye(n))
+    assert np.all(np.isnan(pcov))
     assert info["covariance_is_placeholder"] is True
     assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True, (
         "nested diagnostics block must mirror the top-level flag"
     )
-    # Pin WHICH FAMILY of failure fired: either non-PSD guard (singular Hessian,
-    # or a successful-but-negative-diagonal inv() -- both legitimate outcomes of
-    # this same degeneracy, platform-dependent per the docstring above), but NOT
-    # a non-finite Hessian or the out-of-scope L3 NaN singularity. Without this,
-    # a future L3 regression would silently turn this into a test of the wrong
-    # failure mode.
+    # Pin the failure that fired: the rank check rejecting the Hessian, NOT a
+    # Hessian computation error or the out-of-scope L3 NaN singularity. Without
+    # this, a future L3 regression would silently turn this into a test of the
+    # wrong failure mode.
     msg = " ".join(r.getMessage().lower() for r in caplog.records if r.levelname == "ERROR")
-    assert "singular" in msg or "negative diagonal" in msg, (
-        "expected a non-PSD-Hessian guard (singular or negative-diagonal) to be "
-        "the failure that fired, not something else"
-    )
+    assert "singular hessian" in msg, "expected the Hessian rank check to be what fired"
 
 
 def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, caplog):
@@ -1445,8 +1439,6 @@ def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, ca
     nontrivial (three sizes were tried and all were degenerate), so the Hessian is
     mocked, exactly as the neighbouring failure / pinv tests do.
     """
-    import jax.numpy as jnp
-
     from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
         build_heterodyne_stratified_data,
     )
@@ -1454,14 +1446,10 @@ def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, ca
         heterodyne_hybrid_streaming as hs,
     )
 
-    def _well_conditioned_hessian(fn):
-        def _spd_hessian(p):
-            n = p.shape[0]
-            return jnp.eye(n) * 4.0  # arbitrary well-conditioned SPD matrix
+    def _spd_hessian(self, params, aux=None):
+        return np.eye(params.shape[0]) * 4.0  # arbitrary well-conditioned SPD matrix
 
-        return _spd_hessian
-
-    monkeypatch.setattr(hs.jax, "hessian", _well_conditioned_hessian)
+    monkeypatch.setattr(hs.ChunkedObjective, "hessian", _spd_hessian)
 
     # Noise is load-bearing: the fixture generates c2 exactly at the initial
     # params, so an un-noised fit gives hier_result.fun ~= 0 -> s2 ~= 0 ->
@@ -1536,7 +1524,7 @@ def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, ca
 
 
 def test_streaming_l2_hessian_failure_falls_back_to_placeholder(monkeypatch, caplog):
-    """If jax.hessian raises, the L2 branch must fall back to the identity
+    """If the Hessian computation raises, the L2 branch must fall back to the NaN
     placeholder, set covariance_is_placeholder=True, and log an ERROR
     explaining the reported uncertainties are not meaningful."""
     from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
@@ -1546,10 +1534,10 @@ def test_streaming_l2_hessian_failure_falls_back_to_placeholder(monkeypatch, cap
         heterodyne_hybrid_streaming as hs,
     )
 
-    def _raise_hessian(fn):
+    def _raise_hessian(self, params, aux=None):
         raise RuntimeError("forced hessian failure for test")
 
-    monkeypatch.setattr(hs.jax, "hessian", _raise_hessian)
+    monkeypatch.setattr(hs.ChunkedObjective, "hessian", _raise_hessian)
 
     model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=6)
     strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
@@ -1577,19 +1565,19 @@ def test_streaming_l2_hessian_failure_falls_back_to_placeholder(monkeypatch, cap
             },
         )
 
-    n = popt.shape[0]
-    assert np.array_equal(pcov, np.eye(n))
+    assert pcov.shape == (popt.shape[0],) * 2
+    assert np.all(np.isnan(pcov))
     assert info["covariance_is_placeholder"] is True
     assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True, (
         "nested diagnostics block must mirror the top-level flag"
     )
     assert any(
-        "identity placeholder" in r.getMessage() and r.levelname == "ERROR" for r in caplog.records
+        "NaN placeholder" in r.getMessage() and r.levelname == "ERROR" for r in caplog.records
     ), "expected an ERROR log explaining the covariance is a placeholder"
 
 
 def test_streaming_l2_singular_hessian_falls_back_to_placeholder(monkeypatch, caplog):
-    """A singular Hessian must fall back to the identity placeholder, NOT a
+    """A singular Hessian must fall back to the NaN placeholder, NOT a
     pseudo-inverse.
 
     Deliberately diverges from laminar's origin (which recovers via
@@ -1602,8 +1590,6 @@ def test_streaming_l2_singular_hessian_falls_back_to_placeholder(monkeypatch, ca
     negative. See the block comment above the covariance computation in
     ``heterodyne_hybrid_streaming.py`` for the full rationale.
     """
-    import jax.numpy as jnp
-
     from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
         build_heterodyne_stratified_data,
     )
@@ -1611,14 +1597,11 @@ def test_streaming_l2_singular_hessian_falls_back_to_placeholder(monkeypatch, ca
         heterodyne_hybrid_streaming as hs,
     )
 
-    def _singular_hessian(fn):
-        def _zero_hessian(p):
-            n = p.shape[0]
-            return jnp.zeros((n, n))
+    def _zero_hessian(self, params, aux=None):
+        n = params.shape[0]
+        return np.zeros((n, n))
 
-        return _zero_hessian
-
-    monkeypatch.setattr(hs.jax, "hessian", _singular_hessian)
+    monkeypatch.setattr(hs.ChunkedObjective, "hessian", _zero_hessian)
 
     model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=6)
     strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
@@ -1648,7 +1631,7 @@ def test_streaming_l2_singular_hessian_falls_back_to_placeholder(monkeypatch, ca
 
     n = popt.shape[0]
     assert pcov.shape == (n, n)
-    assert np.array_equal(pcov, np.eye(n))
+    assert np.all(np.isnan(pcov))
     assert info["covariance_is_placeholder"] is True
     assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True, (
         "nested diagnostics block must mirror the top-level flag"
