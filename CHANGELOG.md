@@ -13,6 +13,18 @@ the rendered documentation.
 
 ### Fixed
 
+- **Pre-stratified row input is refused by name on two routes** (#109). Hand-built
+  rows (`phi_flat`, `t1_flat`, `t2_flat`, `g2_flat`) were misread without an error:
+  the out-of-core route read `g2` as a `(n_phi, n_t1, n_t2)` grid in axis order (a
+  chi-squared of 21991 on shuffled rows where the same data as a grid gave 1065), and
+  the stratified least-squares route modelled one time axis from `t1`, so rows whose
+  `t2` holds other times (an upper triangle) got the wrong model values. The
+  out-of-core route now raises
+  `xpcsjax.optimization.exceptions.NLSQPreStratifiedInputError` for rows (pass gridded
+  data), and the stratified least-squares route raises `NLSQTimeAxisError` when `t1`
+  and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
+  into a result. Rows of both triangles on the stratified route, and every gridded fit,
+  are unchanged. The package never builds such rows for these routes itself.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
