@@ -33,6 +33,17 @@ logger = get_logger(__name__)
 _STATIONARY_COSINE = 1e-6
 
 
+def _n_fixed_for_dof(
+    n_params: int, n_free: int, n_held_head: int, n_phi: int, *, expanded: bool
+) -> int:
+    """Count the fixed parameters the covariance's degrees of freedom exclude.
+
+    One held contrast / offset slot of the expanded (averaged) basis stands for ``n_phi`` held
+    angles; on every other basis each represented slot counts once.
+    """
+    return n_params - n_free + n_held_head * ((n_phi - 1) if expanded else 0)
+
+
 def _effective_param_count_for_ooc(
     per_angle_scaling: bool,
     n_params: int,
@@ -516,8 +527,9 @@ def fit_with_out_of_core_accumulation(
     if free_idx is not None:
         # One held slot of the expanded (averaged) basis stands for n_phi held angles;
         # otherwise every represented slot counts once.
-        expanded = n_params_effective > n_params
-        n_fixed = n_params - len(free_idx) + n_held_head * ((n_phi - 1) if expanded else 0)
+        n_fixed = _n_fixed_for_dof(
+            n_params, len(free_idx), n_held_head, n_phi, expanded=n_params_effective > n_params
+        )
     n_params_estimated = n_params_effective - n_fixed
 
     # The kernel zero-masks the diagonal and gives a +inf sigma no weight.

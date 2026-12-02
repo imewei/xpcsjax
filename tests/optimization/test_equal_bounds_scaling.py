@@ -391,10 +391,23 @@ def test_reverted_floor_still_holds_scaling_and_zero_uncertainty(monkeypatch):
 
 
 @pytest.mark.parametrize("held, solver_count", [(False, 16), (True, 15)])
-def test_legacy_averaged_path_counts_solver_parameters_for_the_covariance(held, solver_count):
+def test_legacy_averaged_path_counts_solver_parameters_for_the_covariance(
+    held, solver_count, monkeypatch
+):
     from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
     from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq import heterodyne_data_prep
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    # The rescaling call itself, not only the metadata: main passed the solver's count.
+    rescaled_with = []
+    real = heterodyne_data_prep.covariance_on_valid_rows
+
+    def _spy(*args, **kwargs):
+        rescaled_with.append(kwargs["n_params"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(heterodyne_data_prep, "covariance_on_valid_rows", _spy)
 
     model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
     if held:
@@ -406,10 +419,10 @@ def test_legacy_averaged_path_counts_solver_parameters_for_the_covariance(held, 
     result = hc.fit_nlsq_multi_phi(model, c2, phi, config)
 
     assert result.nlsq_diagnostics["covariance_dof"]["n_params"] == solver_count
+    assert rescaled_with == [solver_count]
 
 
-def test_sequential_route_holds_the_value_against_conflicting_per_angle_initials():
-    """Per-angle initial overrides replace the scaling seed; the hold must not follow them."""
+def _sequential_fit_with_conflicting_initials():
     top = {
         "optimization": {
             "max_iterations": 3,
@@ -425,13 +438,50 @@ def test_sequential_route_holds_the_value_against_conflicting_per_angle_initials
         )
     )
     data = base._synthetic_data("static_anisotropic", n_t=10, n_phi=2)
+    return fit_nlsq_jax(data, config)
 
-    result = fit_nlsq_jax(data, config)
 
+def _assert_sequential_contrast_held(result):
     contrast, offset, contrast_unc, _ = _head(result, "static_anisotropic")
     assert np.all(contrast == 0.25)
     assert np.all(contrast_unc == 0.0)
     assert np.all(np.isfinite(offset))
+
+
+def test_sequential_route_holds_the_value_against_conflicting_per_angle_initials():
+    """Per-angle initial overrides replace the scaling seed; the hold must not follow them."""
+    _assert_sequential_contrast_held(_sequential_fit_with_conflicting_initials())
+
+
+def test_sequential_seed_is_pinned_before_the_strategy_sees_it(monkeypatch):
+    """Safeguard 1 (wrapper): the seed handed to the strategy carries the held value."""
+    seen = []
+    real = wrapper_module.optimize_per_angle_sequential
+
+    def _spy(*args, **kwargs):
+        seen.append(np.array(kwargs["initial_params"]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", _spy)
+
+    _sequential_fit_with_conflicting_initials()
+
+    assert len(seen) == 1
+    assert np.all(seen[0][:2] == 0.25)  # [contrast x 2 | offset x 2 | physics]
+
+
+def test_sequential_strategy_restores_held_values_from_the_bounds(monkeypatch):
+    """Safeguard 2 (strategy): a seed that disagrees with equal bounds still yields the bound."""
+    real = wrapper_module.optimize_per_angle_sequential
+
+    def _corrupt(*args, **kwargs):
+        seed = np.array(kwargs["initial_params"])
+        seed[:2] = [0.4, 0.45]  # what the wrapper's pin would have prevented
+        return real(*args, **{**kwargs, "initial_params": seed})
+
+    monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", _corrupt)
+
+    _assert_sequential_contrast_held(_sequential_fit_with_conflicting_initials())
 
 
 # --- global searches hold the value too ------------------------------------------
@@ -642,3 +692,19 @@ def test_heterodyne_strategy_functions_refuse_a_held_scaling_value_up_front():
         fit_heterodyne_stratified_least_squares(
             model=model, c2=None, phi=None, config=None, weights=None
         )
+
+
+def test_out_of_core_held_scaling_uncertainty_is_zero_on_a_placeholder_covariance(monkeypatch):
+    from xpcsjax.optimization.nlsq.strategies import out_of_core
+
+    _force_route(monkeypatch, NLSQStrategy.OUT_OF_CORE)
+    monkeypatch.setattr(out_of_core, "_inverse_normal_matrix", lambda *_a, **_k: None)
+
+    result = _fit("static_anisotropic", 2, "offset")
+
+    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+    _, offset, _, offset_unc = _head(result, "static_anisotropic")
+    contrast_unc = _head(result, "static_anisotropic")[2]
+    assert np.all(offset == _HELD["offset"])
+    assert np.all(offset_unc == 0.0)  # held: exactly zero even with no covariance
+    assert np.all(np.isnan(contrast_unc))  # free: unknown
