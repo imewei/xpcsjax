@@ -13,20 +13,6 @@ the rendered documentation.
 
 ### Fixed
 
-- **Pre-stratified row input is refused by name on two routes** (#109). Hand-built
-  rows (`phi_flat`, `t1_flat`, `t2_flat`, `g2_flat`) were misread without an error:
-  the out-of-core route read `g2` as a `(n_phi, n_t1, n_t2)` grid in axis order (a
-  chi-squared of 21991 on shuffled rows where the same data as a grid gave 1065), and
-  the stratified least-squares route modelled one time axis from `t1`, so rows whose
-  `t2` holds other times (an upper triangle) got the wrong model values. The
-  out-of-core route now raises
-  `xpcsjax.optimization.exceptions.NLSQPreStratifiedInputError` for rows (pass gridded
-  data), and the stratified least-squares route raises `NLSQTimeAxisError` when `t1`
-  and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
-  into a result. Rows of both triangles on the stratified route, and every gridded fit,
-  are unchanged, as is a gridded `g2` that carries a flat `phi_flat` cache; rows are flat
-  observations with a `phi_flat` of the same length. The two time axes are compared to
-  round-off, as in #108. The package never builds such rows for these routes itself.
 - **`laminar_flow` and static fits reject a `t1`/`t2` pair they cannot read** (#108).
   Gridded input whose `t1` and `t2` hold different times, or a 2-D time grid that is
   not `indexing="ij"` (`numpy.meshgrid`'s default is `"xy"`), used to fit without an
@@ -39,6 +25,16 @@ the rendered documentation.
   axes, and, for `NLSQAdapter` only, one `(t1, t2)` per observation (it ravels them
   with `g2`) are unchanged; core and the wrapper read 1-D times as marginals, so rows
   without `phi_flat` are checked as a grid there. Axes equal to round-off pass.
+- **A layer-2 fit on rows without `chunk_sizes` keeps its result** (#115). The
+  result step cut such phi-ordered rows into sequential slices that missed an
+  angle; the residual function refused them, so a finished layer-2 solve was
+  thrown away (and the stratified-LS fallback failed the same way). Rows without
+  `chunk_sizes` now go into the result step as one chunk, which gives the
+  full-batch residuals (the residual function evaluates all rows in one pass
+  whatever the chunking). The result reports it as
+  `streaming_diagnostics["result_step_chunking"]`: `"stratified"` when the
+  original stratification was reused, `"single_chunk"` otherwise. The
+  stratified-LS solve still slices such rows sequentially.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
@@ -72,6 +68,20 @@ the rendered documentation.
 
 ### Changed
 
+- **Pre-stratified row input is refused by name on two routes** (#109). Hand-built
+  rows (`phi_flat`, `t1_flat`, `t2_flat`, `g2_flat`) were misread without an error:
+  the out-of-core route read `g2` as a `(n_phi, n_t1, n_t2)` grid in axis order (a
+  chi-squared of 21991 on shuffled rows where the same data as a grid gave 1065), and
+  the stratified least-squares route modelled one time axis from `t1`, so rows whose
+  `t2` holds other times (an upper triangle) got the wrong model values. The
+  out-of-core route now raises
+  `xpcsjax.optimization.exceptions.NLSQPreStratifiedInputError` for rows (pass gridded
+  data), and the stratified least-squares route raises `NLSQTimeAxisError` when `t1`
+  and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
+  into a result. Rows of both triangles on the stratified route, and every gridded fit,
+  are unchanged, as is a gridded `g2` that carries a flat `phi_flat` cache; rows are flat
+  observations with a `phi_flat` of the same length. The two time axes are compared to
+  round-off, as in #108. The package never builds such rows for these routes itself.
 - **BREAKING for configurations: instrument settings come from the configuration only.**
   `analyzer_parameters.dt`, `start_frame`, `end_frame`, `frame_step`, `time_unit`,
   `analyzer_parameters.scattering.wavevector_q` and (`laminar_flow` only)

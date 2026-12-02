@@ -332,6 +332,11 @@ def fit_nlsq_jax(
     # Determine which backend to use
     _use_adapter = use_adapter and HAS_NLSQ_ADAPTER
 
+    # Before the delegations and the normaliser, which read a grid's axes as t1[:, 0], t2[0, :].
+    # Only the adapter reads one (t1, t2) per observation; if it declines, the wrapper's own
+    # entry check then reads the same rows as a grid and raises.
+    require_single_time_axis(data, pointwise=_use_adapter)
+
     if _use_adapter:
         logger.debug("Using NLSQAdapter (CurveFit class) for optimization")
     else:

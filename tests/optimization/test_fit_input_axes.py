@@ -258,3 +258,39 @@ def test_cmaes_rejects(bad, monkeypatch):
 def test_equal_axes_still_fit():
     result = fit_nlsq_jax(_data(), _config(), use_adapter=False)
     assert result.convergence_status != "failed"
+
+
+def _upper_triangle_rows():
+    """One angle, one (t1, t2) pair per observation, strictly t1 < t2: not a grid."""
+    data = _data(n_phi=1, n_t=8)
+    t = data["t1"][:, 0]
+    i, j = np.triu_indices(t.size, 1)
+    return {k: v for k, v in data.items() if k not in ("t1", "t2", "g2", "sigma")} | {
+        "t1": t[i],
+        "t2": t[j],
+        "g2": data["g2"][0][i, j],
+    }
+
+
+def test_opt_in_adapter_dispatch_still_fits_row_input():
+    # The adapter ravels the rows with g2 and reads each pair, so the dispatch must not
+    # check them as a grid before it picks the adapter.
+    result = fit_nlsq_jax(_upper_triangle_rows(), _config(), use_adapter=True)
+    assert result.device_info.get("fallback_occurred") is False
+    assert np.isfinite(result.chi_squared)
+
+
+def test_rows_that_fall_back_to_the_wrapper_are_checked_as_a_grid(monkeypatch):
+    # An adapter that declines hands the rows to the wrapper, which reads 1-D times as
+    # marginals: that must raise, not fit the wrong pairs.
+    def decline(self, *args, **kwargs):
+        raise RuntimeError("adapter declines")
+
+    monkeypatch.setattr(NLSQAdapter, "fit", decline)
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        fit_nlsq_jax(_upper_triangle_rows(), _config(), use_adapter=True)
+
+
+def test_native_wrapper_dispatch_rejects_row_input():
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        fit_nlsq_jax(_upper_triangle_rows(), _config(), use_adapter=False)
