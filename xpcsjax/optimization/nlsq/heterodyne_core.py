@@ -485,6 +485,65 @@ def fit_nlsq_jax(
     *,
     _skip_global_selection: bool = False,
     angle_idx: int = 0,
+    _varying_only: bool = False,
+) -> NLSQResult:
+    """Fit one angle; see :func:`_fit_nlsq_jax_varying` for the parameters.
+
+    ``result.parameters`` holds the varying physics parameters. When equal bounds
+    hold a physics parameter, the result lists all physics parameters in
+    ``ALL_PARAM_NAMES`` order instead: held entries carry the bound value, zero
+    uncertainty and a zero covariance row and column. ``_varying_only`` keeps the
+    varying layout for the sequential chain that aggregates these results.
+    """
+    result = _fit_nlsq_jax_varying(
+        model,
+        c2_data,
+        phi_angle,
+        config,
+        weights,
+        use_nlsq_library,
+        _skip_global_selection=_skip_global_selection,
+        angle_idx=angle_idx,
+    )
+    return result if _varying_only else _with_held_entries(result, model)
+
+
+def _with_held_entries(result: NLSQResult, model: HeterodyneModel) -> NLSQResult:
+    """Expand a varying-only single-angle result to every physics parameter when some are held."""
+    from xpcsjax.config.heterodyne_parameter_names import ALL_PARAM_NAMES
+
+    pm = model.param_manager
+    held = [n for n in ALL_PARAM_NAMES if pm.space.bounds[n][0] == pm.space.bounds[n][1]]
+    if not held:
+        return result
+    vary = np.asarray(pm.varying_indices, dtype=int)
+    n = len(ALL_PARAM_NAMES)
+    result.parameters = np.asarray(pm.expand_varying_to_full(np.asarray(result.parameters)))
+    unc = np.full(n, np.nan)
+    if result.uncertainties is not None:
+        unc[vary] = np.asarray(result.uncertainties, dtype=float)
+    cov = np.full((n, n), np.nan)
+    if result.covariance is not None:
+        cov[np.ix_(vary, vary)] = np.asarray(result.covariance, dtype=float)
+    held_idx = [ALL_PARAM_NAMES.index(name) for name in held]
+    unc[held_idx] = 0.0
+    cov[held_idx, :] = 0.0
+    cov[:, held_idx] = 0.0
+    result.uncertainties, result.covariance = unc, cov
+    result.parameter_names = list(ALL_PARAM_NAMES)
+    return result
+
+
+def _fit_nlsq_jax_varying(
+    model: HeterodyneModel,
+    c2_data: np.ndarray | jnp.ndarray,
+    phi_angle: float = 0.0,
+    config: NLSQConfig | None = None,
+    weights: np.ndarray | jnp.ndarray | None = None,
+    use_nlsq_library: bool = True,
+    *,
+    _skip_global_selection: bool = False,
+    angle_idx: int = 0,
 ) -> NLSQResult:
     """Fit heterodyne model to correlation data using NLSQ.
 
@@ -1013,6 +1072,13 @@ def fit_nlsq_multi_phi(
         # Keeping the table explicit makes the threshold semantics testable in
         # isolation — see tests/optimization/test_heterodyne_modes.py.
         effective_mode = _resolve_effective_mode(config, len(phi_angles))
+        if effective_mode == "constant" and model.param_manager.n_varying == 0:
+            raise ValueError(
+                "fixed_parameters/active_parameters/equal min and max bounds leave nothing "
+                "left to optimize: every physics parameter is fixed or excluded, and "
+                "per_angle_mode 'constant' also holds contrast and offset. Free at least "
+                "one physics parameter, or choose another per_angle_mode."
+            )
 
         # Global-escape gate. CMA-ES takes priority over multistart (matching the
         # per-angle ``_try_global_optimization`` ordering). ``escape_kind`` is
@@ -1161,6 +1227,7 @@ def fit_nlsq_multi_phi(
             config=config,
             weights=weights_i,
             angle_idx=i,
+            _varying_only=True,
         )
         result.metadata["phi_angle"] = float(phi)
         per_angle_results.append(result)

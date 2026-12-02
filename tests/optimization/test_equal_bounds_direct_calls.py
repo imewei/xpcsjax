@@ -168,3 +168,51 @@ def test_direct_adapter_call_rejects_a_held_scaling_value_and_the_wrapper_holds_
     assert result.convergence_status != "failed"
     assert np.all(result.parameters[:2] == 0.25)
     assert np.all(result.uncertainties[:2] == 0.0)
+
+
+# --- direct two_component calls (#105 issue comments) -------------------------
+
+
+def _held_model(n_phi=3, hold=("D0_ref",), all_physics=False):
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+
+    model, c2, phi = make_synthetic_two_component(n_phi=n_phi, n_t=12)
+    names = list(ALL_PARAM_NAMES) if all_physics else list(hold)
+    for name in names:
+        value = float(model.param_manager.get_parameter_dict()[name])
+        model.param_manager.set_bounds(name, value, value)
+    return model, c2, phi
+
+
+def test_direct_all_held_constant_fit_names_the_problem():
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_multi_phi
+
+    model, c2, phi = _held_model(all_physics=True)
+    config = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": "constant"})
+
+    with pytest.raises(ValueError, match="nothing left to optimize"):
+        fit_nlsq_multi_phi(model, c2, phi, config)
+
+
+@pytest.mark.parametrize("failing", [False, True], ids=["success", "failure"])
+def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(failing, monkeypatch):
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_jax
+
+    model, c2, phi = _held_model(n_phi=1, hold=("D0_ref",))
+    held_value = float(model.param_manager.get_parameter_dict()["D0_ref"])
+    index = ALL_PARAM_NAMES.index("D0_ref")
+    config = NLSQConfig.from_dict({"analysis_mode": "two_component", "max_iterations": 3})
+    if failing:
+        monkeypatch.setattr(
+            "xpcsjax.optimization.nlsq.heterodyne_adapter.NLSQAdapter.fit_jax",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+
+    result = fit_nlsq_jax(model, c2[0], float(phi[0]), config)
+
+    params = np.asarray(result.parameters)
+    assert params.size >= len(ALL_PARAM_NAMES)
+    assert params[index] == held_value
+    assert np.asarray(result.uncertainties)[index] == 0.0
