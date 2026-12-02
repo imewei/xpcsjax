@@ -715,10 +715,10 @@ def build_hybrid_streaming_result(
     # solution resting on a bound is not an interior stationary point, so its
     # unconstrained Hessian need not be positive-definite). It signals
     # which case it is via ``info["covariance_is_placeholder"]`` (see
-    # strategies/heterodyne_hybrid_streaming.py). The stratified-LS driver and
-    # older callers can still hand over an identity placeholder, which reports a
-    # false-but-finite ``uncertainty = 1.0`` for every parameter regardless of
-    # true physical scale. Honor the flag the same way the nearby L4
+    # strategies/heterodyne_hybrid_streaming.py). Older callers can still hand
+    # over an identity placeholder, which reports a false-but-finite
+    # ``uncertainty = 1.0`` for every parameter regardless of true physical
+    # scale. Honor the flag the same way the nearby L4
     # post-solve-condition fallback already does (NaN, not a fabricated
     # number) instead of silently shipping it as real.
     # The stratified-LS driver (heterodyne_stratified_ls.py) threads the same

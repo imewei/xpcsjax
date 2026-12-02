@@ -145,8 +145,9 @@ L2: Hierarchical optimization
   of the loss function (``2 s^2 (H^{-1})``, with no pseudo-inverse); it becomes an
   all-NaN placeholder (``info["covariance_is_placeholder"] = True``) when the
   Hessian computation raises or the Hessian is non-finite, not positive-definite
-  or numerically rank-deficient. In that fallback case the post-solve
-  condition number is reported as ``NaN``. The L4 monitor is applied inside the L2 branch's own
+  or numerically rank-deficient. When the L4 monitor runs its post-solve
+  fallback after such a placeholder, the condition number it reports is ``NaN``.
+  The L4 monitor is applied inside the L2 branch's own
   ``grad_fn`` closure,
   which calls ``gradient_monitor.check(...)`` on every hierarchical-solver
   gradient evaluation.
