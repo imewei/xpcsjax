@@ -201,6 +201,13 @@ def test_placeholder_rows_are_still_the_placeholder():
     assert sigma_source(result, _MODE) == "default_constant_0.01"
 
 
+def test_placeholder_rows_in_float32_are_still_the_placeholder():
+    # The placeholder is created in the observation dtype: for float32 data it is
+    # 0.00999999977648, which an exact `== 0.01` would call an override.
+    result = _stratified_result(None, sigma_rows=np.float32(0.01), grid_sigma=False)
+    assert sigma_source(result, _MODE) == "default_constant_0.01"
+
+
 def test_sequential_divides_by_one_when_the_object_has_no_sigma():
     obj, config, x0, bounds, scaling = _wrapper_inputs(_UNIT, _SEQUENTIAL)
     result = NLSQWrapper(enable_recovery=False).fit(
