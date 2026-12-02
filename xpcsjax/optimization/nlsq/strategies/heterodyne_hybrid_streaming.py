@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
@@ -828,7 +829,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # ------------------------------------------------------------------
     # Honor initial_params override — physics-only or full vector
     # ------------------------------------------------------------------
-    p0_arr = np.asarray(p0, dtype=np.float64)
+    p0_arr = np.array(p0, dtype=np.float64)  # a copy: the pins below must not reach the caller
     if initial_params is not None:
         ip = np.asarray(initial_params, dtype=np.float64)
         n_phys = meta["n_physics_varying"]
@@ -837,7 +838,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             # keeping the scaling head from the builder.
             p0_arr[len(p0_arr) - n_phys :] = ip
         elif ip.shape == p0_arr.shape:
-            p0_arr = ip
+            p0_arr = np.array(ip, dtype=np.float64)
         else:
             logger.warning(
                 "initial_params length %d matches neither physics (%d) nor "
@@ -848,7 +849,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             )
 
     # A caller's full-vector start must not move a held value.
-    p0_arr[: len(_head_held)][_head_held] = _head_pin[_head_held]
+    if _head_held.any():
+        p0_arr[: len(_head_held)][_head_held] = _head_pin[_head_held]
 
     # ------------------------------------------------------------------
     # Build sigma from meta (already masked with the keep filter, aligned
@@ -1060,10 +1062,14 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         if sigma is not None and _any_head_held:
             # The reduced solve replaces layer 2, which carried the weights. The solver takes no
             # sigma, so divide the data and the model by it here (one weight per row, by row id).
+            # An observation is a finite positive sigma, as in the result's SSR and DOF.
+            s_all = np.asarray(sigma, dtype=np.float64)
+            seen_rows = np.isfinite(s_all) & (s_all > 0)
+            if not seen_rows.any():
+                raise NLSQNoObservationsError("no observations: no row has a finite positive sigma")
+            inv_sigma = np.where(seen_rows, 1.0 / np.where(seen_rows, s_all, 1.0), 0.0)
             x_rows = np.column_stack([x_data, np.arange(len(y_data), dtype=x_data.dtype)])
-            x_fit, y_fit, inv_sigma = whitened.whiten_observations(
-                x_rows, y_data, sigma, chunk_size=int(cfg.chunk_size)
-            )
+            x_fit, y_fit = x_rows[seen_rows], y_data[seen_rows] * inv_sigma[seen_rows]
             fit_fn = whitened.whiten_model(solver_fn, inv_sigma)
         elif sigma is not None:
             observed = observed_equal_sigma_rows(sigma)

@@ -190,8 +190,22 @@ def _two_component_fit(monkeypatch, which, per_angle_mode, *, held=True, big=Tru
     ],
 )
 def test_two_component_stratified_ls_holds_the_scaling_value(monkeypatch, which, per_angle_mode):
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
+
     value = _TC_HELD[which]
+    widths: list = []
+    real_fit = NLSQAdapter.fit
+
+    def spy(self, *args, **kwargs):
+        widths.append(np.size(kwargs["initial_params"]))
+        return real_fit(self, *args, **kwargs)
+
+    monkeypatch.setattr(NLSQAdapter, "fit", spy)
     ls = _two_component_fit(monkeypatch, which, per_angle_mode)
+    # The stratified-LS driver ran, and its solver saw the free vector: the free head slots plus
+    # the 14 physical parameters (no head at all in constant mode).
+    assert widths == [{"individual": 3 + 14, "averaged": 1 + 14, "constant": 14}[per_angle_mode]]
+    monkeypatch.setattr(NLSQAdapter, "fit", real_fit)
     free = _two_component_fit(monkeypatch, which, per_angle_mode, held=False)
     mem = _two_component_fit(monkeypatch, which, per_angle_mode, big=False)
 
@@ -226,7 +240,17 @@ def test_two_component_stratified_ls_skips_the_layers_that_need_every_scaling_sl
 # --- laminar_flow, hybrid streaming route ---------------------------------------------------
 
 
-def _hybrid_fit(monkeypatch, which, per_angle_mode, *, held=True, n_phi=3, spy=None, sigma=False):
+def _hybrid_fit(
+    monkeypatch,
+    which,
+    per_angle_mode,
+    *,
+    held=True,
+    n_phi=3,
+    spy=None,
+    sigma=False,
+    extra_nlsq=None,
+):
     """One public laminar_flow fit that really reaches the streaming solver (1.2M tiled rows)."""
     import copy
 
@@ -235,7 +259,11 @@ def _hybrid_fit(monkeypatch, which, per_angle_mode, *, held=True, n_phi=3, spy=N
     from tests.optimization import test_fixed_parameters_integration as laminar
 
     data, config = laminar._hybrid_streaming_fake_stratify_and_config(
-        monkeypatch=monkeypatch, per_angle_mode=per_angle_mode, n_phi=n_phi, fixed_parameters={}
+        monkeypatch=monkeypatch,
+        per_angle_mode=per_angle_mode,
+        n_phi=n_phi,
+        fixed_parameters={},
+        extra_nlsq=extra_nlsq,
     )
     if held:
         raw = copy.deepcopy(config.config)
@@ -287,19 +315,32 @@ def test_hybrid_streaming_holds_the_scaling_value(monkeypatch, per_angle_mode, w
     # The solver never saw the held slots: a held slot is not a parameter.
     n_solver = {"individual": 2 * n_phi - n_phi + 7, "averaged": 2 - 1 + 7, "constant": 7}
     assert len(seen[0]["p0"]) == n_solver[per_angle_mode]
-    if per_angle_mode == "individual":
-        # This fixture's unweighted (sigma None) per-point residual is masked to zero off the
-        # whitened route, so chi^2 and the DOF read back from it say nothing here.
-        return
+    assert held.chi_squared > 0.0  # unit weights reach the result evaluation
     # The expanded constrained model of averaged counts n_phi parameters for its shared slot.
-    assert round(_dof(held) - _dof(free)) == {"averaged": n_phi, "constant": 0}[per_angle_mode]
+    if per_angle_mode == "individual":
+        # The free individual fit reports chi^2 = 0 (its unit-sigma per-point residual is masked,
+        # as on main), so there is no free DOF to compare with; the held one must be real.
+        assert np.isfinite(_dof(held)) and _dof(held) > 0.0
+        return
+    expected = {"averaged": n_phi, "constant": 0}[per_angle_mode]
+    assert round(_dof(held) - _dof(free)) == expected
 
 
 # --- two_component, hybrid streaming route ----------------------------------------------------
 
 
 def _tc_hybrid_fit(
-    which, per_angle_mode, *, held=True, spy=None, weights=None, head_start=None, zero_pcov=False
+    which,
+    per_angle_mode,
+    *,
+    held=True,
+    spy=None,
+    weights=None,
+    head_start=None,
+    zero_pcov=False,
+    readonly=False,
+    start_out=None,
+    rows=None,
 ):
     """Drive the real heterodyne hybrid-streaming strategy on a tiny synthetic dataset."""
     import copy
@@ -322,6 +363,8 @@ def _tc_hybrid_fit(
         ]
     model = HeterodyneModel.from_config(raw)
     grid = 1.0 + np.random.default_rng(5).random(c2.shape) if weights else None
+    if weights == "tiny":  # a finite positive sigma of 1e-11, below the homodyne floor
+        grid[0, 3, 5] = grid[0, 5, 3] = grid[1, 2, 7] = 1e22
     strat = build_heterodyne_stratified_data(model, c2, phi, weights=grid)
     lo, hi = model.param_manager.get_bounds()
     initial = np.asarray(model.param_manager.get_initial_values(), dtype=np.float64)
@@ -330,12 +373,19 @@ def _tc_hybrid_fit(
             [np.full(2 if per_angle_mode == "averaged" else 6, head_start), initial]
         )
 
+    if readonly:
+        initial.setflags(write=False)
+    if start_out is not None:
+        start_out.append(initial.copy())
+
     real = hs.AdaptiveHybridStreamingOptimizer.fit
-    if spy is not None or zero_pcov:
+    if spy is not None or zero_pcov or rows is not None:
 
         def recording_fit(self, *args, **kwargs):
             if spy is not None:
                 spy.append(np.asarray(kwargs["p0"]))
+            if rows is not None:
+                rows.append(len(kwargs["data_source"][1]))
             out = real(self, *args, **kwargs)
             if zero_pcov:  # a rank-deficient covariance
                 out["pcov"] = np.zeros_like(np.asarray(out["pcov"]))

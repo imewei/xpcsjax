@@ -414,7 +414,9 @@ def run_stratified_ls_route(
 
                 # Compute final residuals for result creation
                 residual_data = stratified_data
-                if info.get("whitened") and getattr(stratified_data, "sigma", None) is None:
+                if (info.get("whitened") or info.get("n_held_scaling")) and getattr(
+                    stratified_data, "sigma", None
+                ) is None:
                     # The solve used unit weights, but the evaluator masks every
                     # residual when sigma is None.
                     residual_data = copy.copy(stratified_data)

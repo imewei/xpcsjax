@@ -55,6 +55,64 @@ def test_homodyne_hybrid_individual_hold_keeps_uneven_weights(monkeypatch, which
     assert np.isfinite(_dof(held)) and _dof(held) > 0.0
 
 
+# --- review 2: start vector is not written through; unit weights; observation predicate -------
+
+
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("per_angle_mode", ["individual", "averaged"])
+def test_two_component_hybrid_leaves_the_callers_start_vector_alone(per_angle_mode, held):
+    start: list = []
+    _tc_hybrid_fit(
+        "contrast", per_angle_mode, held=held, head_start=0.9, readonly=True, start_out=start
+    )
+    # (a read-only start would have raised on the old write-through)
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+def test_two_component_hybrid_whitened_hold_counts_every_observed_row(which):
+    rows: list = []
+    _result, info = _tc_hybrid_fit(which, "individual", weights="tiny", rows=rows)
+
+    # Every pixel has a finite positive sigma, 1e-11 included: all of them are observations.
+    assert rows[0] == info["n_data_points"] == info["n_data_rows"]
+
+
+def test_homodyne_hybrid_held_averaged_with_custom_groups_uses_the_expanded_dof(monkeypatch):
+    from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
+
+    seen: list = []
+    real = whitened.data_covariance
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["n_params_effective"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(whitened, "data_covariance", spy)
+    hybrid = {
+        "enable": True,
+        "warmup_iterations": 2,
+        "max_warmup_iterations": 2,
+        "gauss_newton_max_iterations": 2,
+        "chunk_size": 100_000,
+        "group_variance_indices": [[0, 2]],
+    }
+    _hybrid_fit(
+        monkeypatch,
+        "contrast",
+        "averaged",
+        extra_nlsq={
+            "hybrid_streaming": hybrid,
+            "anti_degeneracy": {
+                "per_angle_mode": "averaged",
+                "regularization": {"enable": True, "mode": "relative", "lambda": 1.0},
+            },
+        },
+    )
+
+    # 3 angles: 2*3 scaling + 7 physics, minus the 3 the held shared slot stands for.
+    assert seen == [10]
+
+
 # --- 3. a hold given only as metadata, no bounds ----------------------------------------------
 
 
@@ -179,16 +237,12 @@ def test_two_component_hybrid_placeholder_covariance_keeps_the_held_zeros(cause)
 
 
 def test_homodyne_hybrid_placeholder_covariance_keeps_the_held_zeros(monkeypatch):
-    from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
+    from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 
-    real = AdaptiveHybridStreamingOptimizer.fit
+    def rank_deficient(model_fn, x, y, params, *, n_params_effective, chunk_size):
+        return np.zeros((len(params), len(params))), None  # the solver's covariance is singular
 
-    def rank_deficient(self, *args, **kwargs):
-        out = real(self, *args, **kwargs)
-        out["pcov"] = np.zeros_like(np.asarray(out["pcov"]))
-        return out
-
-    monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", rank_deficient)
+    monkeypatch.setattr(whitened, "data_covariance", rank_deficient)
     result = _hybrid_fit(monkeypatch, "contrast", "individual")
 
     cov = np.asarray(result.covariance)

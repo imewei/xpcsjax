@@ -40,3 +40,16 @@ Ruling: a held slot stays an exact zero row/column in a placeholder covariance; 
 Ruling: averaged mode still refuses a per-angle hold that only some angles carry, though a bound
   intersection could honour it (declined by the lead) - cost if wrong: such a config is rejected
   with a clear error instead of fitted.
+
+Ruling: the held individual hybrid solve is whitened here with the result's own observation
+  predicate (finite, sigma > 0) on two_component and the homodyne floor on homodyne - each lineage's
+  result counts the same rows the solve fits - cost if wrong: a row with sigma between 0 and 1e-10
+  is fitted on two_component but not on homodyne.
+
+Ruling: a held fit with sigma None gets unit sigma for result evaluation (the wrapper substitutes
+  it when n_held_scaling is set) - the plain reduced solve fits all rows, so the evaluator must not
+  mask them - cost if wrong: chi^2 reads 0 on a held individual fit.
+
+Ruling: the held averaged hybrid solve recomputes covariance with the wrapper's expanded count -
+  one count for covariance and reduced chi^2 - cost if wrong: uncertainties scaled by the reduced
+  width while chi^2 uses the expanded one.

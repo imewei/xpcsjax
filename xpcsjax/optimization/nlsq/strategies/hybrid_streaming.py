@@ -1696,6 +1696,22 @@ def fit_with_stratified_hybrid_streaming(
             chunk_size=chunk_size,
         )
 
+    elif _whiten_held:
+        # The solve was whitened here; NLSQ's covariance counts the reduced width, so recompute
+        # it with the count the wrapper uses for reduced chi-squared.
+        result["pcov"], covariance_unknown_reason = whitened.data_covariance(
+            active_model_fn,
+            x_data,
+            y_data,
+            np.asarray(result["x"], dtype=np.float64),
+            n_params_effective=(
+                2 * n_phi + _n_phys_free - _n_held_expanded
+                if use_averaged_scaling
+                else len(result["x"])
+            ),
+            chunk_size=chunk_size,
+        )
+
     # Extract results
     popt = np.asarray(result["x"])
 
