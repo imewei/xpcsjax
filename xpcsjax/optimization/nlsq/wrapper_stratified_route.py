@@ -694,10 +694,13 @@ def run_stratified_ls_route(
         if divisor is None:
             divisor = getattr(stratified_data, "sigma", None)
         else:
-            # The placeholder takes the observation dtype (float32 -> 0.00999999977648).
-            is_default = is_default and bool(
-                np.all(np.isclose(np.asarray(divisor), _DEFAULT_SIGMA, rtol=1e-6, atol=0))
-            )
+            # The placeholder is created in the observation dtype (float32 -> 0.00999999977648),
+            # so match exactly the values it can take, never a tolerance window.
+            g2_dtype = np.asarray(getattr(data, "g2", 0.0)).dtype
+            placeholders = {_DEFAULT_SIGMA}
+            if g2_dtype.kind == "f":
+                placeholders.add(float(g2_dtype.type(_DEFAULT_SIGMA)))
+            is_default = is_default and bool(np.isin(np.asarray(divisor), list(placeholders)).all())
         result.device_info["sigma_basis"] = sigma_basis_of(divisor, is_default)
 
         logger.info("=" * 80)

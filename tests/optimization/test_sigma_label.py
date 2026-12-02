@@ -115,7 +115,7 @@ def test_out_of_core_divides_by_the_sigma_it_was_given(monkeypatch, sigma, expec
     assert sigma_source(result, _MODE) == expected
 
 
-def _stratified_result(sigma, sigma_rows=None, grid_sigma=True):
+def _stratified_result(sigma, sigma_rows=None, grid_sigma=True, dtype=np.float64):
     """A direct stratified-LS solve on the 3-angle fixture, with noisy data for unit sigma."""
     config = ConfigManager(config_override=base._config(_MODE))
     raw = _data(None if sigma in (_UNIT, _ONES) else sigma)
@@ -126,6 +126,7 @@ def _stratified_result(sigma, sigma_rows=None, grid_sigma=True):
         obj.sigma, obj.sigma_is_default = None, False
     elif sigma == _ONES:
         obj.sigma, obj.sigma_is_default = np.ones_like(obj.g2), False
+    obj.g2 = obj.g2.astype(dtype)
     t = raw["t1"][:, 0]
     phi, i, j = (
         a.ravel()
@@ -204,8 +205,15 @@ def test_placeholder_rows_are_still_the_placeholder():
 def test_placeholder_rows_in_float32_are_still_the_placeholder():
     # The placeholder is created in the observation dtype: for float32 data it is
     # 0.00999999977648, which an exact `== 0.01` would call an override.
-    result = _stratified_result(None, sigma_rows=np.float32(0.01), grid_sigma=False)
+    result = _stratified_result(
+        None, sigma_rows=np.float32(0.01), grid_sigma=False, dtype=np.float32
+    )
     assert sigma_source(result, _MODE) == "default_constant_0.01"
+
+
+def test_rows_close_to_but_not_the_placeholder_are_an_override():
+    result = _stratified_result(None, sigma_rows=0.010000005, grid_sigma=False)
+    assert sigma_source(result, _MODE) == "data"
 
 
 def test_sequential_divides_by_one_when_the_object_has_no_sigma():
