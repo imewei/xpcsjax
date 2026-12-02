@@ -861,9 +861,7 @@ def _fit_nlsq_heterodyne(
             build_multistart_config,
             fit_nlsq_multistart_heterodyne,
         )
-        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
 
-        reject_held_scaling_bounds(model.param_manager, "multi-start driver")
         _log_strategy("multi_start", "multi_start.enable=True")
         ms_cfg = build_multistart_config(ms_dict)
         result = fit_nlsq_multistart_heterodyne(model, c2, phi, nlsq_cfg, weights, ms_cfg)

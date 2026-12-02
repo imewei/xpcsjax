@@ -340,43 +340,34 @@ def parse_per_angle_scaling_overrides(
 def reject_held_scaling(resolved_physical: ResolvedPhysicalParameters | None, route: str) -> None:
     """Raise when equal contrast/offset bounds reach a route that cannot hold them.
 
-    Holding a scaling slot needs the route to strip it from the solver vector; the
-    routes that run their own global search or streaming solve do not, and would
-    silently fit the slot instead.
+    The hybrid streaming and stratified least-squares (>= 1M points) routes cannot strip a
+    scaling slot from their solve, and would silently fit it.
 
     Raises
     ------
-    ValueError
+    NLSQHeldScalingNotSupportedError
         If ``resolved_physical`` holds contrast or offset.
     """
-    if resolved_physical is None or not resolved_physical.has_held_scaling:
-        return
-    held = resolved_physical.held_scaling_names
-    raise ValueError(
-        f"Equal min/max bounds on {held} hold the scaling value, which the {route} cannot "
-        "do yet. Give the parameter a range, or fit without this route."
-    )
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+
+    if resolved_physical is not None and resolved_physical.has_held_scaling:
+        raise NLSQHeldScalingNotSupportedError(resolved_physical.held_scaling_names, route)
 
 
 def reject_held_scaling_bounds(param_manager: Any, route: str) -> None:
     """Heterodyne counterpart of :func:`reject_held_scaling`, read off the manager's bounds.
 
-    The in-memory joint fits and the shared engine route hold equal-bounds
-    contrast/offset (``NLSQAdapter``); the global escapes, multistart, hybrid
-    streaming and the >= 1M stratified least-squares route do not.
-
     Raises
     ------
-    ValueError
+    NLSQHeldScalingNotSupportedError
         If contrast or offset has equal bounds.
     """
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+
     pairs = param_manager.get_bounds_as_tuples(["contrast", "offset"])
     held = [name for name, (lo, hi) in zip(("contrast", "offset"), pairs, strict=True) if lo == hi]
     if held:
-        raise ValueError(
-            f"Equal min/max bounds on {held} hold the scaling value, which the {route} cannot "
-            "do yet. Give the parameter a range, or fit without this route."
-        )
+        raise NLSQHeldScalingNotSupportedError(held, route)
 
 
 def zero_fixed_uncertainties(

@@ -190,35 +190,117 @@ def test_sequential_route_holds_the_scaling_value():
     assert np.all(contrast_unc == 0.0)
 
 
-def test_homodyne_streaming_and_stratified_routes_reject_a_held_scaling_value():
-    from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
-
-    resolved = ResolvedPhysicalParameters(
-        physical_names=["D0"],
-        values_full=np.array([1.0]),
-        lower_full=np.array([0.0]),
-        upper_full=np.array([2.0]),
-        free_mask=np.array([True]),
-        head_lower=np.array([0.1, 0.9]),
-        head_upper=np.array([0.5, 0.9]),
-    )
-
-    with pytest.raises(ValueError, match=r"offset.*streaming"):
-        wrapper_module.NLSQWrapper()._fit_with_stratified_hybrid_streaming(
-            None, True, ["D0"], np.zeros(3), None, None, {}, resolved_physical=resolved
-        )
+# --- the two routes that cannot hold: one named error, before any data preparation ---
 
 
-@pytest.mark.parametrize("escape", [{"enable_cmaes": True}, {"multistart": True}])
-def test_two_component_global_escapes_reject_a_held_scaling_value(escape):
+def _no_data_preparation(monkeypatch):
+    def _boom(*_a, **_k):
+        raise AssertionError("the route refused too late: data preparation already started")
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", _boom)
+
+
+def test_homodyne_hybrid_streaming_names_the_unsupported_route(monkeypatch):
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+
+    _force_route(monkeypatch, NLSQStrategy.HYBRID_STREAMING)
+    _no_data_preparation(monkeypatch)
+
+    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
+        _fit("static_anisotropic", 2, "offset")
+
+    assert raised.value.names == ["offset"]
+    assert "hybrid streaming" in raised.value.route
+
+
+def test_homodyne_stratified_least_squares_names_the_unsupported_route(monkeypatch):
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+
+    _force_route(monkeypatch, NLSQStrategy.STANDARD)
+    monkeypatch.setattr(wrapper_module, "_extract_n_points", lambda _data: 2_000_000)
+    _no_data_preparation(monkeypatch)
+
+    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
+        _fit("static_anisotropic", 2, "contrast")
+
+    assert raised.value.names == ["contrast"]
+    assert "stratified" in raised.value.route
+
+
+def _held_two_component(extra_nlsq=None):
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
     space = raw.setdefault("parameter_space", {})
     space["bounds"] = [*space.get("bounds", []), {"name": "offset", "min": 1.05, "max": 1.05}]
-    raw.setdefault("optimization", {}).setdefault("nlsq", {}).update(escape)
+    raw.setdefault("optimization", {}).setdefault("nlsq", {}).update(extra_nlsq or {})
+    return ConfigManager(config_override=raw), data
 
-    with pytest.raises(ValueError, match=r"offset"):
-        fit_nlsq(data, ConfigManager(config_override=raw))
+
+def test_two_component_hybrid_streaming_names_the_unsupported_route(monkeypatch):
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    from xpcsjax.optimization.nlsq import heterodyne_memory
+    from xpcsjax.optimization.nlsq import heterodyne_stratified_data as strat_data
+
+    monkeypatch.setattr(
+        heterodyne_memory,
+        "select_nlsq_strategy",
+        lambda *a, **k: StrategyDecision(heterodyne_memory.NLSQStrategy.LARGE, 0.0, 0.0, 1.0, "x"),
+    )
+
+    def _boom(*_a, **_k):
+        raise AssertionError("refused too late: stratified data was already built")
+
+    monkeypatch.setattr(strat_data, "build_heterodyne_stratified_data", _boom)
+    cfg, data = _held_two_component({"hybrid_streaming": {"enable": True}})
+
+    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
+        fit_nlsq(data, cfg)
+
+    assert raised.value.names == ["offset"]
+    assert "hybrid streaming" in raised.value.route
+
+
+def test_two_component_stratified_least_squares_names_the_unsupported_route(monkeypatch):
+    from xpcsjax.optimization import nlsq as nlsq_pkg
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+
+    monkeypatch.setattr(nlsq_pkg, "_estimate_heterodyne_points", lambda *_a, **_k: 2_000_000)
+    cfg, data = _held_two_component()
+
+    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
+        fit_nlsq(data, cfg)
+
+    assert raised.value.names == ["offset"]
+    assert "stratified" in raised.value.route
+
+
+_ESCAPES = {
+    "cmaes": {"enable_cmaes": True, "cmaes_warmstart_auto_skip": False, "cmaes_max_iterations": 3},
+    "multistart": {"multistart": True, "multistart_n": 2},
+    "nested_multistart": {"multi_start": {"enable": True, "n_starts": 2}},
+}
+
+
+@pytest.mark.parametrize("per_angle_mode", ["averaged", "individual", "constant"])
+@pytest.mark.parametrize("escape", list(_ESCAPES))
+def test_two_component_global_escapes_hold_the_scaling_value(escape, per_angle_mode):
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    space = raw.setdefault("parameter_space", {})
+    space["bounds"] = [*space.get("bounds", []), {"name": "offset", "min": 1.05, "max": 1.05}]
+    nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
+    nlsq.update(copy.deepcopy(_ESCAPES[escape]))
+    nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
+
+    result = fit_nlsq(data, ConfigManager(config_override=raw))
+
+    if per_angle_mode == "constant":
+        assert np.all(np.asarray(result.nlsq_diagnostics["offset_per_angle_fixed"]) == 1.05)
+        return
+    n_scaling = 1 if per_angle_mode == "averaged" else 3
+    p, u = np.asarray(result.parameters), np.asarray(result.uncertainties)
+    assert np.all(p[n_scaling : 2 * n_scaling] == 1.05)
+    assert np.all(u[n_scaling : 2 * n_scaling] == 0.0)
 
 
 # --- review round: covariance with held slots --------------------------------

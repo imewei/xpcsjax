@@ -1101,11 +1101,6 @@ def fit_nlsq_multi_phi(
                     "Falling back to local optimization."
                 )
 
-        if escape_kind is not None:
-            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
-
-            reject_held_scaling_bounds(model.param_manager, f"{escape_kind} global escape")
-
         logger.info(
             "Per-angle dispatch: requested=%s, n_phi=%d, constant_threshold=%d, "
             "effective=%s, escape=%s",
@@ -1780,6 +1775,13 @@ def _fit_joint_averaged_multi_phi(
             n_params=_solver_params,
         )
 
+    held_mask = np.asarray(lb) == np.asarray(ub)
+    if held_mask.any():  # a held slot is exact, whatever else is unknown
+        uncertainties = np.where(held_mask, 0.0, uncertainties)
+        covariance = np.array(covariance, dtype=np.float64)
+        covariance[held_mask, :] = 0.0
+        covariance[:, held_mask] = 0.0
+
     solve_success = bool(joint_result.success) and not floor_reverted
     # A kept global escape (or a warm-start kept over a failed search) has its
     # OWN convergence verdict, separate from the pre-escape solve — thread it
@@ -2249,7 +2251,7 @@ def _fit_joint_cmaes_multi_phi(
                 seed,
                 ssr_warm,
             )
-            return fit_with_cmaes(
+            return _fit_with_cmaes_held(
                 model_func=model_func,
                 xdata=np.arange(rdim, dtype=np.float64),
                 ydata=np.zeros(rdim, dtype=np.float64),
@@ -2550,6 +2552,57 @@ def _fit_joint_multistart(
 # ---------------------------------------------------------------------------
 
 
+def _fit_with_cmaes_held(
+    *,
+    model_func: Any,
+    xdata: np.ndarray,
+    ydata: np.ndarray,
+    p0: np.ndarray,
+    bounds: tuple[np.ndarray, np.ndarray],
+    sigma: Any,
+    config: Any,
+) -> Any:
+    """:func:`fit_with_cmaes` that holds the slots whose bounds are equal.
+
+    CMA-ES needs a positive width on every dimension, so the held slots leave the search
+    vector and the model sees them at the bound value; the result is expanded back with
+    zero covariance rows and columns at the held slots.
+    """
+    assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
+    lb, ub = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
+    held = lb == ub
+    if not held.any():
+        return fit_with_cmaes(
+            model_func=model_func, xdata=xdata, ydata=ydata, p0=p0, bounds=bounds,
+            sigma=sigma, config=config,
+        )  # fmt: skip
+    idx = np.flatnonzero(~held)
+    full = np.where(held, lb, np.asarray(p0, dtype=np.float64))
+
+    def reduced_model(_x: np.ndarray, *params: Any) -> Any:
+        x_full = jnp.asarray(full).at[idx].set(jnp.stack(params).astype(jnp.float64))
+        return model_func(_x, *[x_full[i] for i in range(full.size)])
+
+    res = fit_with_cmaes(
+        model_func=reduced_model,
+        xdata=xdata,
+        ydata=ydata,
+        p0=full[idx],
+        bounds=(lb[idx], ub[idx]),
+        sigma=sigma,
+        config=config,
+    )
+    if res.parameters is not None:
+        params = full.copy()
+        params[idx] = np.asarray(res.parameters, dtype=np.float64)
+        res.parameters = params
+    if res.covariance is not None:
+        cov = np.zeros((full.size, full.size))
+        cov[np.ix_(idx, idx)] = np.asarray(res.covariance, dtype=np.float64)
+        res.covariance = cov
+    return res
+
+
 def _solve_residual_nlsq(
     residual_fn: Any,
     x0: np.ndarray,
@@ -2646,7 +2699,7 @@ def _cmaes_joint_candidate(
         max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
     )
     assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
-    cres = fit_with_cmaes(
+    cres = _fit_with_cmaes_held(
         model_func=model_func,
         xdata=np.arange(rdim, dtype=np.float64),
         ydata=np.zeros(rdim, dtype=np.float64),
