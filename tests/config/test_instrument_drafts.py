@@ -62,9 +62,9 @@ def test_validate_exits_nonzero_for_invalid_settings(tmp_path, monkeypatch):
 
 def test_validate_flags_old_key_location(tmp_path):
     out = generate_config("static_isotropic", tmp_path / "c.yaml")
-    cfg = yaml.safe_load(out.read_text())
+    cfg = yaml.safe_load(out.read_text(encoding="utf-8"))
     cfg["temporal"] = {"dt": 0.1}
-    out.write_text(yaml.safe_dump(cfg))
+    out.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     report = validate_config_file(out)
     assert report.status == "invalid"
     assert any("analyzer_parameters.dt" in e for e in report.errors)
@@ -88,18 +88,18 @@ def test_generate_config_fills_provided_values_and_leaves_the_rest_blank(tmp_pat
         time_unit="seconds",
         gap=1.5e6,
     )
-    s = require_instrument_settings(yaml.safe_load(out.read_text()))
+    s = require_instrument_settings(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert (s.dt, s.start_frame, s.end_frame, s.q, s.gap) == (0.05, 2, 500, 0.03, 1.5e6)
     assert validate_config_file(out).status == "valid"
 
     partial = generate_config("laminar_flow", tmp_path / "p.yaml", dt=0.05)
-    ap = yaml.safe_load(partial.read_text())["analyzer_parameters"]
+    ap = yaml.safe_load(partial.read_text(encoding="utf-8"))["analyzer_parameters"]
     assert ap["dt"] == 0.05 and ap["end_frame"] is None and ap["scattering"]["wavevector_q"] is None
 
 
 def test_gap_given_to_a_non_laminar_draft_is_not_written(tmp_path):
     out = generate_config("static_isotropic", tmp_path / "c.yaml", gap=1e6)
-    assert "geometry" not in yaml.safe_load(out.read_text())["analyzer_parameters"]
+    assert "geometry" not in yaml.safe_load(out.read_text(encoding="utf-8"))["analyzer_parameters"]
 
 
 def test_interactive_builder_asks_for_every_setting_with_no_defaults(monkeypatch):

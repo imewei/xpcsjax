@@ -66,6 +66,18 @@ def _laminar_observed_rows(
     return n_observed
 
 
+def _result_step_chunks(wrapper: NLSQWrapper, data: Any, target_chunk_size: int) -> tuple[Any, str]:
+    """Chunk the rows of the streaming result step; return the chunks and how they were cut.
+
+    Without ``chunk_sizes`` the sequential slices of phi-ordered rows miss angles, which the
+    residual function refuses. It evaluates every row in one pass whatever the chunking, so
+    such rows go in as one chunk.
+    """
+    if getattr(data, "chunk_sizes", None) is not None:
+        return wrapper._create_stratified_chunks(data, target_chunk_size), "stratified"
+    return wrapper._create_stratified_chunks(data, max(1, len(data.g2_flat))), "single_chunk"
+
+
 def run_stratified_ls_route(
     wrapper: NLSQWrapper,
     *,
@@ -407,7 +419,9 @@ def run_stratified_ls_route(
                     # residual when sigma is None.
                     residual_data = copy.copy(stratified_data)
                     residual_data.sigma = 1.0
-                chunked_data = wrapper._create_stratified_chunks(residual_data, target_chunk_size)
+                chunked_data, result_chunking = _result_step_chunks(
+                    wrapper, residual_data, target_chunk_size
+                )
                 residual_fn = create_stratified_residual_function(
                     stratified_data=chunked_data,
                     per_angle_scaling=per_angle_scaling,
@@ -479,7 +493,10 @@ def run_stratified_ls_route(
                     convergence_reason=info.get("convergence_reason"),
                     solver_status=info.get("status"),
                     recovery_actions=["hybrid_streaming_optimizer_method"],
-                    streaming_diagnostics=info.get("hybrid_streaming_diagnostics"),
+                    streaming_diagnostics={
+                        **(info.get("hybrid_streaming_diagnostics") or {}),
+                        "result_step_chunking": result_chunking,
+                    },
                     stratification_diagnostics=stratification_diagnostics,
                     diagnostics_payload=None,
                     # The whitened route publishes the count its covariance used.
