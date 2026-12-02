@@ -33,13 +33,15 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+from xpcsjax.optimization.nlsq.data_prep import same_time_axis
 from xpcsjax.optimization.nlsq.memory import (
     NLSQStrategy,
     config_memory_fraction,
     get_adaptive_memory_threshold,
 )
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
-from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -102,6 +104,18 @@ def run_stratified_ls_route(
     outcome either returns an :class:`OptimizationResult` or raises.
     """
     import time
+
+    # The solve models one time axis, read from t1: rows whose t2 holds other times (an
+    # upper triangle) would get the wrong model values. Not a ValueError, so the
+    # fallbacks below do not turn it into a result.
+    if not same_time_axis(
+        np.unique(stratified_data.t1_flat),
+        np.unique(stratified_data.t2_flat),
+        getattr(stratified_data, "dt", None),
+    ):
+        raise NLSQTimeAxisError(
+            "stratified least squares needs one time axis for t1 and t2: they hold different times"
+        )
 
     # Deferred import, resolved at call time on purpose: tests force the
     # streaming tier by monkeypatching these flags on the wrapper module, and
@@ -694,6 +708,26 @@ def run_stratified_ls_route(
         if streaming_fallback_reason is not None:
             result.device_info["fallback_occurred"] = True
             result.device_info["fallback_reason"] = streaming_fallback_reason
+
+        # Both evaluators divide by sigma_rows when it is set, else by the stratified
+        # copy's grid sigma. The placeholder flag lives on `data` and describes the grid;
+        # rows count as the placeholder only when they are the placeholder value (repeated
+        # angles build them from it), not when they override it.
+        from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
+
+        is_default = bool(getattr(data, "sigma_is_default", False))
+        divisor = getattr(stratified_data, "sigma_rows", None)
+        if divisor is None:
+            divisor = getattr(stratified_data, "sigma", None)
+        else:
+            # The placeholder is created in the observation dtype (float32 -> 0.00999999977648),
+            # so match exactly the values it can take, never a tolerance window.
+            g2_dtype = np.asarray(getattr(data, "g2", 0.0)).dtype
+            placeholders = {_DEFAULT_SIGMA}
+            if g2_dtype.kind == "f":
+                placeholders.add(float(g2_dtype.type(_DEFAULT_SIGMA)))
+            is_default = is_default and bool(np.isin(np.asarray(divisor), list(placeholders)).all())
+        result.device_info["sigma_basis"] = sigma_basis_of(divisor, is_default)
 
         logger.info("=" * 80)
         logger.info("STRATIFIED LEAST-SQUARES COMPLETE")

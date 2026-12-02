@@ -13,6 +13,18 @@ the rendered documentation.
 
 ### Fixed
 
+- **`laminar_flow` and static fits reject a `t1`/`t2` pair they cannot read** (#108).
+  Gridded input whose `t1` and `t2` hold different times, or a 2-D time grid that is
+  not `indexing="ij"` (`numpy.meshgrid`'s default is `"xy"`), used to fit without an
+  error: the fit read `t1[:, 0]` and `t2[0, :]` and used one axis for both, so a
+  shifted `t2` had no effect and an `"xy"` grid became a constant axis. `fit_nlsq_jax`,
+  `NLSQWrapper.fit`, `NLSQAdapter.fit`, `fit_nlsq_multistart` and `fit_nlsq_cmaes` now
+  raise `xpcsjax.optimization.exceptions.NLSQTimeAxisError` (the type the hybrid
+  streaming route already raises). It is not a `ValueError`, so no adapter or wrapper
+  fallback turns it into a result. Pre-stratified rows, the loader's and cache's equal
+  axes, and, for `NLSQAdapter` only, one `(t1, t2)` per observation (it ravels them
+  with `g2`) are unchanged; core and the wrapper read 1-D times as marginals, so rows
+  without `phi_flat` are checked as a grid there. Axes equal to round-off pass.
 - **A layer-2 fit on rows without `chunk_sizes` keeps its result** (#115). The
   result step cut such phi-ordered rows into sequential slices that missed an
   angle; the residual function refused them, so a finished layer-2 solve was
@@ -23,6 +35,16 @@ the rendered documentation.
   `streaming_diagnostics["result_step_chunking"]`: `"stratified"` when the
   original stratification was reused, `"single_chunk"` otherwise. The
   stratified-LS solve still slices such rows sequentially.
+- **The `LARGE` strategy of `NLSQWrapper` works with `enable_recovery=False`**
+  (#106). It passed `full_output=True` to `curve_fit_large`, which raises on the
+  chunked path and returns five values in memory, so the large tier always failed
+  and the problem was solved in memory by the `standard` tier. It now takes
+  `(popt, pcov)`. Chunks NLSQ leaves out of a chunked fit are reported as
+  `info["dropped_chunks"]` on this path too, and by `LargeDatasetExecutor`, which
+  returns `"partial"` instead of `"converged"` for them (#102). The
+  `two_component` `NLSQWrapper` large tier cannot drop chunks: its residual is not
+  pointwise over `xdata`, so NLSQ refuses to chunk it and the wrapper moves to the
+  in-memory tier; a test pins that.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
@@ -54,9 +76,36 @@ the rendered documentation.
   `ParameterManager.set_bounds` with equal bounds now holds the parameter at that value
   (it kept varying), and `reseed_initial_values` no longer moves a held parameter
   (it logs a warning with the kept and ignored values).
+- `sigma_source` now says what the route divided by, not whether the caller supplied a
+  `sigma` (#110, partly). The standard route reports `data_uniform_dropped` for a uniform
+  `sigma` it drops before solving; sequential, out-of-core and stratified least-squares
+  and CMA-ES fits report `default_constant_0.01` (CMA-ES with shear weighting adds
+  `+shear_weights`) for the placeholder they divide by; a route that divides by 1 reports
+  `none_unweighted`. Hybrid-streaming results carry no basis yet. Sequential fits
+  record `device_info["quality_flag_basis"] = "angle_success_rate"`: their rating counts
+  solved angles and does not read chi-squared. The chi-squared scale differs by route, and
+  the rows and fitted parameters can too (see "Which sigma each route divided by" in the
+  results guide). Fit results are
+  unchanged, except that a stratified least-squares fit given no `sigma` at all (unit
+  weights, a direct call) now reports its real chi-squared: the result evaluator treated
+  the missing `sigma` as NaN and masked every row, so it reported 0. One rule for a uniform `sigma` across routes is left to the maintainer.
 
 ### Changed
 
+- **Pre-stratified row input is refused by name on two routes** (#109). Hand-built
+  rows (`phi_flat`, `t1_flat`, `t2_flat`, `g2_flat`) were misread without an error:
+  the out-of-core route read `g2` as a `(n_phi, n_t1, n_t2)` grid in axis order (a
+  chi-squared of 21991 on shuffled rows where the same data as a grid gave 1065), and
+  the stratified least-squares route modelled one time axis from `t1`, so rows whose
+  `t2` holds other times (an upper triangle) got the wrong model values. The
+  out-of-core route now raises
+  `xpcsjax.optimization.exceptions.NLSQPreStratifiedInputError` for rows (pass gridded
+  data), and the stratified least-squares route raises `NLSQTimeAxisError` when `t1`
+  and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
+  into a result. Rows of both triangles on the stratified route, and every gridded fit,
+  are unchanged, as is a gridded `g2` that carries a flat `phi_flat` cache; rows are flat
+  observations with a `phi_flat` of the same length. The two time axes are compared to
+  round-off, as in #108. The package never builds such rows for these routes itself.
 - **BREAKING for configurations: instrument settings come from the configuration only.**
   `analyzer_parameters.dt`, `start_frame`, `end_frame`, `frame_step`, `time_unit`,
   `analyzer_parameters.scattering.wavevector_q` and (`laminar_flow` only)
@@ -87,12 +136,38 @@ the rendered documentation.
   Not in this release: fit entry points checking the settings before solver choice, the
   `sync_time_axis` origin rule, and removal of remaining `dt=0.001`/`0.01` defaults in
   `service` and `cli/plot_families/simulated.py`; those follow in a second PR.
+- **The stratified solve restarts once after a status 2, 3 or 4 stop** (#117).
+  NLSQ's trust-region solve can end with a tiny step or cost change away from a
+  minimum and report `converged`; on one 1.2 million row `constant` fit the cost
+  was 0.2% high. After such a stop the solve now restarts once from the result and
+  keeps the restart only if it succeeded and its cost is lower by more than
+  `ftol`; otherwise the first result is returned as it was, and an ordinary error
+  in the restart is logged and ignored. Costs one extra `least_squares` call per
+  such fit. Checked on a 19,200 row `auto` (averaged) fit; the 1.2 million row
+  `constant` case is not re-run.
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.
   Every pip install now downloads Qt, and installing fails on a platform without
   PySide6 wheels. The `gui` extra is empty and kept so that older install
   commands still work; `pytest-qt` moved to the `dev` extra. The system check
   now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
   either is installed but fails to load (for example without libEGL).
+- **`NLSQWrapper.fit` (standard direct route) takes a dense per-angle seed as given**
+  (#122). A seed `[contrast x n_phi | offset x n_phi | *physical]` with its bounds was
+  read as compact (the second contrast became the offset, the offsets joined the physical
+  tail). In `individual` per-angle mode (and the static modes) the vector and bounds now
+  reach the solver unchanged, and held slots (equal bounds, `fixed_parameters`,
+  `active_parameters`) are stripped from the dense layout like from a compact one. In
+  `averaged` mode (`auto` picks it from a configurable threshold, 3 angles by default;
+  an explicit `averaged` is honoured with any number of angles) the head collapses to
+  one shared pair: the mean of the seeds, clipped into the intersection of the
+  per-angle bounds. An empty or single-point intersection raises a `ValueError`. In
+  `constant` mode the scaling keeps its quantile-frozen value, with equal-bounds holds
+  applied. A seed that is neither compact nor dense, together with a held parameter,
+  raises a `ValueError` naming both expected lengths (it used to be read as compact).
+  The `ValueError` that #119 added for a dense seed with a hold is gone. Compact seeds,
+  which `fit_nlsq` and `fit_nlsq_jax` build, are unchanged. The one refusal left for a
+  dense seed: a held contrast/offset slot in `averaged` mode, where the angles share one
+  pair.
 - **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
   (#98, #104) of `chunk_size` rows, for `laminar_flow` and `two_component` alike.
   The objective and its derivatives equal the previous ones apart from rounding (the

@@ -353,3 +353,19 @@ def quality_flag_from_reduced_chi2(reduced_chi_squared: float) -> QualityFlag:
     if reduced_chi_squared < 3.0:
         return "marginal"
     return "poor"
+
+
+def sigma_basis_of(sigma: Any, is_default: bool, *, dropped_uniform: bool = False) -> str:
+    """Name what a route divided its residuals by, as ``fit_quality.sigma_source`` labels it.
+
+    ``sigma`` is the array the solve was handed (``None`` means unit weights: the
+    route divided by 1) and ``is_default`` is ``data.sigma_is_default``, true when
+    that array is the 0.01 placeholder. ``dropped_uniform`` is the standard route,
+    which discards a ``sigma`` that is the same everywhere before it solves, so it
+    divided by nothing.
+    """
+    if sigma is None:
+        return "none_unweighted"
+    if is_default:
+        return "none_unweighted" if dropped_uniform else "default_constant_0.01"
+    return "data_uniform_dropped" if dropped_uniform else "data"

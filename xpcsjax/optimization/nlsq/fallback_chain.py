@@ -391,25 +391,33 @@ def execute_optimization_with_fallback(
                         # their own; only a bare numeric scalar needs conversion.
                         x_scale_large = x_scale_value
 
-                    result_tuple = curve_fit_large_fn(
-                        wrapped_residual_fn,
-                        xdata,
-                        ydata,
-                        p0=validated_params.tolist(),
-                        sigma=sigma,
-                        bounds=nlsq_bounds if nlsq_bounds is not None else (-np.inf, np.inf),
-                        loss=loss_name,
-                        x_scale=x_scale_large,
-                        gtol=1e-6,
-                        ftol=1e-6,
-                        max_nfev=5000,
-                        verbose=2,
-                        full_output=True,
-                        show_progress=strategy_info["supports_progress"],
-                        stability="auto",
-                        rescale_data=False,
-                    )
-                    popt, pcov, info = result_tuple
+                    # Not recovery.py's import at module level: it imports this module.
+                    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
+
+                    # curve_fit_large has no ``full_output`` (it raises on the chunked
+                    # path and returns five values in memory); chunks NLSQ leaves out
+                    # are read where it finalises the fit, as recovery.py does.
+                    with capture_dropped_chunks() as dropped_chunks:
+                        result = curve_fit_large_fn(
+                            wrapped_residual_fn,
+                            xdata,
+                            ydata,
+                            p0=validated_params.tolist(),
+                            sigma=sigma,
+                            bounds=nlsq_bounds if nlsq_bounds is not None else (-np.inf, np.inf),
+                            loss=loss_name,
+                            x_scale=x_scale_large,
+                            gtol=1e-6,
+                            ftol=1e-6,
+                            max_nfev=5000,
+                            verbose=2,
+                            show_progress=strategy_info["supports_progress"],
+                            stability="auto",
+                            rescale_data=False,
+                        )
+                    popt, pcov, info = handle_nlsq_result(result, current_strategy)
+                    if dropped_chunks:
+                        info["dropped_chunks"] = list(dropped_chunks)
                 else:
                     from xpcsjax.optimization.nlsq.gradient_monitor import (
                         _get_debug_curvefit_callback,

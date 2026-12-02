@@ -159,6 +159,51 @@ the residual weighting was a default value and the absolute scale of
 :math:`\chi^2_\nu` should be treated as advisory rather than
 absolute. The ranking between fits is still meaningful.
 
+Which :math:`\sigma` each route divided by
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:math:`\chi^2` is only comparable between fits that divided by the same
+:math:`\sigma`. The routes do not. ``device_info["sigma_basis"]`` records what
+the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
+
+``"data"``
+    The supplied :math:`\sigma`, point by point.
+
+``"default_constant_0.01"``
+    No :math:`\sigma` was supplied and the route divided by the 0.01
+    placeholder. For one residual vector that multiplies the raw sum of
+    squares by :math:`10^4`. Sequential per-angle, out-of-core, stratified
+    least-squares and CMA-ES fits do this. CMA-ES with shear weighting
+    divides by the placeholder scaled per angle and reports
+    ``"default_constant_0.01+shear_weights"``.
+
+``"none_unweighted"``
+    The route divided by nothing (no :math:`\sigma`, or unit weights from a
+    direct caller): :math:`\chi^2` is the raw sum of squares. The standard
+    in-memory route does this for a placeholder :math:`\sigma`.
+
+``"data_uniform_dropped"``
+    A :math:`\sigma` that is the same everywhere was supplied and the standard
+    route dropped it before solving, so :math:`\chi^2` is the raw sum of
+    squares, not the sum divided by :math:`\sigma^2`. The sequential route
+    divides by the same array (``"data"``).
+
+The factor above holds for the same residual vector only. Routes also differ
+in which rows they leave out and in the parameters they land on (the sequential
+route fits each angle alone and combines the results), so the raw sums of
+squares of two routes can differ too: one dataset gave 0.0845 on the standard
+route and about 0.155 on the sequential route (#110, cause not established).
+Compare :math:`\chi^2` between fits on one route, or compare raw sums of
+squares evaluated on the same rows.
+
+Hybrid-streaming results carry no ``sigma_basis``; they keep the earlier rule,
+which labels by whether a :math:`\sigma` was supplied, until #110 is closed.
+
+The sequential route sets ``quality_flag`` from the share of angles that were
+solved (``device_info["quality_flag_basis"] == "angle_success_rate"``), not from
+:math:`\chi^2_\nu`: ``"good"`` above 80 % of angles, ``"marginal"`` from the
+configured minimum up to 80 %, and ``"poor"`` below it.
+
 Quality flag triage
 -------------------
 

@@ -48,7 +48,7 @@ from typing import Any, TypeVar
 import numpy as np
 
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
-from xpcsjax.optimization.nlsq.data_prep import sigma_on_data_grid
+from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -328,6 +328,11 @@ def fit_nlsq_jax(
     """
     # Determine which backend to use
     _use_adapter = use_adapter and HAS_NLSQ_ADAPTER
+
+    # Before the delegations and the normaliser, which read a grid's axes as t1[:, 0], t2[0, :].
+    # Only the adapter reads one (t1, t2) per observation; if it declines, the wrapper's own
+    # entry check then reads the same rows as a grid and raises.
+    require_single_time_axis(data, pointwise=_use_adapter)
 
     if _use_adapter:
         logger.debug("Using NLSQAdapter (CurveFit class) for optimization")
@@ -964,6 +969,7 @@ def _validate_data(data: dict[str, Any]) -> None:
         # shape — both are genuine "not real experimental data" failures.
         if c2_arr.ndim == 0 or c2_arr.size == 0:
             raise ValueError("Empty experimental data")
+    require_single_time_axis(data)
 
 
 def _get_analysis_mode(config: ConfigManager) -> AnalysisMode:
@@ -2459,6 +2465,7 @@ def fit_nlsq_cmaes(
         # Instead, weighting helps CMA-ES prioritize fit quality at angles
         # that are most informative for shear parameters.
         # ======================================================================
+        _sigma_shear_weighted = False
         if (
             is_laminar_flow
             and ad_controller is not None
@@ -2505,6 +2512,7 @@ def fit_nlsq_cmaes(
             # higher-weighted angles have smaller effective sigma
             # (larger contribution to chi-squared)
             sigma_flat = sigma_flat / np.sqrt(np.maximum(per_point_weights, 0.01))
+            _sigma_shear_weighted = True
 
             logger.info(
                 f"[CMA-ES] Shear weighting applied: phi0={phi0_current_deg:.1f} deg, "
@@ -3066,6 +3074,7 @@ def fit_nlsq_cmaes(
         # consistent with NLSQWrapper's 3-level system (wrapper.py:3577-3583)
         from xpcsjax.optimization.nlsq.results import (
             quality_flag_from_reduced_chi2,
+            sigma_basis_of,
         )
 
         quality_flag = quality_flag_from_reduced_chi2(reduced_chi_squared)
@@ -3170,6 +3179,9 @@ def fit_nlsq_cmaes(
                 "fixed_per_angle_scaling": fixed_contrast_per_angle is not None,
                 "cmaes_params": len(cmaes_result.parameters),
                 "final_params": n_params,
+                # Warm start and global search both divide by this sigma.
+                "sigma_basis": sigma_basis_of(sigma, _sigma_is_default)
+                + ("+shear_weights" if _sigma_shear_weighted else ""),
             },
             recovery_actions=[],
             quality_flag=quality_flag,
