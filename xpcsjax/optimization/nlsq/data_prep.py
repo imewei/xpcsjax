@@ -203,20 +203,29 @@ def full_sigma_grid(
     return grid
 
 
-def require_single_time_axis(data: Any) -> None:
+def require_single_time_axis(data: Any, *, pointwise: bool = False) -> None:
     """Reject gridded input whose ``t1`` and ``t2`` are not one time axis.
 
     ``laminar_flow`` and the static modes model a single time axis. The entries read
     a grid's axes as ``t1[:, 0]`` and ``t2[0, :]`` and then use one of them for both,
     so another ``t2`` has no effect and an ``indexing="xy"`` grid (``numpy.meshgrid``'s
-    default) is read as a constant axis. Input read row by row, one ``(t1, t2)`` per
-    point, is not a grid and passes: pre-stratified rows (``phi_flat``) and 1-D times
-    as long as ``g2``.
+    default) is read as a constant axis. Input is read row by row, one ``(t1, t2)`` per
+    observation, when ``t1``, ``t2`` and ``g2`` have the same number of elements and the
+    consumer reads them elementwise: always for 1-D times, and for 2-D times only with
+    ``pointwise=True`` (``NLSQAdapter`` ravels all three together; core and the wrapper
+    collapse a 2-D grid to its marginals). Anything else, including a flattened ``g2``
+    beside marginal axes, is a grid and is checked. Pre-stratified rows (``phi_flat``)
+    pass. The ``t1_2d``/``t2_2d`` aliases the adapter accepts are read too.
+
+    Axes count as equal to round-off (``rtol=1e-12``, ``atol=1e-12 * dt``, as the cache
+    compares them), so ``arange * dt`` and ``linspace`` axes pass.
 
     Parameters
     ----------
     data : dict or object
         Fit input with ``t1``, ``t2`` and ``g2`` (or ``c2_exp``); anything else passes.
+    pointwise : bool, optional
+        The consumer ravels 2-D coordinates and observations together.
 
     Raises
     ------
@@ -235,13 +244,13 @@ def require_single_time_axis(data: Any) -> None:
 
     if get("phi_flat") is not None:
         return
-    t1, t2, g2 = get("t1"), get("t2"), get("g2", "c2_exp")
+    t1, t2, g2 = get("t1", "t1_2d"), get("t2", "t2_2d"), get("g2", "c2_exp")
     if t1 is None or t2 is None or g2 is None:
         return
     t1, t2, g2 = np.asarray(t1), np.asarray(t2), np.asarray(g2)
-    if g2.ndim < 2 or t1.size == 0 or t2.size == 0 or not {t1.ndim, t2.ndim} <= {1, 2}:
+    if g2.size == 0 or t1.size == 0 or t2.size == 0 or not {t1.ndim, t2.ndim} <= {1, 2}:
         return
-    if t1.ndim == 1 and t2.ndim == 1 and t1.size == t2.size == g2.size:
+    if t1.size == t2.size == g2.size and (pointwise or t1.ndim == t2.ndim == 1):
         return
 
     if t1.ndim == 2:
@@ -260,7 +269,9 @@ def require_single_time_axis(data: Any) -> None:
                 "numpy.meshgrid(t, t, indexing='ij')."
             )
         t2 = t2[0, :]
-    if not np.array_equal(t1, t2):
+    dt = get("dt")
+    scale = float(dt) if isinstance(dt, int | float) and dt > 0 else float(np.max(np.abs(t1)))
+    if t1.shape != t2.shape or not np.allclose(t1, t2, rtol=1e-12, atol=1e-12 * scale):
         raise NLSQTimeAxisError(
             "laminar_flow and static fits model one time axis: t1 and t2 hold different "
             "times, and the fit would ignore the difference."

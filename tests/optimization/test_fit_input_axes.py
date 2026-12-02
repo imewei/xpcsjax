@@ -119,6 +119,64 @@ def test_helper_accepts_row_input():
     require_single_time_axis(stratified)
 
 
+def test_helper_rejects_flattened_g2_with_marginal_axes():
+    # g2 flattened, t1/t2 still the n_t marginals: the entries read this as a grid.
+    data = _data()
+    shifted = _shifted(data)
+    t1, t2 = data["t1"][:, 0], shifted["t2"][0, :]
+    flat = {**data, "t1": t1, "t2": t2, "g2": data["g2"].ravel()}
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis(flat)
+    require_single_time_axis({**flat, "t2": t1})
+
+
+def test_helper_reads_the_2d_aliases():
+    data = _data()
+    aliased = {k: v for k, v in data.items() if k not in ("t1", "t2")}
+    aliased.update(t1_2d=data["t1"], t2_2d=_shifted(data)["t2"])
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis(aliased)
+
+
+def test_pointwise_layout_is_read_row_by_row_only_where_the_consumer_does():
+    # One angle, 2-D coordinates and observations of one shape, xy-consistent: the
+    # adapter ravels all three together and so reads each (t1, t2) pair correctly;
+    # core and the wrapper collapse the grid to marginals and cannot.
+    data = _xy(_data(n_phi=1))
+    one_angle = {**data, "g2": data["g2"][0]}
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis(one_angle)
+    require_single_time_axis(one_angle, pointwise=True)
+
+
+def test_the_adapter_reads_pointwise(monkeypatch):
+    from xpcsjax.optimization.nlsq import adapter as adapter_module
+
+    seen = {}
+
+    def spy(data, **kwargs):
+        seen.update(kwargs)
+        raise NLSQTimeAxisError("stop")
+
+    monkeypatch.setattr(adapter_module, "require_single_time_axis", spy)
+    obj, config, x0, bounds, scaling = _direct_inputs("shifted")
+    with pytest.raises(NLSQTimeAxisError):
+        NLSQAdapter().fit(obj, config, x0, bounds, analysis_mode=_MODE)
+    assert seen == {"pointwise": True}
+
+
+def test_axes_equal_to_round_off_are_accepted():
+    data = _data()
+    n, dt = 10, 0.1
+    a = np.arange(n) * dt
+    b = a.copy()
+    b[3] = np.nextafter(b[3], 1.0)  # as arange * dt vs linspace can differ in a last bit
+    assert not np.array_equal(a, b)  # the last bits differ
+    require_single_time_axis({**data, "t1": a, "t2": b, "dt": dt})
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis({**data, "t1": a, "t2": b + dt, "dt": dt})
+
+
 def test_helper_ignores_input_without_the_arrays():
     require_single_time_axis({"phi": np.zeros(1)})
     require_single_time_axis(types.SimpleNamespace(phi=np.zeros(1)))

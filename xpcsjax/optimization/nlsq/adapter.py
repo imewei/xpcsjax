@@ -1424,7 +1424,7 @@ class NLSQAdapter(NLSQAdapterBase):
         if initial_params is None:
             raise ValueError("initial_params must be provided for NLSQAdapter.fit()")
 
-        require_single_time_axis(data)
+        require_single_time_axis(data, pointwise=True)
 
         if resolved_physical is None:  # a direct call: hold what fit_nlsq_jax would hold
             resolved_physical = resolve_physical_for_direct_call(
