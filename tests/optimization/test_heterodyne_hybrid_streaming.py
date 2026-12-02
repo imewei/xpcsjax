@@ -1424,11 +1424,13 @@ def test_streaming_l2_real_data_non_psd_hessian_falls_back_to_placeholder(caplog
     # wrong failure mode.
     msg = " ".join(r.getMessage().lower() for r in caplog.records if r.levelname == "ERROR")
     assert "singular hessian" in msg, "expected the Hessian rank check to be what fired"
+    # A non-finite Hessian is logged under its own name, so this cannot pass for it.
+    assert "non-finite" not in msg
 
 
 def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, caplog):
-    """A well-conditioned (SPD) Hessian must take the real ``np.linalg.inv`` path and
-    report a genuine, non-placeholder covariance.
+    """A well-conditioned (SPD) Hessian must give the covariance ``2 * s2 * inv(H)``,
+    not a placeholder.
 
     Deterministic complement to
     ``test_streaming_l2_real_data_non_psd_hessian_falls_back_to_placeholder``,
@@ -1437,7 +1439,7 @@ def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, ca
     genuinely IS positive-definite, without depending on a real fit happening to land
     there -- reverse-engineering a genuinely well-conditioned real fixture is
     nontrivial (three sizes were tried and all were degenerate), so the Hessian is
-    mocked, exactly as the neighbouring failure / pinv tests do.
+    mocked, exactly as the neighbouring failure tests do.
     """
     from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
         build_heterodyne_stratified_data,
@@ -1494,12 +1496,10 @@ def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, ca
     assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is False, (
         "nested diagnostics block must mirror the top-level flag"
     )
-    # pinv(4I) == inv(4I) numerically, so an isotropic mock cannot distinguish
-    # the two branches by comparing pcov's shape/positivity/eye-ness alone --
-    # a dropped 2.0 factor, a wrong s2, or H.T instead of H would all still
-    # satisfy those checks. Compute the exact expected covariance from the
-    # formula this branch is supposed to implement (2 * s2 * inv(H)) using
-    # only publicly returned fields, and compare element-wise.
+    # Shape, positivity and eye-ness alone would pass with a dropped 2.0 factor
+    # or a wrong s2. Compute the exact expected covariance from the formula this
+    # branch implements (2 * s2 * inv(H)) using only publicly returned fields,
+    # and compare element-wise.
     n_hier_data = int(info["n_data_points"])
     final_cost = float(
         info["hybrid_streaming_diagnostics"]["gauss_newton_diagnostics"]["final_cost"]
@@ -1514,12 +1514,9 @@ def test_streaming_l2_real_hessian_covariance_via_inv_on_success(monkeypatch, ca
         err_msg="pcov does not match 2*s2*inv(H) for the known mocked H -- "
         "formula/scale-factor regression",
     )
-    # The exact-formula check above already proves inv() (not pinv) ran --
-    # pinv(4I) == inv(4I) so this would pass either way on VALUES alone, but a
-    # WARNING log is unique to the pinv branch, so its absence is separate
-    # corroborating confirmation of which branch actually executed.
-    assert not any("Singular Hessian" in r.getMessage() for r in caplog.records), (
-        "expected the real np.linalg.inv path, but the pinv fallback fired"
+    # No unusable-Hessian error was logged on the success path.
+    assert not any(r.levelname == "ERROR" for r in caplog.records), (
+        "expected the success path, but an unusable-Hessian error was logged"
     )
 
 

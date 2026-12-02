@@ -947,12 +947,20 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
         covariance_is_placeholder = False
         try:
-            pcov_checked = hessian_covariance(objective.hessian(popt), s2_hier, objective.n_rows)
-            if pcov_checked is None:
+            H = objective.hessian(popt)
+            if not np.all(np.isfinite(H)):
                 logger.error(
-                    "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                    "Non-finite Hessian in heterodyne L2 path; covariance is a NaN "
                     "placeholder — reported uncertainties are NOT meaningful."
                 )
+                pcov_checked = None
+            else:
+                pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
+                if pcov_checked is None:
+                    logger.error(
+                        "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                        "placeholder — reported uncertainties are NOT meaningful."
+                    )
         except Exception as e:
             logger.error(
                 "Hessian computation failed in heterodyne L2 path (%s); covariance "

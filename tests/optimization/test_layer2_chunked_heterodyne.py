@@ -230,3 +230,87 @@ def test_layer2_nearly_singular_hessian_gives_unknown_uncertainties(monkeypatch,
         for r in caplog.records
         if r.levelname == "ERROR"
     )
+
+
+def test_layer2_non_finite_hessian_is_reported_as_such(monkeypatch, caplog):
+    def hessian(self, params, aux=None):
+        return np.full((params.shape[0],) * 2, np.nan)
+
+    monkeypatch.setattr(hs.ChunkedObjective, "hessian", hessian)
+    model, strat = _dataset()
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        popt, pcov, info = _call(model, strat, 32, regularization={"enable": False})
+
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
+    errors = " ".join(r.getMessage().lower() for r in caplog.records if r.levelname == "ERROR")
+    assert "non-finite hessian" in errors
+    assert "singular" not in errors  # the cause is named, not a rank failure
+
+
+def _weighted_dataset():
+    """Uneven inverse-variance weights, three masked pixels among the fitted rows."""
+    model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=8)
+    c2 = c2 + np.random.default_rng(20261201).normal(0.0, 1e-3, size=c2.shape)
+    weights = np.random.default_rng(7).uniform(0.5, 4.0, size=c2.shape)
+    for angle, t1, t2 in [(0, 3, 5), (1, 2, 6), (2, 6, 2)]:
+        weights[angle, t1, t2] = 0.0
+    return model, build_heterodyne_stratified_data(model, c2, phi, weights=weights)
+
+
+@pytest.mark.parametrize("mode", ["relative", "absolute"])
+def test_layer2_covariance_hessian_has_one_penalty_and_aligned_weights(monkeypatch, mode):
+    from xpcsjax.optimization.nlsq.adaptive_regularization import (
+        AdaptiveRegularizationConfig,
+        AdaptiveRegularizer,
+    )
+
+    model, strat = _weighted_dataset()
+    recorded = {}
+    real = hs.hessian_covariance
+
+    def record(hessian, s2, count):
+        recorded["hessian"] = np.array(hessian)
+        return real(hessian, s2, count)
+
+    monkeypatch.setattr(hs, "hessian_covariance", record)
+    popt, _, _ = _call(model, strat, 32, regularization={"enable": True, "mode": mode})
+
+    model_fn, x, y, _, meta = hs.build_heterodyne_pointwise_model(
+        stratified_data=strat,
+        model=model,
+        physical_param_names=list(model.param_manager.varying_names),
+        per_angle_mode="individual",
+    )
+    sigma = jnp.asarray(meta["sigma"])
+    assert len(y) > 4 * 32  # several chunks
+    assert np.isinf(np.asarray(sigma)).sum() == 3  # the masked pixels
+    assert np.unique(np.asarray(sigma)[np.isfinite(np.asarray(sigma))]).size > 10  # uneven
+    n_rows, n_phi = len(y), 4
+    regularizer = AdaptiveRegularizer(
+        AdaptiveRegularizationConfig(
+            enable=True,
+            mode=mode,
+            lambda_base=1.0,
+            target_cv=0.10,
+            auto_tune_lambda=True,
+            group_indices=[(0, n_phi), (n_phi, 2 * n_phi)],
+        ),
+        n_phi,
+    )
+    y = jnp.asarray(y)
+
+    def data_loss(p):
+        residual = y - model_fn(x, *p)
+        valid = sigma > 1e-10
+        return jnp.sum(jnp.where(valid, (residual / jnp.where(valid, sigma, 1.0)) ** 2, 0.0))
+
+    def full_loss(p):  # one penalty, on the accumulated data loss
+        total = data_loss(p)
+        return total + regularizer.compute_regularization_jax(p, total / n_rows, n_rows)
+
+    point = jnp.asarray(popt)
+    expected = np.asarray(jax.hessian(full_loss)(point))
+    without_penalty = np.asarray(jax.hessian(data_loss)(point))
+    assert not np.allclose(expected, without_penalty, rtol=1e-3)  # the penalty is visible
+    np.testing.assert_allclose(recorded["hessian"], expected, rtol=1e-7, atol=1e-9)

@@ -28,10 +28,13 @@ issue #104. Decisions carried over: chunk in place; no pseudo-inverse; NaN covar
 
 ### Task 1: chunked loss, gradient and Hessian in the L2 branch
 
-Files: `strategies/heterodyne_hybrid_streaming.py`, `tests/optimization/test_layer2_chunked_heterodyne.py`.
+Files: `strategies/heterodyne_hybrid_streaming.py`,
+`tests/optimization/test_layer2_chunked_heterodyne.py`.
 
-- [ ] Test `test_heterodyne_layer2_objective_is_chunk_size_invariant`: loss, gradient and
-  Hessian at a fixed point agree between `chunk_size=7` and one chunk, with L3 on.
+- [ ] Tests: loss and gradient equal the full-data ones (no L3); with L3 the loss and gradient
+  agree between a small chunk and one chunk; the Hessian equals the full-data one (no L3);
+  and the Hessian handed to the covariance equals the full weighted loss plus ONE penalty
+  (uneven sigma, masked pixels, `relative` and `absolute`).
 - [ ] Test `test_heterodyne_layer2_compiles_nothing_larger_than_a_chunk`: rows per compiled
   evaluation (solve and covariance) never exceed `chunk_size`.
 - [ ] Run both: they fail (full-data evaluation).
@@ -44,12 +47,13 @@ Files: `strategies/heterodyne_hybrid_streaming.py`, `tests/optimization/test_lay
 - [ ] Test `test_heterodyne_layer2_nearly_singular_hessian_gives_nan_covariance`: a Hessian
   with a ~1e-14 relative eigenvalue (positive-definite to `eigvalsh`) gives an all-NaN `pcov`
   and `covariance_is_placeholder=True`. Fails before (old check: `eigvalsh.min() <= 0`).
-- [ ] Replace the inline eigenvalue/inverse checks by `hessian_covariance(H, s2, objective.n_rows)`;
-  placeholder is all-NaN, logs say "NaN placeholder".
-- [ ] Update the five existing L2 covariance tests in `test_heterodyne_hybrid_streaming.py`
+- [ ] Replace the inline eigenvalue/inverse checks by
+  `hessian_covariance(H, s2, objective.n_rows)`; placeholder is all-NaN, logs say
+  "NaN placeholder" and name a non-finite Hessian separately from a rank failure.
+- [ ] Update the four existing L2 covariance tests in `test_heterodyne_hybrid_streaming.py`
   (identity -> NaN; patch `ChunkedObjective.hessian` instead of `jax.hessian`).
 
 ### Task 3: docs and changelog
 
-- [ ] `CHANGELOG.md` (Unreleased, Changed + Fixed), `docs/source/theory/heterodyne_memory_strategy.rst`,
-  `CLAUDE.md` "identity placeholder" sentence.
+- [ ] `CHANGELOG.md` (Unreleased, Changed), `docs/source/theory/heterodyne_memory_strategy.rst`,
+  `docs/source/theory/heterodyne_anti_degeneracy.rst`, `CLAUDE.md` L2 bullets.

@@ -21,8 +21,9 @@ the rendered documentation.
   either is installed but fails to load (for example without libEGL).
 - **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
   (#98, #104) of `chunk_size` rows, for `laminar_flow` and `two_component` alike.
-  Results equal the previous ones apart from rounding. The input data and the final
-  residual vector stay in memory.
+  The objective and its derivatives equal the previous ones apart from rounding (the
+  covariance change below is separate). The input data and the final residual vector
+  stay in memory.
 - **`two_component` layer 2 reports unknown uncertainties for a nearly singular
   Hessian** (#104). A Hessian that was positive-definite but numerically rank-deficient
   used to give finite uncertainties; it now gives NaN with `covariance_is_placeholder`,

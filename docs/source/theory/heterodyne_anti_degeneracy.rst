@@ -140,13 +140,13 @@ L2: Hierarchical optimization
   already the ``[per_angle_params, physical_params]`` layout that
   :class:`~xpcsjax.optimization.nlsq.hierarchical.HierarchicalOptimizer`
   expects, so **no permutation is needed**; the vector is passed straight
-  through as ``p0``. Covariance on this path is computed from the Hessian
-  of the loss function (``2 s^2 (H^{-1})``, or a pseudo-inverse if ``H``
-  is singular); it becomes an identity placeholder
-  (``info["covariance_is_placeholder"] = True``) **only** when the
-  Hessian computation itself raises. In that fallback case the post-solve
-  condition number is reported as ``NaN`` rather than the meaningless
-  ``cond(I) = 1``. The L4 monitor is applied inside the L2 branch's own
+  through as ``p0``. The loss, gradient and Hessian are computed in chunks of
+  ``chunk_size`` rows. Covariance on this path is computed from the Hessian
+  of the loss function (``2 s^2 (H^{-1})``, with no pseudo-inverse); it becomes an
+  all-NaN placeholder (``info["covariance_is_placeholder"] = True``) when the
+  Hessian computation raises or the Hessian is non-finite, not positive-definite
+  or numerically rank-deficient. In that fallback case the post-solve
+  condition number is reported as ``NaN``. The L4 monitor is applied inside the L2 branch's own
   ``grad_fn`` closure,
   which calls ``gradient_monitor.check(...)`` on every hierarchical-solver
   gradient evaluation.

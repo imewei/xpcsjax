@@ -234,9 +234,9 @@ and two times within 1e-15 of each other. The layer 2 (hierarchical) branch weig
 
 The layer 2 branch of both ``laminar_flow`` and ``two_component`` computes its
 loss, gradient and Hessian in chunks of ``chunk_size`` rows and adds them up
-(``two_component``: the ``chunk_size`` of the hybrid streaming configuration). The input data and the final residual
-vector stay in memory, and the result is still built by evaluating the model on
-all rows at once. A Hessian that is non-finite, not positive-definite or
+(``two_component``: the ``chunk_size`` of the hybrid streaming configuration). The
+input data and the final residual vector stay in memory, and the result is still built
+by evaluating the model on all rows at once. A Hessian that is non-finite, not positive-definite or
 numerically rank-deficient gives NaN uncertainties with
 ``covariance_is_placeholder``.
 
