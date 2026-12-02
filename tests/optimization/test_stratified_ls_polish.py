@@ -152,6 +152,8 @@ def test_a_converged_stop_keeps_the_first_solve(monkeypatch, solves):
     result = _fit(monkeypatch, "constant", 30)
 
     first = solves[0][0]
-    np.testing.assert_array_equal(result.chi_squared, 2.0 * first["cost"])
-    # the physics tail of the dense vector is the first solve's, bit for bit
-    np.testing.assert_array_equal(result.parameters[-first["x"].size :], first["x"])
+    # chi-squared is summed again from the final residuals, so it can differ from the solver
+    # cost by round-off (1 ULP on some CPUs); a kept restart would differ by about ftol.
+    np.testing.assert_allclose(result.chi_squared, 2.0 * first["cost"], rtol=1e-12)
+    # the physics tail of the dense vector is the first solve's
+    np.testing.assert_allclose(result.parameters[-first["x"].size :], first["x"], rtol=1e-12)
