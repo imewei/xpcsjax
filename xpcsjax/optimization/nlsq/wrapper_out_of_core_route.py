@@ -75,7 +75,9 @@ def run_out_of_core_route(
 
     # The accumulator reads g2 as a (n_phi, n_t1, n_t2) grid in axis order; rows in any
     # other order would be paired with the wrong times and fitted without an error.
-    if hasattr(data, "phi_flat"):
+    # A row field left as None, or of another length than g2, is not row input.
+    phi_flat = getattr(data, "phi_flat", None)
+    if phi_flat is not None and np.size(phi_flat) == np.size(getattr(data, "g2", [])):
         raise NLSQPreStratifiedInputError(
             "the out-of-core route cannot read pre-stratified rows (phi_flat, t1_flat, "
             "t2_flat, g2_flat): it reads g2 as a (n_phi, n_t1, n_t2) grid. Pass gridded data."

@@ -111,8 +111,11 @@ def _ooc_fit(monkeypatch, data):
     )
 
 
-def test_out_of_core_still_fits_a_grid(monkeypatch):
+@pytest.mark.parametrize("unset_row_field", [False, True], ids=["plain_grid", "phi_flat_unset"])
+def test_out_of_core_still_fits_a_grid(monkeypatch, unset_row_field):
     data, _ = _grid()
+    if unset_row_field:  # a data class that declares the row field and leaves it None
+        data.phi_flat = None
     result = _ooc_fit(monkeypatch, data)
     assert result.convergence_status != "failed"
     assert np.isfinite(result.chi_squared)
