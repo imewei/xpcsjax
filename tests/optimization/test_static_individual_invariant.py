@@ -243,16 +243,18 @@ def test_static_dof_uses_individual_param_count(token):
 
 
 def test_wrapper_dof_sites_resolve_through_static_pin():
-    """Wiring: every large-data reduced-chi2 DOF computation in the wrapper must
-    resolve its per-angle mode through the static-pinned resolver, never the bare
-    resolver (which skips the pin and mis-sizes static DOF)."""
+    """Wiring: every reduced-chi2 DOF computation the wrapper makes itself (the
+    stratified route) must resolve its per-angle mode through the static-pinned
+    resolver, never the bare resolver (which skips the pin and mis-sizes static
+    DOF). The out-of-core route takes its count from the solver's
+    ``n_params_effective`` instead, so it has no site here."""
     # The large-data routes are split across wrapper.py and its extracted
     # wrapper_*_route.py modules; the wiring contract spans all of them.
     src = "".join(
         p.read_text(encoding="utf-8")
         for p in sorted(pathlib.Path("xpcsjax/optimization/nlsq").glob("wrapper*.py"))
     )
-    assert src.count("effective_constrained_dof") >= 3
+    assert src.count("effective_constrained_dof") >= 2
     assert "resolve_per_angle_mode_static_pinned" in src
 
 
