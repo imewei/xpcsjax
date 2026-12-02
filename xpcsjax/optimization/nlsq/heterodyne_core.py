@@ -1035,6 +1035,11 @@ def fit_nlsq_multi_phi(
                     "Falling back to local optimization."
                 )
 
+        if escape_kind is not None:
+            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
+
+            reject_held_scaling_bounds(model.param_manager, f"{escape_kind} global escape")
+
         logger.info(
             "Per-angle dispatch: requested=%s, n_phi=%d, constant_threshold=%d, "
             "effective=%s, escape=%s",
@@ -1648,6 +1653,9 @@ def _fit_joint_averaged_multi_phi(
     # n_total_params is the ACTUAL fitted-parameter count — used below to size
     # the NaN covariance / uncertainties arrays so they match `parameters`.
     n_total_params = int(joint_result.parameters.size)
+    # Slots held by equal bounds are not degrees of freedom (n_phi per held scaling
+    # parameter in the expanded constrained model).
+    _n_held = int(joint_result.metadata.get("n_held", 0))
     # For the compressed averaged layout, popt is [c_avg, o_avg, physics]
     # (n_physics + 2), but the constrained model consumes the EXPANDED
     # 2*n_phi + n_physics scaling DOF. Use the expanded constrained-model DOF
@@ -1658,7 +1666,9 @@ def _fit_joint_averaged_multi_phi(
     from xpcsjax.optimization.nlsq.per_angle_mode import effective_constrained_dof
 
     _eff_dof = effective_constrained_dof("averaged", n_phi=n_phi, n_physical=n_physics_varying)
-    _dof_params = int(_eff_dof) if _eff_dof is not None else n_total_params
+    _dof_params = (int(_eff_dof) if _eff_dof is not None else n_total_params) - _n_held * (
+        n_phi if _eff_dof is not None else 1
+    )
     # Noise-normalised reduced chi^2 (targets ~1.0). The raw
     # ``joint_result.reduced_chi_squared`` is SSR/N² — i.e. MSE ≪ 1 on
     # normalised C2 data (C2 ~ 1, residuals ~ 5%) — which is not an
@@ -1699,7 +1709,7 @@ def _fit_joint_averaged_multi_phi(
             uncertainties,
             n_rows_solver=int(data_only_residual.size) + int(n_penalty_rows),
             n_valid=n_valid,
-            n_params=int(n_total_params),
+            n_params=_dof_params,
         )
 
     solve_success = bool(joint_result.success) and not floor_reverted
@@ -1812,7 +1822,7 @@ def _fit_joint_averaged_multi_phi(
         covariance_dof={
             "n_rows_solver": int(data_only_residual.size) + int(n_penalty_rows),
             "n_valid": n_valid,
-            "n_params": int(n_total_params),
+            "n_params": _dof_params,
         },
         # PHYSICS-FIRST layout: x0 = [physics | contrast, offset] (see above).
         # The marker disambiguates this legacy averaged path from the engine
@@ -3817,6 +3827,9 @@ def _build_joint_result(
     final_residual = np.asarray(joint_residual_fn(fitted_params_full))
     total_ssr_with_penalty = float(np.sum(final_residual**2))
     n_total_params = int(fitted_params_full.size)
+    # Slots held by equal bounds are not degrees of freedom.
+    _n_held = int(joint_result.metadata.get("n_held", 0)) if joint_result is not None else 0
+    n_dof_params = n_total_params - _n_held
     # Noise-normalised reduced chi^2 (targets ~1.0); see the averaged path for
     # the rationale. Only ``reduced_chi_squared`` changes — ``chi_squared``
     # (= ssr) and ``chi2_per_angle`` are untouched, preserving SSR conservation.
@@ -3831,7 +3844,7 @@ def _build_joint_result(
         ssr=ssr,
         c2_data=c2_data,
         n_data_valid=n_valid,
-        n_params=n_total_params,
+        n_params=n_dof_params,
         n_rows=int(data_only_residual.size),
     )
 
@@ -3854,7 +3867,7 @@ def _build_joint_result(
             uncertainties,
             n_rows_solver=int(data_only_residual.size) + int(n_penalty_rows),
             n_valid=n_valid,
-            n_params=int(prob.x0.size),
+            n_params=n_dof_params,
         )
 
     # When no NLSQ result backs this assembly, the verdict depends on WHY
@@ -3996,7 +4009,7 @@ def _build_joint_result(
         covariance_dof={
             "n_rows_solver": int(data_only_residual.size) + int(n_penalty_rows),
             "n_valid": n_valid,
-            "n_params": int(n_total_params),
+            "n_params": n_dof_params,
         },
         contrast_per_angle_fitted=np.asarray(fitted_contrast, dtype=np.float64),
         offset_per_angle_fitted=np.asarray(fitted_offset, dtype=np.float64),

@@ -482,6 +482,8 @@ def fit_nlsq_jax(
             values_full=np.asarray(x0)[physical_idx],
             lower_full=np.asarray(lower_bounds)[physical_idx],
             upper_full=np.asarray(upper_bounds)[physical_idx],
+            scaling_lower=np.asarray(lower_bounds)[:2],
+            scaling_upper=np.asarray(upper_bounds)[:2],
         )
 
     # Convert data dict to object if needed (NLSQWrapper expects object attributes)
@@ -2534,7 +2536,17 @@ def fit_nlsq_cmaes(
                 values_full=x0[-n_physical:],
                 lower_full=bounds[0][-n_physical:],
                 upper_full=bounds[1][-n_physical:],
+                # The vector's scaling head depends on the mode; read the configured pair.
+                scaling_lower=np.array(
+                    [b["min"] for b in param_manager.get_parameter_bounds(["contrast", "offset"])]
+                ),
+                scaling_upper=np.array(
+                    [b["max"] for b in param_manager.get_parameter_bounds(["contrast", "offset"])]
+                ),
             )
+            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
+
+            reject_held_scaling(resolved_physical, "CMA-ES global search")
             if not resolved_physical.free_mask.all():
                 _cmaes_phys_free_mask = resolved_physical.free_mask
                 x0 = np.concatenate(
@@ -3039,6 +3051,7 @@ def fit_nlsq_cmaes(
             "per_angle_mode" in str(e)
             or "fixed_parameters" in str(e)
             or "active_parameters" in str(e)
+            or "hold the scaling value" in str(e)
         ):
             # Config rejection (Phase 6 per_angle_mode resolver, or
             # resolve_optimized_physical_parameters's fixed_parameters/

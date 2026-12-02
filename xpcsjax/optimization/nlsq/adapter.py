@@ -81,6 +81,8 @@ from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
     failed_fit_vector,
+    reject_held_scaling,
+    resolve_physical_for_direct_call,
     restore_by_mask_jax,
     restore_by_mask_numpy,
     strip_by_mask,
@@ -1421,6 +1423,13 @@ class NLSQAdapter(NLSQAdapterBase):
         # Validate initial params
         if initial_params is None:
             raise ValueError("initial_params must be provided for NLSQAdapter.fit()")
+
+        if resolved_physical is None:  # a direct call: hold what fit_nlsq_jax would hold
+            resolved_physical = resolve_physical_for_direct_call(
+                config, analysis_mode, initial_params, bounds
+            )
+        # fit_nlsq_jax falls back to NLSQWrapper, which holds a contrast/offset value.
+        reject_held_scaling(resolved_physical, "NLSQAdapter (use NLSQWrapper)")
 
         # Extract NLSQ settings from config
         nlsq_settings = self._extract_nlsq_settings(config)

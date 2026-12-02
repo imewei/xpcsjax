@@ -287,8 +287,19 @@ Equal bounds
     is ignored), it is not counted and its uncertainty is zero. A
     ``fixed_parameters`` entry for it must give the same value. In
     ``two_component`` such a parameter cannot be a parent or a child in
-    ``tied_parameters``. This applies to physical parameters only, not to
-    ``contrast`` / ``offset``.
+    ``tied_parameters``.
+
+    ``contrast`` and ``offset`` follow the same rule: equal bounds hold the value
+    in every ``per_angle_mode`` (``constant`` freezes the scaling at it), the held
+    scaling is not counted as a degree of freedom, and its uncertainty is zero.
+    The CMA-ES and multistart global searches, the hybrid-streaming route, the
+    >= 1M-point stratified least-squares route and ``NLSQAdapter`` cannot hold a
+    scaling value yet: they raise ``ValueError`` naming the parameter. Give it a
+    range for those routes. ``fixed_parameters`` still takes physical parameters
+    only.
+
+    Calling ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` directly applies the same
+    rules as ``fit_nlsq_jax`` for the physical parameters.
 
 Both keys are **physical-parameter-only** and validated at fit time:
 

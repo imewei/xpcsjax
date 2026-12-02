@@ -1,0 +1,225 @@
+"""#103: equal bounds on contrast or offset hold the scaling value (laminar_flow and static)."""
+
+import copy
+
+import numpy as np
+import pytest
+
+from tests.optimization import test_fixed_parameters_integration as base
+from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
+from xpcsjax.config import ConfigManager
+from xpcsjax.optimization.nlsq import fit_nlsq
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+
+# Held values that differ from the simulated ones (contrast 0.3, offset 0.8).
+_HELD = {"contrast": 0.25, "offset": 0.85}
+_N_PHYSICAL = {"laminar_flow": 7, "static_anisotropic": 3}
+
+
+def _fit(
+    mode,
+    n_phi,
+    which,
+    per_angle_mode=None,
+    *,
+    held=True,
+    use_adapter=False,
+    extra=None,
+    **nlsq_extra,
+):
+    nlsq = {} if per_angle_mode is None else {"anti_degeneracy": {"per_angle_mode": per_angle_mode}}
+    nlsq.update(nlsq_extra)
+    top = {"optimization": {"max_iterations": 3, "nlsq": nlsq, **(extra or {})}}
+    if held:
+        value = _HELD[which]
+        top["parameter_space"] = {"bounds": [{"name": which, "min": value, "max": value}]}
+    config = ConfigManager(config_override=base._config(mode, extra_top=top))
+    data = base._synthetic_data(mode, n_t=10, n_phi=n_phi)
+    return fit_nlsq_jax(data, config, use_adapter=use_adapter)
+
+
+def _head(result, mode):
+    """``(contrast, offset, contrast_unc, offset_unc)`` of the dense scaling-first vector."""
+    n_head = len(result.parameters) - _N_PHYSICAL[mode]
+    n_phi = n_head // 2
+    p, u = np.asarray(result.parameters), np.asarray(result.uncertainties)
+    return p[:n_phi], p[n_phi:n_head], u[:n_phi], u[n_phi:n_head]
+
+
+def _assert_held(result, mode, which):
+    assert result.convergence_status != "failed"
+    contrast, offset, contrast_unc, offset_unc = _head(result, mode)
+    held, held_unc = (contrast, contrast_unc) if which == "contrast" else (offset, offset_unc)
+    assert np.all(held == _HELD[which])
+    assert np.all(held_unc == 0.0)
+    free = offset if which == "contrast" else contrast
+    assert np.all(np.isfinite(free))
+    assert np.isfinite(result.chi_squared)
+
+
+_LAMINAR_MODES = ["constant", "averaged", "individual"]
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize("per_angle_mode", _LAMINAR_MODES)
+def test_laminar_equal_scaling_bounds_hold_the_value(per_angle_mode, which):
+    result = _fit("laminar_flow", 2, which, per_angle_mode)
+
+    _assert_held(result, "laminar_flow", which)
+    # A held scaling value is not a degree of freedom.
+    n_phi = 2
+    expected = {"constant": 7, "averaged": n_phi + 7, "individual": n_phi + 7}[per_angle_mode]
+    assert result.nlsq_diagnostics["n_dof_effective"] == expected
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+def test_static_equal_scaling_bounds_hold_the_value(which):
+    result = _fit("static_anisotropic", 3, which)
+
+    _assert_held(result, "static_anisotropic", which)
+    assert result.nlsq_diagnostics["n_dof_effective"] == 3 + 3  # n_phi free scaling + 3 physics
+
+
+def test_both_scaling_bounds_equal_hold_both_values():
+    top = {
+        "optimization": {"max_iterations": 3},
+        "parameter_space": {
+            "bounds": [
+                {"name": "contrast", "min": 0.25, "max": 0.25},
+                {"name": "offset", "min": 0.85, "max": 0.85},
+            ]
+        },
+    }
+    config = ConfigManager(config_override=base._config("static_anisotropic", extra_top=top))
+    result = fit_nlsq_jax(base._synthetic_data("static_anisotropic", n_t=10, n_phi=2), config)
+
+    contrast, offset, contrast_unc, offset_unc = _head(result, "static_anisotropic")
+    assert result.convergence_status != "failed"
+    assert np.all(contrast == 0.25)
+    assert np.all(offset == 0.85)
+    assert np.all(contrast_unc == 0.0)
+    assert np.all(offset_unc == 0.0)
+
+
+# --- two_component ------------------------------------------------------------
+
+_HELD_TWO = {"contrast": 0.25, "offset": 1.05}  # the fixture simulates 0.3 and 1.0
+
+
+def _two_component_fit(which, per_angle_mode, n_phi=3):
+    cfg, data = make_cfgmgr_and_data(n_phi=n_phi, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    value = _HELD_TWO[which]
+    space = raw.setdefault("parameter_space", {})
+    space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
+    nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
+    nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
+    return fit_nlsq(data, ConfigManager(config_override=raw)), n_phi
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize("per_angle_mode", ["averaged", "individual"])
+def test_two_component_equal_scaling_bounds_hold_the_value(per_angle_mode, which):
+    result, n_phi = _two_component_fit(which, per_angle_mode)
+
+    p = np.asarray(result.parameters)
+    n_scaling = 1 if per_angle_mode == "averaged" else n_phi
+    contrast, offset = p[:n_scaling], p[n_scaling : 2 * n_scaling]
+    # The fixture's solve can stop at max_nfev; the hold is what is under test here.
+    held = contrast if which == "contrast" else offset
+    assert np.all(held == _HELD_TWO[which])
+    assert np.all(np.isfinite(p))
+    assert np.isfinite(result.chi_squared)
+    # A held scaling value is not a degree of freedom: 14 physics + the scaling
+    # parameters, minus the held ones.
+    n_free = 14 + 2 * n_scaling - n_scaling
+    assert result.nlsq_diagnostics["covariance_dof"]["n_params"] == n_free
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+def test_two_component_constant_mode_freezes_the_held_value(which):
+    result, n_phi = _two_component_fit(which, "constant")
+
+    diag = result.nlsq_diagnostics
+    frozen = np.asarray(diag[f"{which}_per_angle_fixed"])
+    assert np.all(frozen == _HELD_TWO[which])
+
+
+# --- the other routes ----------------------------------------------------------
+
+
+def _force_route(monkeypatch, strategy):
+    decision = StrategyDecision(strategy, 0.001, 0.0, 1.0, "forced")
+    monkeypatch.setattr(wrapper_module, "select_nlsq_strategy", lambda *a, **k: decision)
+
+
+def test_adapter_route_holds_the_scaling_value():
+    result = _fit("static_anisotropic", 3, "contrast", use_adapter=True)
+
+    _assert_held(result, "static_anisotropic", "contrast")
+
+
+def test_out_of_core_route_holds_the_scaling_value(monkeypatch):
+    _force_route(monkeypatch, NLSQStrategy.OUT_OF_CORE)
+
+    result = _fit("static_anisotropic", 2, "offset")
+
+    contrast, offset, contrast_unc, offset_unc = _head(result, "static_anisotropic")
+    assert np.all(offset == _HELD["offset"])
+    assert np.all(offset_unc == 0.0)
+    assert np.all(np.isfinite(contrast))
+    # The held offsets are not degrees of freedom: n_phi more residual dof than a free fit.
+    free = _fit("static_anisotropic", 2, "offset", held=False)
+    dof_held = result.chi_squared / result.reduced_chi_squared
+    dof_free = free.chi_squared / free.reduced_chi_squared
+    assert round(dof_held - dof_free) == 2
+
+
+def test_sequential_route_holds_the_scaling_value():
+    result = _fit(
+        "static_anisotropic",
+        1,
+        "contrast",
+        extra={"stratification": {"force_sequential_fallback": True}},
+    )
+
+    contrast, _, contrast_unc, _ = _head(result, "static_anisotropic")
+    assert np.all(contrast == _HELD["contrast"])
+    assert np.all(contrast_unc == 0.0)
+
+
+def test_cmaes_route_rejects_a_held_scaling_value():
+    with pytest.raises(ValueError, match=r"contrast.*CMA-ES"):
+        _fit("laminar_flow", 2, "contrast", "individual", cmaes={"enable": True})
+
+
+def test_homodyne_streaming_and_stratified_routes_reject_a_held_scaling_value():
+    from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
+
+    resolved = ResolvedPhysicalParameters(
+        physical_names=["D0"],
+        values_full=np.array([1.0]),
+        lower_full=np.array([0.0]),
+        upper_full=np.array([2.0]),
+        free_mask=np.array([True]),
+        held_offset=0.9,
+    )
+
+    with pytest.raises(ValueError, match=r"offset.*streaming"):
+        wrapper_module.NLSQWrapper()._fit_with_stratified_hybrid_streaming(
+            None, True, ["D0"], np.zeros(3), None, None, {}, resolved_physical=resolved
+        )
+
+
+@pytest.mark.parametrize("escape", [{"enable_cmaes": True}, {"multistart": True}])
+def test_two_component_global_escapes_reject_a_held_scaling_value(escape):
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    space = raw.setdefault("parameter_space", {})
+    space["bounds"] = [*space.get("bounds", []), {"name": "offset", "min": 1.05, "max": 1.05}]
+    raw.setdefault("optimization", {}).setdefault("nlsq", {}).update(escape)
+
+    with pytest.raises(ValueError, match=r"offset"):
+        fit_nlsq(data, ConfigManager(config_override=raw))

@@ -214,17 +214,25 @@ def fit_with_out_of_core_accumulation(
     # `(J^T J)[free, free] == J[:, free]^T @ J[:, free]` and dropping a
     # column is identical to never differentiating along it.
     free_idx: np.ndarray | None = None
-    if resolved_physical is not None and not resolved_physical.free_mask.all():
+    n_held_scaling = 0  # held contrast / offset parameters (each is n_phi degrees of freedom)
+    if resolved_physical is not None and not resolved_physical.is_noop:
         n_physical_names = len(resolved_physical.physical_names)
+        head = np.asarray(initial_params[:-n_physical_names], dtype=np.float64).copy()
+        full_free_mask = np.ones(n_params, dtype=bool)
+        # A held contrast / offset takes its half of the scaling head
+        # ([contrast x n | offset x n]; empty in ``constant`` mode).
+        n_half = head.size // 2
+        if resolved_physical.held_contrast is not None and n_half:
+            head[:n_half] = resolved_physical.held_contrast
+            full_free_mask[:n_half] = False
+            n_held_scaling += 1
+        if resolved_physical.held_offset is not None and n_half:
+            head[n_half:] = resolved_physical.held_offset
+            full_free_mask[n_half : head.size] = False
+            n_held_scaling += 1
         # Pin every fixed physical slot to its configured value before the
         # optimizer (or the physics kernels) ever see it.
-        initial_params = np.concatenate(
-            [
-                np.asarray(initial_params[:-n_physical_names], dtype=np.float64),
-                resolved_physical.values_full,
-            ]
-        )
-        full_free_mask = np.ones(n_params, dtype=bool)
+        initial_params = np.concatenate([head, resolved_physical.values_full])
         full_free_mask[-n_physical_names:] = resolved_physical.free_mask
         free_idx = np.where(full_free_mask)[0]
 
@@ -508,7 +516,10 @@ def fit_with_out_of_core_accumulation(
 
     # A fixed parameter is not estimated (same rule as stratified_ls.py). The route
     # reads this from ``info`` so reduced chi-squared uses the covariance's count.
-    n_fixed = 0 if free_idx is None else n_params - len(free_idx)
+    n_fixed = 0
+    if free_idx is not None:
+        n_held_slots = int((~np.isin(np.arange(n_params), free_idx))[: n_params - n_physical].sum())
+        n_fixed = n_params - len(free_idx) - n_held_slots + n_held_scaling * n_phi
     n_params_estimated = n_params_effective - n_fixed
 
     # The kernel zero-masks the diagonal and gives a +inf sigma no weight.

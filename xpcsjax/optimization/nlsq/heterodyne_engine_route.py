@@ -674,11 +674,14 @@ def fit_two_component_via_engine(
     # is still used for the covariance shape check below.
     from xpcsjax.optimization.nlsq.per_angle_mode import effective_constrained_dof
 
-    _dof_params = n_total_params
+    # Slots held by equal bounds are not degrees of freedom (n_phi per held scaling
+    # parameter in the expanded averaged model).
+    _n_held = int(res.metadata.get("n_held", 0))
+    _dof_params = n_total_params - _n_held
     if mode in ("constant", "averaged", "individual"):
         _eff_dof = effective_constrained_dof(mode, n_phi=n_phi, n_physical=int(physics_fitted.size))
         if _eff_dof is not None:
-            _dof_params = int(_eff_dof)
+            _dof_params = int(_eff_dof) - _n_held * (n_phi if mode == "averaged" else 1)
     reduced_chi2 = noise_normalized_reduced_chi2(
         ssr=chi_squared,
         c2_data=np.asarray(c2, dtype=np.float64),
@@ -709,7 +712,7 @@ def fit_two_component_via_engine(
             np.asarray(res.covariance, dtype=np.float64),
             n_rows_solver=n_rows_solver,
             n_valid=int(data_valid),
-            n_params=n_total_params,
+            n_params=n_total_params - _n_held,
         )
     else:
         covariance = None
@@ -758,7 +761,7 @@ def fit_two_component_via_engine(
     diagnostics["covariance_dof"] = {
         "n_rows_solver": n_rows_solver,
         "n_valid": int(data_valid),
-        "n_params": n_total_params,
+        "n_params": n_total_params - _n_held,
     }
     diagnostics["covariance_is_placeholder"] = bool(_cov_placeholder)
 

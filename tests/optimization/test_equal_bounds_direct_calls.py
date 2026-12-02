@@ -1,0 +1,170 @@
+"""#105: equal bounds hold a physical parameter when the solver classes are called directly.
+
+``fit_nlsq_jax`` resolves the held parameters and hands them to the solver classes. A
+caller that uses ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` itself must get the same rule.
+"""
+
+import copy
+import logging
+
+import numpy as np
+import pytest
+
+from tests.optimization import test_fixed_parameters_integration as base
+from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
+from xpcsjax.config import ConfigManager
+from xpcsjax.config.heterodyne_parameter_manager import (
+    ParameterManager as HeterodyneParameterManager,
+)
+from xpcsjax.config.heterodyne_parameter_space import ALL_PARAM_NAMES
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
+from xpcsjax.optimization.nlsq.core import (
+    _get_param_names,
+    _load_initial_params_from_config,
+    _normalize_data_to_object,
+)
+from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
+
+_MODE = "static_anisotropic"
+_HELD = -1.0  # differs from the starting value -1.2
+_N_PHYSICAL = 3  # D0, alpha, D_offset
+
+
+def _force_out_of_core(monkeypatch):
+    decision = StrategyDecision(NLSQStrategy.OUT_OF_CORE, 0.001, 0.0, 1.0, "forced")
+    monkeypatch.setattr(wrapper_module, "select_nlsq_strategy", lambda *a, **k: decision)
+
+
+_ROUTES = {
+    # route: (angles, extra optimization settings)
+    "adapter": (2, None),
+    "standard": (2, None),
+    "out_of_core": (2, None),
+    "sequential": (1, {"stratification": {"force_sequential_fallback": True}}),
+}
+
+
+def _direct_fit(route, monkeypatch, *, held):
+    """One direct solver call; ``held`` holds alpha by equal bounds, else by ``fixed_parameters``."""
+    n_phi, extra = _ROUTES[route]
+    optimization = {"max_iterations": 3, **(extra or {})}
+    config = ConfigManager(
+        config_override=base._config(
+            _MODE,
+            fixed_parameters=None if held else {"alpha": _HELD},
+            extra_top={"optimization": optimization},
+        )
+    )
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=n_phi)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    x0 = np.array([initial[name] for name in names])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
+    if held:
+        lower[names.index("alpha")] = upper[names.index("alpha")] = _HELD
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    if route == "out_of_core":
+        _force_out_of_core(monkeypatch)
+    solver = NLSQAdapter() if route == "adapter" else NLSQWrapper(enable_recovery=False)
+    return solver.fit(
+        obj,
+        config,
+        x0,
+        (lower, upper),
+        analysis_mode=_MODE,
+        per_angle_scaling_initial=scaling,
+    )
+
+
+@pytest.mark.parametrize("route", list(_ROUTES))
+def test_direct_call_with_equal_bounds_holds_the_parameter(route, monkeypatch):
+    held = _direct_fit(route, monkeypatch, held=True)
+    fixed = _direct_fit(route, monkeypatch, held=False)
+
+    index = len(held.parameters) - _N_PHYSICAL + 1  # alpha
+    assert held.convergence_status != "failed"
+    assert held.parameters[index] == _HELD
+    assert held.uncertainties[index] == 0.0
+    # A held value is not a degree of freedom: the fit matches the one that lists
+    # the parameter as fixed, reduced chi-squared included.
+    np.testing.assert_allclose(held.parameters, fixed.parameters, rtol=1e-9)
+    np.testing.assert_allclose(held.reduced_chi_squared, fixed.reduced_chi_squared, rtol=1e-9)
+
+
+# --- two_component parameter manager ------------------------------------------
+
+_HELD_D0 = 9000.0  # differs from the fixture's starting value
+
+
+def _manager():
+    cfg, _ = make_cfgmgr_and_data(n_phi=2, n_t=12)
+    return HeterodyneParameterManager.from_config(copy.deepcopy(cfg.config))
+
+
+def test_set_bounds_with_equal_bounds_holds_the_parameter():
+    pm = _manager()
+    n_varying = pm.n_varying
+
+    pm.set_bounds("D0_ref", _HELD_D0, _HELD_D0)
+
+    assert "D0_ref" not in pm.varying_names
+    assert pm.n_varying == n_varying - 1
+    assert pm.get_parameter_dict()["D0_ref"] == _HELD_D0
+    assert pm.get_full_values()[ALL_PARAM_NAMES.index("D0_ref")] == _HELD_D0
+    assert len(pm.get_initial_values()) == len(pm.get_bounds()[0]) == n_varying - 1
+
+
+@pytest.mark.parametrize(
+    "tie", [{"D0_sample": "D0_ref"}, {"D0_ref": "D0_sample"}], ids=["parent", "child"]
+)
+def test_set_bounds_with_equal_bounds_on_a_tied_parameter_is_rejected(tie):
+    cfg, _ = make_cfgmgr_and_data(n_phi=2, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    raw.setdefault("initial_parameters", {})["tied_parameters"] = tie
+    pm = HeterodyneParameterManager.from_config(raw)
+
+    with pytest.raises(ValueError, match="D0_ref"):
+        pm.set_bounds("D0_ref", _HELD_D0, _HELD_D0)
+
+
+def test_reseed_keeps_a_parameter_held_by_equal_bounds(caplog):
+    pm = _manager()
+    pm.set_bounds("D0_ref", _HELD_D0, _HELD_D0)
+    full = np.array(pm.get_full_values())
+    full[ALL_PARAM_NAMES.index("D0_ref")] = 1234.0
+
+    with caplog.at_level("WARNING"):
+        pm.reseed_initial_values(full)
+
+    assert pm.get_parameter_dict()["D0_ref"] == _HELD_D0
+    assert pm.get_full_values()[ALL_PARAM_NAMES.index("D0_ref")] == _HELD_D0
+    assert any("D0_ref" in message for message in caplog.messages)
+    # The other parameters still take the new starting point.
+    pm.reseed_initial_values({"D0_sample": 4321.0})
+    assert pm.get_parameter_dict()["D0_sample"] == 4321.0
+
+
+def test_direct_adapter_call_rejects_a_held_scaling_value_and_the_wrapper_holds_it():
+    config = ConfigManager(
+        config_override=base._config(_MODE, extra_top={"optimization": {"max_iterations": 3}})
+    )
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=2)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    x0 = np.array([initial[name] for name in names])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
+    lower[0] = upper[0] = 0.25  # contrast
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    kwargs = {"analysis_mode": _MODE, "per_angle_scaling_initial": scaling}
+
+    with pytest.raises(ValueError, match=r"contrast.*NLSQAdapter"):
+        NLSQAdapter().fit(obj, config, x0, (lower, upper), **kwargs)
+
+    result = NLSQWrapper(enable_recovery=False).fit(obj, config, x0, (lower, upper), **kwargs)
+    assert result.convergence_status != "failed"
+    assert np.all(result.parameters[:2] == 0.25)
+    assert np.all(result.uncertainties[:2] == 0.0)

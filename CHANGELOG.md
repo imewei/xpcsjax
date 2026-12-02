@@ -11,6 +11,26 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
+  (#103), as they hold a physical parameter. The fit used to fail, or in
+  `per_angle_mode: constant` ignore the bound. The held value is in
+  `result.parameters`, its uncertainty is zero and it is not counted in the
+  degrees of freedom, for `laminar_flow`, the static modes and `two_component`
+  in `constant`, `averaged` and `individual` (out-of-core and sequential
+  included). The CMA-ES / multistart searches, hybrid streaming, the >= 1M-point
+  stratified route and `NLSQAdapter` cannot hold a scaling value and now raise
+  `ValueError` naming it (`fit_nlsq_jax` falls back from the adapter to
+  `NLSQWrapper`, which holds it).
+- **`NLSQAdapter.fit` and `NLSQWrapper.fit` called directly hold equal-bounds
+  physical parameters** (#105) as `fit_nlsq_jax` does; an equal pair used to reach
+  the solver and fail with "Lower bounds must be less than upper bounds".
+  `fixed_parameters` / `active_parameters` in the config now also apply to these
+  direct calls. In `two_component`, `ParameterManager.set_bounds` with equal
+  bounds now holds the parameter at that value (it kept varying), and
+  `reseed_initial_values` no longer moves a held parameter (it logs a warning).
+
 ### Changed
 
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.

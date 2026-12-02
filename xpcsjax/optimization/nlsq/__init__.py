@@ -861,7 +861,9 @@ def _fit_nlsq_heterodyne(
             build_multistart_config,
             fit_nlsq_multistart_heterodyne,
         )
+        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
 
+        reject_held_scaling_bounds(model.param_manager, "multi-start driver")
         _log_strategy("multi_start", "multi_start.enable=True")
         ms_cfg = build_multistart_config(ms_dict)
         result = fit_nlsq_multistart_heterodyne(model, c2, phi, nlsq_cfg, weights, ms_cfg)
@@ -908,10 +910,12 @@ def _fit_nlsq_heterodyne(
             from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
                 build_heterodyne_stratified_data,
             )
+            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
             from xpcsjax.optimization.nlsq.strategies.heterodyne_hybrid_streaming import (
                 fit_with_stratified_hybrid_streaming_heterodyne,
             )
 
+            reject_held_scaling_bounds(model.param_manager, "hybrid streaming route")
             _log_strategy("hybrid_streaming", f"memory tier {decision.strategy.name}")
             strat = build_heterodyne_stratified_data(model, c2, phi, weights)
             lower, upper = model.param_manager.get_bounds()
@@ -1012,6 +1016,11 @@ def _fit_nlsq_heterodyne(
     # through to fit_nlsq_multi_phi rather than be silently intercepted here.
     # Pinned by ``test_flat_multistart_skips_stratified_ls``.
     if not cmaes_on and not multistart_on and use_strat and n_points >= 1_000_000:
+        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
+
+        reject_held_scaling_bounds(
+            model.param_manager, "stratified least-squares route (>= 1M points)"
+        )
         # ``constant``, ``averaged``, and ``individual`` all route to stratified-LS
         # after Phase 3. ``averaged`` / ``individual`` use the JOINT stratified-LS
         # objective, consistent with the in-memory ``_fit_joint_multi_phi`` path

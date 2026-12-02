@@ -213,6 +213,7 @@ from xpcsjax.optimization.nlsq.memory import (
 # Parameter utilities (extracted to parameter_utils.py for reduced complexity)
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
+    resolve_physical_for_direct_call,
     build_parameter_labels as _build_parameter_labels,
     classify_parameter_status as _classify_parameter_status,
     restore_by_mask_jax,
@@ -910,6 +911,10 @@ class NLSQWrapper(NLSQAdapterBase):
             {"solver_settings": {"loss": loss_name}} if diagnostics_enabled else None
         )
         transform_cfg = parse_shear_transform_config(shear_transforms)
+        if resolved_physical is None:  # a direct call: hold what fit_nlsq_jax would hold
+            resolved_physical = resolve_physical_for_direct_call(
+                config, analysis_mode, initial_params, bounds
+            )
         if resolved_physical is not None:
             # A held value is never reparameterised: the round trip rounds it,
             # and the solve would then run on the rounded value.
@@ -1032,7 +1037,17 @@ class NLSQWrapper(NLSQAdapterBase):
             logger.info(f"Using sequential per-angle optimization: {stratified_data.reason}")
             seq_initial_params = initial_params
             seq_bounds = bounds
-            if resolved_physical is not None and not resolved_physical.free_mask.all():
+            if resolved_physical is not None and not resolved_physical.is_noop:
+                # A held contrast / offset takes its half of the scaling head; its bounds are
+                # already equal, so the solve strips it.
+                if resolved_physical.has_held_scaling and seq_initial_params is not None:
+                    seq_initial_params = np.array(seq_initial_params, dtype=np.float64)
+                    _n_head = seq_initial_params.size - len(resolved_physical.physical_names)
+                    _half = _n_head // 2
+                    if resolved_physical.held_contrast is not None:
+                        seq_initial_params[:_half] = resolved_physical.held_contrast
+                    if resolved_physical.held_offset is not None:
+                        seq_initial_params[_half:_n_head] = resolved_physical.held_offset
                 # Sequential's own strip_fixed_parameters/restore_fixed_parameters
                 # (strategies/sequential.py) derives its free/fixed mask from
                 # bounds equality (lower == upper), so narrowing bounds is enough
@@ -1083,7 +1098,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 physical_param_names=physical_param_names,
                 per_angle_scaling_initial=per_angle_scaling_initial,
             )
-            if resolved_physical is not None and not resolved_physical.free_mask.all():
+            if resolved_physical is not None and not resolved_physical.is_noop:
                 # combine_angle_results (sequential.py) inverse-variance-weights
                 # per-angle covariances; a fixed slot's per-angle variance is
                 # exactly 0 everywhere, which makes it a "dead" column (no
@@ -1120,10 +1135,12 @@ class NLSQWrapper(NLSQAdapterBase):
             and len(stratified_data.g2_flat) >= 1_000_000
         )
         if use_stratified_least_squares:
+            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
             from xpcsjax.optimization.nlsq.wrapper_stratified_route import (
                 run_stratified_ls_route,
             )
 
+            reject_held_scaling(resolved_physical, "stratified least-squares route (>= 1M points)")
             stratified_result = run_stratified_ls_route(
                 self,
                 stratified_data=stratified_data,
@@ -1263,7 +1280,13 @@ class NLSQWrapper(NLSQAdapterBase):
             )
 
             _fc, _fo = compute_quantile_per_angle_scaling(stratified_data, logger=logger)
-            frozen_scaling_for_residual = (np.asarray(_fc), np.asarray(_fo))
+            _fc, _fo = np.asarray(_fc), np.asarray(_fo)
+            if resolved_physical is not None:  # equal bounds hold a scaling value
+                if resolved_physical.held_contrast is not None:
+                    _fc = np.full_like(_fc, resolved_physical.held_contrast)
+                if resolved_physical.held_offset is not None:
+                    _fo = np.full_like(_fo, resolved_physical.held_offset)
+            frozen_scaling_for_residual = (_fc, _fo)
 
         # Step 6: Build the residual function now that the per-angle mode is resolved.
         logger.info(f"Creating residual function (per_angle_scaling={per_angle_scaling})...")
@@ -1546,6 +1569,23 @@ class NLSQWrapper(NLSQAdapterBase):
         # a full-length physical vector underneath. `resolved_physical=None`
         # (every caller not yet updated by this plan) is a complete no-op.
         _phys_free_mask: np.ndarray | None = None
+        # Equal contrast/offset bounds hold a scaling value: strip those slots of the
+        # scaling head, as the held physical slots are stripped below. The head is
+        # [contrast x n | offset x n] (n = n_phi, or 1 in ``averaged``), or empty in
+        # ``constant``, where the held value was frozen above instead.
+        _n_phys_all = len(physical_param_names)
+        _head_len = len(validated_params) - _n_phys_all
+        _head_free = np.ones(_head_len, dtype=bool)
+        _head_values = np.array(validated_params[:_head_len], dtype=np.float64)
+        if resolved_physical is not None and _head_len > 0:
+            _n_s = _head_len // 2
+            if resolved_physical.held_contrast is not None:
+                _head_free[:_n_s] = False
+                _head_values[:_n_s] = resolved_physical.held_contrast
+            if resolved_physical.held_offset is not None:
+                _head_free[_n_s:] = False
+                _head_values[_n_s:] = resolved_physical.held_offset
+        _hold_head = not bool(_head_free.all())
         # Full-length pre-solve physical vector (fixed slots already carrying
         # their override value via `resolved_physical.values_full`), saved
         # BEFORE `validated_params` is stripped down to the free-only
@@ -1554,31 +1594,36 @@ class NLSQWrapper(NLSQAdapterBase):
         # already-restored (full-length) `popt` for `params_changed`; comparing
         # the stripped and restored vectors directly is a shape mismatch.
         presolve_params_physical = validated_params
-        if resolved_physical is not None and not resolved_physical.free_mask.all():
+        if resolved_physical is not None and (not resolved_physical.free_mask.all() or _hold_head):
             n_physical = len(resolved_physical.physical_names)
             _phys_free_mask = resolved_physical.free_mask
             phys_slice = validated_params[-n_physical:]
-            presolve_params_physical = np.concatenate(
-                [validated_params[:-n_physical], resolved_physical.values_full]
-            )
+            presolve_params_physical = np.concatenate([_head_values, resolved_physical.values_full])
             validated_params = np.concatenate(
-                [validated_params[:-n_physical], strip_by_mask(phys_slice, _phys_free_mask)]
+                [
+                    strip_by_mask(validated_params[:_head_len], _head_free),
+                    strip_by_mask(phys_slice, _phys_free_mask),
+                ]
             )
             nlsq_bounds = (
                 np.concatenate(
                     [
-                        nlsq_bounds[0][:-n_physical],
+                        strip_by_mask(nlsq_bounds[0][:_head_len], _head_free),
                         strip_by_mask(nlsq_bounds[0][-n_physical:], _phys_free_mask),
                     ]
                 ),
                 np.concatenate(
                     [
-                        nlsq_bounds[1][:-n_physical],
+                        strip_by_mask(nlsq_bounds[1][:_head_len], _head_free),
                         strip_by_mask(nlsq_bounds[1][-n_physical:], _phys_free_mask),
                     ]
                 ),
             )
-            param_labels = param_labels[:-n_physical] + [
+            param_labels = [
+                label
+                for label, free in zip(param_labels[:_head_len], _head_free, strict=True)
+                if free
+            ] + [
                 name
                 for name, free in zip(
                     resolved_physical.physical_names, _phys_free_mask, strict=True
@@ -1592,7 +1637,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 x_scale_value = np.asarray(x_scale_value, dtype=np.float64)
                 x_scale_value = np.concatenate(
                     [
-                        x_scale_value[:-n_physical],
+                        strip_by_mask(x_scale_value[:_head_len], _head_free),
                         strip_by_mask(x_scale_value[-n_physical:], _phys_free_mask),
                     ]
                 )
@@ -1603,14 +1648,21 @@ class NLSQWrapper(NLSQAdapterBase):
             # `_create_residual_function`'s docstring and the call site at
             # `base_residual_fn(xdata, *popt)` in `_post_process_results`).
             def _stripped_wrapped_residual_fn(xdata, *params):
-                n_prefix = len(params) - int(_phys_free_mask.sum())
-                params_array = jnp.stack(params[n_prefix:])
+                n_head_free = int(_head_free.sum())
+                if _hold_head:
+                    head_full = restore_by_mask_jax(
+                        jnp.asarray(params[:n_head_free]), _head_values, _head_free
+                    )
+                    head = tuple(head_full[i] for i in range(_head_len))
+                else:
+                    head = tuple(params[:n_head_free])
+                params_array = jnp.stack(params[n_head_free:])
                 full_physical = restore_by_mask_jax(
                     params_array,
                     resolved_physical.values_full,
                     _phys_free_mask,
                 )
-                full_params = (*params[:n_prefix], *[full_physical[i] for i in range(n_physical)])
+                full_params = (*head, *[full_physical[i] for i in range(n_physical)])
                 return _base_wrapped_residual_fn(xdata, *full_params)
 
             wrapped_residual_fn = _stripped_wrapped_residual_fn
@@ -1680,7 +1732,8 @@ class NLSQWrapper(NLSQAdapterBase):
             int(_phys_free_mask.sum()) if _phys_free_mask is not None else len(physical_param_names)
         )
         _l4_monitor, _l4_callback = _build_homodyne_l4_callback(
-            config=config,
+            # The monitor reads the full [per-angle | physical] layout; a stripped head breaks it.
+            config=None if _hold_head else config,
             solver_residual_fn=wrapped_residual_fn,
             xdata=xdata,
             ydata=ydata,
@@ -1740,19 +1793,20 @@ class NLSQWrapper(NLSQAdapterBase):
         if (
             resolved_physical is not None
             and _phys_free_mask is not None
-            and not _phys_free_mask.all()
+            and (not _phys_free_mask.all() or _hold_head)
         ):
             _n_physical_full = len(resolved_physical.physical_names)
             n_prefix = len(popt) - int(_phys_free_mask.sum())
             full_physical = restore_by_mask_numpy(
                 popt[n_prefix:], resolved_physical.values_full, _phys_free_mask
             )
-            popt = np.concatenate([popt[:n_prefix], full_physical])
+            head_full = restore_by_mask_numpy(popt[:n_prefix], _head_values, _head_free)
+            popt = np.concatenate([head_full, full_physical])
             if pcov is not None:
-                n_full = n_prefix + _n_physical_full
+                n_full = _head_len + _n_physical_full
                 full_cov = np.zeros((n_full, n_full))
-                free_idx = list(range(n_prefix)) + [
-                    n_prefix + i for i, free in enumerate(_phys_free_mask) if free
+                free_idx = [i for i in range(_head_len) if _head_free[i]] + [
+                    _head_len + i for i, free in enumerate(_phys_free_mask) if free
                 ]
                 full_cov[np.ix_(free_idx, free_idx)] = pcov
                 pcov = full_cov
@@ -1777,17 +1831,24 @@ class NLSQWrapper(NLSQAdapterBase):
             0 if resolved_physical is None else n_physical - int(resolved_physical.free_mask.sum())
         )
         n_free_physical = n_physical - n_fixed_physical
+        # A held contrast or offset is not a degree of freedom either: n_phi in the
+        # dense model, one in the solver vector of ``averaged`` mode.
+        n_held_scaling = 0
+        if resolved_physical is not None:
+            n_held_scaling = int(resolved_physical.held_contrast is not None) + int(
+                resolved_physical.held_offset is not None
+            )
         n_dof_effective: int | None = None
         dof_basis: str | None = None
         if scaling_mapper is not None:
             if resolved_per_angle_mode in ("averaged", "individual"):
-                n_dof_effective = 2 * n_phi_unique + n_free_physical
+                n_dof_effective = (2 - n_held_scaling) * n_phi_unique + n_free_physical
                 dof_basis = "expanded_constrained_model"
             elif resolved_per_angle_mode == "constant":
                 n_dof_effective = n_free_physical
                 dof_basis = "physics_only"
-        if n_dof_effective is None and n_fixed_physical > 0:
-            n_dof_effective = len(popt) - n_fixed_physical
+        if n_dof_effective is None and (n_fixed_physical > 0 or n_held_scaling > 0):
+            n_dof_effective = len(popt) - n_fixed_physical - n_held_scaling * n_phi_unique
 
         # laminar_flow, per-point branch (also the stratified-LS fall-through):
         # count the rows that carry a residual. A sigma at or below 1e-10 is not
@@ -1832,7 +1893,7 @@ class NLSQWrapper(NLSQAdapterBase):
             n_dof_effective=n_dof_effective,
             # What the solver itself fitted: popt is back at full length here, so
             # take the restored fixed slots off again.
-            n_solver_params=len(popt) - n_fixed_physical,
+            n_solver_params=len(popt) - n_fixed_physical - int((~_head_free).sum()),
             per_angle_mode=resolved_per_angle_mode,
             scaling_plan=scaling_plan,
             scaling_mapper=scaling_mapper,
@@ -3980,6 +4041,9 @@ class NLSQWrapper(NLSQAdapterBase):
         resolved_physical: ResolvedPhysicalParameters | None = None,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets."""
+        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
+
+        reject_held_scaling(resolved_physical, "hybrid streaming route")
         return fit_with_stratified_hybrid_streaming(
             stratified_data=stratified_data,
             per_angle_scaling=per_angle_scaling,

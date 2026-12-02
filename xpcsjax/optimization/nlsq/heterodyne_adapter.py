@@ -298,6 +298,55 @@ def _run_curve_fit(
     )
 
 
+def _expand_held(
+    result: NLSQResult,
+    names: list[str],
+    free: np.ndarray,
+    full_values: np.ndarray,
+) -> NLSQResult:
+    """Put the held (equal-bounds) slots back into a result fitted without them.
+
+    A held slot has the held value, zero uncertainty and zero covariance.
+    """
+    from dataclasses import replace
+
+    n = len(names)
+    idx = np.flatnonzero(free)
+    params = full_values.copy()
+    params[idx] = np.asarray(result.parameters, dtype=float)
+    unc = None
+    if result.uncertainties is not None:
+        unc = np.zeros(n)
+        unc[idx] = np.asarray(result.uncertainties, dtype=float)
+    cov = None
+    if result.covariance is not None:
+        cov = np.zeros((n, n))
+        cov[np.ix_(idx, idx)] = np.asarray(result.covariance, dtype=float)
+    jac = None
+    if result.jacobian is not None:
+        jac = np.zeros((result.jacobian.shape[0], n))
+        jac[:, idx] = result.jacobian
+    return replace(
+        result,
+        parameters=params,
+        parameter_names=names,
+        uncertainties=unc,
+        covariance=cov,
+        jacobian=jac,
+        metadata={**result.metadata, "n_held": int(n - idx.size)},
+    )
+
+
+def _held_slots(bounds: tuple[np.ndarray, np.ndarray]) -> np.ndarray | None:
+    """Free-slot mask for ``bounds``, or ``None`` when no bound pair is equal.
+
+    Equal bounds hold a parameter at that value; the solver needs ``lower < upper``.
+    """
+    lower, upper = np.asarray(bounds[0], dtype=float), np.asarray(bounds[1], dtype=float)
+    free = lower != upper
+    return None if free.all() else free
+
+
 # ---------------------------------------------------------------------------
 # NLSQAdapter — primary JAX-traced adapter
 # ---------------------------------------------------------------------------
@@ -323,6 +372,74 @@ class NLSQAdapter(NLSQAdapterBase):
         self._parameter_names = parameter_names
 
     def fit(
+        self,
+        residual_fn: Callable[[np.ndarray], np.ndarray],
+        initial_params: np.ndarray,
+        bounds: tuple[np.ndarray, np.ndarray],
+        config: NLSQConfig,
+        callback: Callable[..., Any] | None = None,
+    ) -> NLSQResult:
+        """Run NLSQ optimisation; slots with equal bounds are held at that value.
+
+        See :meth:`_fit_free` for the parameters.
+        """
+        free = _held_slots(bounds)
+        if free is None:
+            return self._fit_free(residual_fn, initial_params, bounds, config, callback)
+        full = np.clip(np.asarray(initial_params, dtype=float), bounds[0], bounds[1])
+        full[~free] = np.asarray(bounds[0], dtype=float)[~free]
+        idx = np.flatnonzero(free)
+
+        def _restored(p: Any) -> Any:
+            return residual_fn(jnp.asarray(full).at[idx].set(p))  # type: ignore[arg-type]
+
+        sub = NLSQAdapter([n for n, f in zip(self._parameter_names, free, strict=True) if f])
+        result = sub._fit_free(
+            _restored,
+            full[free],
+            (np.asarray(bounds[0])[free], np.asarray(bounds[1])[free]),
+            config,
+            callback,
+        )
+        return _expand_held(result, self._parameter_names, free, full)
+
+    def fit_jax(
+        self,
+        jax_residual_fn: Callable[..., Any],
+        initial_params: np.ndarray,
+        bounds: tuple[np.ndarray, np.ndarray],
+        config: NLSQConfig,
+        n_data: int,
+        callback: Callable[..., Any] | None = None,
+    ) -> NLSQResult:
+        """Run NLSQ optimisation on a JAX residual; equal-bounds slots are held.
+
+        See :meth:`_fit_jax_free` for the parameters.
+        """
+        free = _held_slots(bounds)
+        if free is None:
+            return self._fit_jax_free(
+                jax_residual_fn, initial_params, bounds, config, n_data, callback
+            )
+        full = np.clip(np.asarray(initial_params, dtype=float), bounds[0], bounds[1])
+        full[~free] = np.asarray(bounds[0], dtype=float)[~free]
+        idx = np.flatnonzero(free)
+
+        def _restored(x: Any, *p: Any) -> Any:
+            return jax_residual_fn(x, *jnp.asarray(full).at[idx].set(jnp.stack(p)))
+
+        sub = NLSQAdapter([n for n, f in zip(self._parameter_names, free, strict=True) if f])
+        result = sub._fit_jax_free(
+            _restored,
+            full[free],
+            (np.asarray(bounds[0])[free], np.asarray(bounds[1])[free]),
+            config,
+            n_data,
+            callback,
+        )
+        return _expand_held(result, self._parameter_names, free, full)
+
+    def _fit_free(
         self,
         residual_fn: Callable[[np.ndarray], np.ndarray],
         initial_params: np.ndarray,
@@ -446,7 +563,7 @@ class NLSQAdapter(NLSQAdapterBase):
                 wall_time=wall_time,
             )
 
-    def fit_jax(
+    def _fit_jax_free(
         self,
         jax_residual_fn: Callable[..., Any],
         initial_params: np.ndarray,
