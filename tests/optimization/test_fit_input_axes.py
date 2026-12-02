@@ -1,0 +1,186 @@
+"""#108: a laminar_flow / static fit models one time axis, so every entry checks it.
+
+Gridded input whose ``t1`` and ``t2`` differ, or a 2-D time grid that is not
+``indexing="ij"``, was fitted without an error: the entries read ``t1[:, 0]`` and
+``t2[0, :]`` and ignored the rest. Each entry now raises ``NLSQTimeAxisError``, which no
+fallback may turn into a result.
+"""
+
+import logging
+import types
+
+import numpy as np
+import pytest
+
+from tests.optimization import test_fixed_parameters_integration as base
+from xpcsjax.config import ConfigManager
+from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+from xpcsjax.optimization.nlsq import core as core_module
+from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
+from xpcsjax.optimization.nlsq.core import (
+    _get_param_names,
+    _load_initial_params_from_config,
+    _normalize_data_to_object,
+    fit_nlsq_cmaes,
+    fit_nlsq_jax,
+    fit_nlsq_multistart,
+)
+from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis
+from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
+
+_MODE = "laminar_flow"
+_CAUSE = "time (axis|grid)"
+
+
+def _data(n_phi=3, n_t=10):
+    return base._synthetic_data(_MODE, n_t=n_t, n_phi=n_phi)
+
+
+def _shifted(data):
+    """``t2`` on other times than ``t1`` (still an ``ij`` grid)."""
+    t = data["t1"][:, 0]
+    shift = 0.5 * (t[-1] - t[0])
+    return {**data, "t2": data["t2"] + shift}
+
+
+def _xy(data):
+    """The grid ``numpy.meshgrid`` builds by default: ``t1`` varies along the columns."""
+    t = data["t1"][:, 0]
+    t1, t2 = np.meshgrid(t, t)
+    return {**data, "t1": t1, "t2": t2}
+
+
+_BAD = {"shifted": _shifted, "xy_grid": _xy}
+
+
+def _config(extra=None):
+    return ConfigManager(config_override=base._config(_MODE, extra_top=extra))
+
+
+# --- the shared helper ---------------------------------------------------------
+
+
+def test_equal_axes_are_accepted_in_every_layout():
+    data = _data()
+    t = data["t1"][:, 0]
+    require_single_time_axis(data)  # 2-D ij grids
+    require_single_time_axis({**data, "t1": t, "t2": t})  # 1-D axes
+    require_single_time_axis({**data, "t1": data["t1"], "t2": t})  # mixed
+
+
+@pytest.mark.parametrize("bad", list(_BAD))
+def test_helper_rejects_by_name(bad):
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis(_BAD[bad](_data()))
+
+
+def test_helper_reads_the_cli_key_names():
+    data = _data()
+    cli = {
+        "phi_angles_list": data["phi"],
+        "c2_exp": data["g2"],
+        "t1": data["t1"],
+        "t2": _shifted(data)["t2"],
+    }
+    with pytest.raises(NLSQTimeAxisError):
+        require_single_time_axis(cli)
+
+
+def test_helper_rejects_a_different_length_axis():
+    data = _data()
+    t = data["t1"][:, 0]
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis({**data, "t1": t, "t2": t[:-1]})
+
+
+def test_helper_accepts_row_input():
+    # One row per point: every row holds its own (t1, t2), which may differ, and the
+    # entries that take rows read them as they are.
+    data = _data(n_phi=2, n_t=6)
+    t = data["t1"][:, 0]
+    i, j = np.triu_indices(t.size)
+    rows = types.SimpleNamespace(
+        phi=data["phi"],
+        t1=t[i],
+        t2=t[j],
+        g2=data["g2"][0][i, j],
+    )
+    require_single_time_axis(rows)
+    stratified = types.SimpleNamespace(
+        phi_flat=np.zeros(i.size),
+        t1_flat=t[i],
+        t2_flat=t[j],
+        g2_flat=rows.g2,
+        phi=data["phi"],
+        t1=t[i],
+        t2=t[j],
+        g2=rows.g2,
+    )
+    require_single_time_axis(stratified)
+
+
+def test_helper_ignores_input_without_the_arrays():
+    require_single_time_axis({"phi": np.zeros(1)})
+    require_single_time_axis(types.SimpleNamespace(phi=np.zeros(1)))
+
+
+# --- every entry ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", list(_BAD))
+@pytest.mark.parametrize("use_adapter", [False, True])
+def test_fit_nlsq_jax_rejects(bad, use_adapter):
+    # use_adapter=True: the adapter's own fallback must not turn it into a result.
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        fit_nlsq_jax(_BAD[bad](_data()), _config(), use_adapter=use_adapter)
+
+
+def _direct_inputs(bad):
+    """A normalised data object carrying the bad axes, plus x0, bounds and scaling."""
+    config = _config()
+    data = _data()
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    bad_data = _BAD[bad](data)
+    obj.t1, obj.t2 = bad_data["t1"], bad_data["t2"]  # skip the normaliser that hides them
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    x0 = np.array([initial[name] for name in names])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0, 0.0, -1.0, -1.0, -10.0])[: x0.size]
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0, 1.0, 1.0, 1.0, 10.0])[: x0.size]
+    return obj, config, x0, (lower, upper), scaling
+
+
+@pytest.mark.parametrize("bad", list(_BAD))
+@pytest.mark.parametrize("solver", [NLSQWrapper, NLSQAdapter])
+def test_direct_solver_call_rejects(bad, solver):
+    obj, config, x0, bounds, scaling = _direct_inputs(bad)
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        solver().fit(
+            obj,
+            config,
+            x0,
+            bounds,
+            analysis_mode=_MODE,
+            per_angle_scaling_initial=scaling,
+        )
+
+
+@pytest.mark.parametrize("bad", list(_BAD))
+def test_multistart_rejects(bad, monkeypatch):
+    monkeypatch.setattr(core_module, "HAS_MULTISTART", True)
+    config = _config({"optimization": {"nlsq": {"multi_start": {"enable": True, "n_starts": 2}}}})
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        fit_nlsq_multistart(_BAD[bad](_data()), config)
+
+
+@pytest.mark.parametrize("bad", list(_BAD))
+def test_cmaes_rejects(bad, monkeypatch):
+    monkeypatch.setattr(core_module, "HAS_CMAES", True)
+    config = _config({"optimization": {"nlsq": {"cmaes": {"enable": True}}}})
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        fit_nlsq_cmaes(_BAD[bad](_data()), config)
+
+
+def test_equal_axes_still_fit():
+    result = fit_nlsq_jax(_data(), _config(), use_adapter=False)
+    assert result.convergence_status != "failed"

@@ -78,6 +78,7 @@ from xpcsjax.optimization.nlsq.adapter_base import (
     NLSQAdapterBase,
 )
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
     failed_fit_vector,
@@ -1422,6 +1423,8 @@ class NLSQAdapter(NLSQAdapterBase):
         # Validate initial params
         if initial_params is None:
             raise ValueError("initial_params must be provided for NLSQAdapter.fit()")
+
+        require_single_time_axis(data)
 
         if resolved_physical is None:  # a direct call: hold what fit_nlsq_jax would hold
             resolved_physical = resolve_physical_for_direct_call(
