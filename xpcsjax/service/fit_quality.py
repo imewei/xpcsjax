@@ -67,9 +67,19 @@ def sigma_source(result: OptimizationResult, mode: str) -> str:
       ``NLSQWrapper`` standard / full-copy-stratified paths: a uniform sigma is
       dropped before the solver (``wrapper.py``, "Sigma weighting" block), so
       chi2 is the raw SSR (verified: ``chi2 / SSR == 1`` on both).
+    * ``"data_uniform_dropped"`` — a supplied ``sigma`` that is the same everywhere:
+      the standard route drops it, so chi2 is the raw SSR, not SSR / sigma**2.
+
+    A route that records what it divided by in ``device_info["sigma_basis"]``
+    (standard, sequential, out-of-core, stratified least squares) is reported as
+    recorded; the rules above, which go by whether the caller supplied a
+    ``sigma``, are the fallback for the routes that do not (streaming).
     """
     if mode == "two_component":
         return "far_lag_estimate"
+    recorded = (getattr(result, "device_info", None) or {}).get("sigma_basis")
+    if recorded is not None:
+        return str(recorded)
     if not bool(getattr(result, "sigma_is_default", False)):
         return "data"
     if getattr(result, "stratification_diagnostics", None) is not None:

@@ -159,6 +159,41 @@ the residual weighting was a default value and the absolute scale of
 :math:`\chi^2_\nu` should be treated as advisory rather than
 absolute. The ranking between fits is still meaningful.
 
+Which :math:`\sigma` each route divided by
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:math:`\chi^2` is only comparable between fits that divided by the same
+:math:`\sigma`. The routes do not. ``device_info["sigma_basis"]`` records what
+the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
+
+``"data"``
+    The supplied :math:`\sigma`, point by point.
+
+``"default_constant_0.01"``
+    No :math:`\sigma` was supplied and the route divided by the 0.01
+    placeholder, so :math:`\chi^2` is the raw sum of squares times
+    :math:`10^4`. Sequential per-angle, out-of-core and stratified
+    least-squares fits do this.
+
+``"none_unweighted"``
+    No :math:`\sigma` was supplied and the route did not divide: :math:`\chi^2`
+    is the raw sum of squares. The standard in-memory route does this.
+
+``"data_uniform_dropped"``
+    A :math:`\sigma` that is the same everywhere was supplied and the standard
+    route dropped it before solving, so :math:`\chi^2` is the raw sum of
+    squares, not the sum divided by :math:`\sigma^2`. The sequential route
+    divides by the same array (``"data"``).
+
+The same data can therefore report :math:`\chi^2` that differs by a constant
+factor between the standard and sequential routes. Compare the raw sums of
+squares, or fits on one route.
+
+The sequential route sets ``quality_flag`` from the share of angles that were
+solved (``device_info["quality_flag_basis"] == "angle_success_rate"``), not from
+:math:`\chi^2_\nu`: ``"good"`` above 80 % of angles, ``"marginal"`` from the
+configured minimum up to 80 %, and ``"poor"`` below it.
+
 Quality flag triage
 -------------------
 

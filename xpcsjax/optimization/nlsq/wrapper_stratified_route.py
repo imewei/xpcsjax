@@ -39,7 +39,7 @@ from xpcsjax.optimization.nlsq.memory import (
     get_adaptive_memory_threshold,
 )
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
-from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -682,6 +682,8 @@ def run_stratified_ls_route(
         if streaming_fallback_reason is not None:
             result.device_info["fallback_occurred"] = True
             result.device_info["fallback_reason"] = streaming_fallback_reason
+
+        result.device_info["sigma_basis"] = sigma_basis_of(data)
 
         logger.info("=" * 80)
         logger.info("STRATIFIED LEAST-SQUARES COMPLETE")
