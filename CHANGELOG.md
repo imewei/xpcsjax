@@ -86,6 +86,15 @@ the rendered documentation.
   Not in this release: fit entry points checking the settings before solver choice, the
   `sync_time_axis` origin rule, and removal of remaining `dt=0.001`/`0.01` defaults in
   `service` and `cli/plot_families/simulated.py`; those follow in a second PR.
+- **The stratified solve restarts once after a status 2, 3 or 4 stop** (#117).
+  NLSQ's trust-region solve can end with a tiny step or cost change away from a
+  minimum and report `converged`; on one 1.2 million row `constant` fit the cost
+  was 0.2% high. After such a stop the solve now restarts once from the result and
+  keeps the restart only if it succeeded and its cost is lower by more than
+  `ftol`; otherwise the first result is returned as it was, and an ordinary error
+  in the restart is logged and ignored. Costs one extra `least_squares` call per
+  such fit. Checked on a 19,200 row `auto` (averaged) fit; the 1.2 million row
+  `constant` case is not re-run.
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.
   Every pip install now downloads Qt, and installing fails on a platform without
   PySide6 wheels. The `gui` extra is empty and kept so that older install
