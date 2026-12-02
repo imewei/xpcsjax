@@ -31,6 +31,7 @@ from xpcsjax.service.fit_quality import sigma_source
 
 _MODE = "laminar_flow"
 _UNIT = "unit"
+_ONES = "ones"  # the same weights as an explicit array
 _SEQUENTIAL = {"optimization": {"stratification": {"force_sequential_fallback": True}}}
 
 
@@ -114,17 +115,17 @@ def test_out_of_core_divides_by_the_sigma_it_was_given(monkeypatch, sigma, expec
     assert sigma_source(result, _MODE) == expected
 
 
-@pytest.mark.parametrize(
-    ("sigma", "expected"),
-    [(None, "default_constant_0.01"), (1e-4, "data"), (_UNIT, "none_unweighted")],
-    ids=["no_sigma", "uniform_sigma", "unit_sigma"],
-)
-def test_stratified_least_squares_divides_by_the_sigma_it_was_given(sigma, expected):
+def _stratified_result(sigma, sigma_rows=None):
+    """A direct stratified-LS solve on the 3-angle fixture, with noisy data for unit sigma."""
     config = ConfigManager(config_override=base._config(_MODE))
-    raw = _data(None if sigma == _UNIT else sigma)
+    raw = _data(None if sigma in (_UNIT, _ONES) else sigma)
+    if sigma in (_UNIT, _ONES):
+        raw["g2"] = raw["g2"] + 1e-3 * np.random.default_rng(0).standard_normal(raw["g2"].shape)
     obj = _normalize_data_to_object(raw, config, logging.getLogger(__name__))
     if sigma == _UNIT:
         obj.sigma, obj.sigma_is_default = None, False
+    elif sigma == _ONES:
+        obj.sigma, obj.sigma_is_default = np.ones_like(obj.g2), False
     t = raw["t1"][:, 0]
     phi, i, j = (
         a.ravel()
@@ -141,6 +142,8 @@ def test_stratified_least_squares_divides_by_the_sigma_it_was_given(sigma, expec
         L=base.L,
         dt=base.DT,
     )
+    if sigma_rows is not None:
+        stratified.sigma_rows = sigma_rows * np.ones(phi.size)
     compact = np.array([0.3, 1.0, *base._PHYSICAL_BY_MODE[_MODE].values()])
     width = 0.5 * np.abs(compact) + 1e-3
     result = run_stratified_ls_route(
@@ -158,7 +161,31 @@ def test_stratified_least_squares_divides_by_the_sigma_it_was_given(sigma, expec
         stratification_diagnostics=None,
     )
     assert result is not None
-    assert sigma_source(result, _MODE) == expected
+    return result
+
+
+@pytest.mark.parametrize(
+    ("sigma", "expected"),
+    [(None, "default_constant_0.01"), (1e-4, "data"), (_UNIT, "none_unweighted")],
+    ids=["no_sigma", "uniform_sigma", "unit_sigma"],
+)
+def test_stratified_least_squares_divides_by_the_sigma_it_was_given(sigma, expected):
+    assert sigma_source(_stratified_result(sigma), _MODE) == expected
+
+
+def test_stratified_least_squares_reports_the_chi_squared_of_unit_weights():
+    # With no sigma at all the final residuals must be the plain residuals: the result
+    # evaluator used to turn a missing sigma into NaN and mask every row (chi-squared 0).
+    unit, ones = _stratified_result(_UNIT), _stratified_result(_ONES)
+    assert unit.chi_squared > 0.0
+    assert unit.chi_squared == pytest.approx(ones.chi_squared, rel=1e-6)
+
+
+def test_stratified_least_squares_labels_a_sigma_rows_override():
+    # sigma_rows takes precedence over the grid in both evaluators; the grid is absent.
+    result = _stratified_result(_UNIT, sigma_rows=0.5)
+    assert sigma_source(result, _MODE) == "data"
+    assert result.chi_squared > 0.0
 
 
 def test_sequential_divides_by_one_when_the_object_has_no_sigma():

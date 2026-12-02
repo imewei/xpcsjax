@@ -683,9 +683,13 @@ def run_stratified_ls_route(
             result.device_info["fallback_occurred"] = True
             result.device_info["fallback_reason"] = streaming_fallback_reason
 
-        # The solve divides by the stratified copy's sigma; the placeholder flag lives on `data`.
+        # Both evaluators divide by sigma_rows when it is set, else by the stratified
+        # copy's grid sigma; the placeholder flag lives on `data`.
+        divisor = getattr(stratified_data, "sigma_rows", None)
+        if divisor is None:
+            divisor = getattr(stratified_data, "sigma", None)
         result.device_info["sigma_basis"] = sigma_basis_of(
-            getattr(stratified_data, "sigma", None), getattr(data, "sigma_is_default", False)
+            divisor, getattr(data, "sigma_is_default", False)
         )
 
         logger.info("=" * 80)
