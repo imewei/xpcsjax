@@ -265,8 +265,9 @@ scaling tail and runs L1–L4, mirroring `laminar_flow` streaming:
 - **L2** (`HierarchicalOptimizer`) gated to `individual`/`fourier` exactly mirroring
   laminar's gate. `auto_averaged`/`fixed_constant` skip L2. On the L2 branch the
   `[physics | scaling]` vector is permuted to `[per_angle | physics]` layout,
-  solved, and un-permuted; covariance is an identity placeholder on this branch
-  (`info["covariance_is_placeholder"] = True`).
+  solved with the loss, gradient and Hessian in chunks of `chunk_size` rows (#104),
+  and un-permuted; covariance is `2·s²·H⁻¹`, all-NaN with
+  `info["covariance_is_placeholder"] = True` when the Hessian is unusable.
 - **L3** adaptive CV regularization active when `regularization.enable=True` and
   there is a scaling tail; group indices are mode-aware.
 - **L4** gradient-collapse monitor wired via `callback=` (plain branch) and

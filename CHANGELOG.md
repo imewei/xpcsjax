@@ -20,8 +20,14 @@ the rendered documentation.
   now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
   either is installed but fails to load (for example without libEGL).
 - **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
-  (#98) of `chunk_size` rows. Results equal the previous ones apart from rounding. The
-  input data and the final residual vector stay in memory.
+  (#98, #104) of `chunk_size` rows, for `laminar_flow` and `two_component` alike.
+  Results equal the previous ones apart from rounding. The input data and the final
+  residual vector stay in memory.
+- **`two_component` layer 2 reports unknown uncertainties for a nearly singular
+  Hessian** (#104). A Hessian that was positive-definite but numerically rank-deficient
+  used to give finite uncertainties; it now gives NaN with `covariance_is_placeholder`,
+  as `laminar_flow` does. The covariance placeholder after a failed Hessian is now
+  all-NaN instead of an identity matrix.
 - **`nlsq>=0.8.1` is now required** (from `>=0.7.6`): dropped-chunk detection
   reads nlsq 0.8.1 internals.
 - **A very small `sigma` that varies is no longer treated as uniform.** The
