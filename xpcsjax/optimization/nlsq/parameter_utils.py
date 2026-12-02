@@ -341,6 +341,55 @@ def parse_per_angle_scaling_overrides(
     return contrast_result, offset_result
 
 
+def held_dense_head(
+    bounds: tuple[np.ndarray, np.ndarray] | None, n_phi: int, n_physical: int
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Scaling slots held by equal bounds in a dense ``[contrast x n | offset x n | physical]`` vector.
+
+    Returns ``(held, values)`` over the ``2 * n_phi`` head slots, or ``None`` when nothing is
+    held or the bounds are not in that layout. Large-tier routes read the hold from the bounds
+    they are given, so a direct strategy call holds exactly as a ``NLSQWrapper.fit`` call does.
+    """
+    if bounds is None:
+        return None
+    lower, upper = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
+    n_head = 2 * n_phi
+    if lower.size != n_head + n_physical:
+        return None
+    held = lower[:n_head] == upper[:n_head]
+    return (held, lower[:n_head].copy()) if held.any() else None
+
+
+def shared_head_hold(
+    held: np.ndarray, values: np.ndarray, n_phi: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Collapse a dense hold onto the ``[contrast, offset]`` pair that ``averaged`` mode shares.
+
+    Returns ``(free, values)`` over the two shared slots. A shared slot is held only when every
+    angle holds it at one value.
+
+    Raises
+    ------
+    ValueError
+        If some angles hold a slot and others do not, or they hold different values: one shared
+        parameter cannot honour a per-angle hold.
+    """
+    free = np.ones(2, dtype=bool)
+    shared = np.zeros(2, dtype=np.float64)
+    for k, name in enumerate(("contrast", "offset")):
+        block, block_values = held[k * n_phi : (k + 1) * n_phi], values[k * n_phi : (k + 1) * n_phi]
+        if not block.any():
+            continue
+        if not (block.all() and np.all(block_values == block_values[0])):
+            raise ValueError(
+                f"A held (equal-bounds) {name} must be held at one value on every angle in "
+                "'averaged' per-angle mode: the angles share one pair. Hold it on all angles at "
+                "the same value, or use per_angle_mode 'individual' or 'constant'."
+            )
+        free[k], shared[k] = False, block_values[0]
+    return free, shared
+
+
 def reject_held_scaling(resolved_physical: ResolvedPhysicalParameters | None, route: str) -> None:
     """Raise when equal contrast/offset bounds reach a route that cannot hold them.
 

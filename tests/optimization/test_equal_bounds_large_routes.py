@@ -1,0 +1,151 @@
+"""#121: equal contrast/offset bounds hold the scaling value on the large-dataset routes.
+
+The routes are reached on small data: the stratified least-squares threshold is a module
+constant (patched down here) and the chunk size is small, so the chunked code runs without
+a 1M-row fit. Each fit is compared with the same fit on the in-memory route.
+"""
+
+import numpy as np
+import pytest
+
+from tests.optimization import test_fixed_parameters_integration as base
+from xpcsjax.config import ConfigManager
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+
+_HELD = {"contrast": 0.28, "offset": 0.85}  # simulated: contrast 0.3, offset 0.8
+_N_PHYSICAL = {"laminar_flow": 7, "static_anisotropic": 3}
+
+
+def _config(mode, which, per_angle_mode, *, held=True, chunk=200, max_iterations=60):
+    nlsq = {} if per_angle_mode is None else {"anti_degeneracy": {"per_angle_mode": per_angle_mode}}
+    top = {
+        "optimization": {
+            "max_iterations": max_iterations,
+            "stratification": {"enabled": True, "target_chunk_size": chunk},
+            "nlsq": nlsq,
+        }
+    }
+    if held:
+        value = _HELD[which]
+        top["parameter_space"] = {"bounds": [{"name": which, "min": value, "max": value}]}
+    return ConfigManager(config_override=base._config(mode, extra_top=top))
+
+
+def _ls_fit(monkeypatch, mode, which, per_angle_mode, *, held=True, n_phi=3, in_memory=False):
+    """One fit on the stratified-LS route (or, ``in_memory``, on the route it replaces)."""
+    monkeypatch.setattr(wrapper_module, "STRATIFIED_LS_MIN_POINTS", 10**9 if in_memory else 1)
+    config = _config(mode, which, per_angle_mode, held=held)
+    data = base._synthetic_data(mode, n_t=10, n_phi=n_phi)
+    result = fit_nlsq_jax(data, config, use_adapter=False)
+    if not in_memory:
+        assert result.recovery_actions == ["stratified_least_squares_method"]
+    return result
+
+
+def _head(result, mode):
+    n_head = len(result.parameters) - _N_PHYSICAL[mode]
+    n_phi = n_head // 2
+    p, u = np.asarray(result.parameters), np.asarray(result.uncertainties)
+    return p[:n_phi], p[n_phi:n_head], u[:n_phi], u[n_phi:n_head]
+
+
+def _dof(result):
+    return result.chi_squared / result.reduced_chi_squared
+
+
+_LAMINAR_MODES = ["constant", "averaged", "individual"]
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize(
+    ("mode", "per_angle_mode"),
+    [
+        *(("laminar_flow", pam) for pam in _LAMINAR_MODES),
+        ("static_anisotropic", None),
+    ],
+)
+def test_stratified_ls_holds_the_scaling_value(monkeypatch, mode, per_angle_mode, which):
+    held = _ls_fit(monkeypatch, mode, which, per_angle_mode)
+    free = _ls_fit(monkeypatch, mode, which, per_angle_mode, held=False)
+    memory = _ls_fit(monkeypatch, mode, which, per_angle_mode, in_memory=True)
+
+    contrast, offset, contrast_unc, offset_unc = _head(held, mode)
+    block, block_unc = (contrast, contrast_unc) if which == "contrast" else (offset, offset_unc)
+    assert np.all(block == _HELD[which])
+    assert np.all(block_unc == 0.0)
+    assert np.all(np.isfinite(np.asarray(held.parameters)))
+    # A held slot is not a parameter. ``averaged`` counts the expanded per-angle model, so its
+    # shared slot is n_phi parameters; the frozen ``constant`` scaling never was one.
+    n_removed = {"constant": 0}.get(per_angle_mode, 3)
+    assert round(_dof(held) - _dof(free)) == n_removed
+    # Same problem as the in-memory route: same degrees of freedom, same objective.
+    assert round(_dof(held) - _dof(memory)) == 0
+    assert held.convergence_status != "failed"
+    assert np.isfinite(held.chi_squared)
+    if mode == "static_anisotropic":  # a held slot can only constrain a converged solve
+        assert held.chi_squared >= free.chi_squared * (1 - 1e-6)
+
+
+# --- direct strategy calls: a hold given by dense bounds, per angle -------------------------
+
+
+def _direct_ls(per_angle_mode, hold):
+    import logging
+
+    from tests.parity.test_laminar_execute_layers import _NAMES, _build_laminar_stratified_data
+    from xpcsjax.config.parameter_registry import AnalysisMode
+    from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
+        fit_with_stratified_least_squares,
+    )
+
+    strat, init, bounds, _ = _build_laminar_stratified_data()
+    lower, upper = np.array(bounds[0]), np.array(bounds[1])
+    for slot, value in hold.items():
+        lower[slot] = upper[slot] = init[slot] = value
+    return fit_with_stratified_least_squares(
+        strat,
+        True,
+        _NAMES,
+        init,
+        (lower, upper),
+        logging.getLogger("test"),
+        target_chunk_size=2000,
+        anti_degeneracy_config={"enable": True, "per_angle_mode": per_angle_mode},
+        nlsq_config_dict={"max_iterations": 30},
+        analysis_mode=AnalysisMode.LAMINAR_FLOW,
+    )
+
+
+def test_direct_stratified_ls_holds_exactly_the_equal_bounds_slots_of_individual_mode():
+    n_phi = 5
+    hold = {1: 0.28, n_phi + 3: 0.85}  # contrast of angle 1, offset of angle 3
+    popt, pcov, info = _direct_ls("individual", hold)
+
+    assert popt.size == 2 * n_phi + 7
+    for slot, value in hold.items():
+        assert popt[slot] == value
+        assert np.all(pcov[slot, :] == 0.0) and np.all(pcov[:, slot] == 0.0)
+    free = [i for i in range(2 * n_phi) if i not in hold]
+    assert np.all(popt[free] != 0.28) and np.all(np.isfinite(popt))
+    assert info["n_params_effective"] == 2 * n_phi + 7 - len(hold)
+
+
+def test_direct_stratified_ls_constant_mode_overwrites_the_frozen_value():
+    popt, pcov, info = _direct_ls("constant", {2: 0.28})
+
+    assert popt[2] == 0.28
+    assert np.all(pcov[2, :] == 0.0)
+    assert info["n_params_effective"] == 7  # the physics only; scaling was never a parameter
+
+
+def test_direct_stratified_ls_averaged_mode_refuses_a_hold_on_some_angles():
+    with pytest.raises(ValueError, match="every angle"):
+        _direct_ls("averaged", {1: 0.28})
+
+
+def test_direct_stratified_ls_averaged_mode_holds_a_slot_held_on_every_angle():
+    popt, pcov, info = _direct_ls("averaged", dict.fromkeys(range(5), 0.28))
+
+    assert np.all(popt[:5] == 0.28) and np.all(pcov[:5, :5] == 0.0)
+    assert info["n_params_effective"] == 2 * 5 + 7 - 5

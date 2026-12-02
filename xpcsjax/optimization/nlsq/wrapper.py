@@ -231,6 +231,10 @@ from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 # Module-level logger
 _memory_logger = get_logger(__name__)
 
+# Stratified data of at least this many points takes the stratified least-squares route
+# (a module constant so a test can reach the route on a small dataset).
+STRATIFIED_LS_MIN_POINTS = 1_000_000
+
 
 def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
     """Read the homodyne L4 gradient-monitoring gate from the config.
@@ -965,18 +969,6 @@ class NLSQWrapper(NLSQAdapterBase):
 
             if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
                 reject_held_scaling(resolved_physical, "hybrid streaming route")
-            if (
-                strategy_decision.strategy == NLSQStrategy.STANDARD
-                and per_angle_scaling
-                and hasattr(data, "phi")
-            ):
-                _verdict, _why, _stats, _n_strat = self._stratification_verdict(
-                    data, per_angle_scaling, config
-                )
-                if _verdict == "apply" and _n_strat >= 1_000_000:
-                    reject_held_scaling(
-                        resolved_physical, "stratified least-squares route (>= 1M points)"
-                    )
 
         # Handle HYBRID_STREAMING (extreme scale - index array > 75% RAM)
         if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
@@ -1173,15 +1165,13 @@ class NLSQWrapper(NLSQAdapterBase):
             hasattr(stratified_data, "phi_flat")
             and per_angle_scaling
             and hasattr(stratified_data, "g2_flat")
-            and len(stratified_data.g2_flat) >= 1_000_000
+            and len(stratified_data.g2_flat) >= STRATIFIED_LS_MIN_POINTS
         )
         if use_stratified_least_squares:
-            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
             from xpcsjax.optimization.nlsq.wrapper_stratified_route import (
                 run_stratified_ls_route,
             )
 
-            reject_held_scaling(resolved_physical, "stratified least-squares route (>= 1M points)")
             stratified_result = run_stratified_ls_route(
                 self,
                 stratified_data=stratified_data,

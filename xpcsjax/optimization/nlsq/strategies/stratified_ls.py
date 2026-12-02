@@ -33,8 +33,10 @@ from xpcsjax.optimization.nlsq.data_prep import (
 )
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
+    held_dense_head,
     restore_by_mask_jax,
     restore_by_mask_numpy,
+    shared_head_hold,
     strip_by_mask,
 )
 from xpcsjax.optimization.nlsq.strategies.residual_jit import (
@@ -302,18 +304,6 @@ def fit_with_stratified_least_squares(
     diagnostic (monitor-on vs monitor-off is bit-identical). L5 shear weighting
     applies to ``laminar_flow`` only.
     """
-    from xpcsjax.optimization.nlsq.parameter_utils import (
-        reject_held_scaling,
-        reject_held_scaling_in_bounds,
-    )
-
-    reject_held_scaling(resolved_physical, "stratified least-squares route (>= 1M points)")
-    reject_held_scaling_in_bounds(
-        bounds,
-        len(initial_params),
-        len(physical_param_names),
-        "stratified least-squares route (>= 1M points)",
-    )
     log.info("=" * 80)
     log.info("STRATIFIED LEAST-SQUARES OPTIMIZATION")
     log.info("Using NLSQ's least_squares() with angle-stratified chunks")
@@ -325,6 +315,9 @@ def fit_with_stratified_least_squares(
     is_laminar_flow = "gamma_dot_t0" in physical_param_names
     n_phi = len(np.unique(stratified_data.phi_flat))
     n_physical = len(physical_param_names)
+    # Equal contrast/offset bounds hold that scaling slot. Read from the dense bounds as given,
+    # before any per-angle-mode transform rewrites them.
+    _dense_head_hold = held_dense_head(bounds, n_phi, n_physical) if per_angle_scaling else None
 
     # Initialize anti-degeneracy controller
     ad_controller = None
@@ -540,31 +533,82 @@ def fit_with_stratified_least_squares(
     # complete no-op.
     _phys_free_mask: np.ndarray | None = None
     _fixed_physical_full: np.ndarray | None = None
+
+    # Held scaling slots (equal bounds), per resolved per-angle mode:
+    #   individual -> strip the slot from the optimizer vector (like a held physical slot);
+    #   averaged   -> the shared pair is held only if every angle holds it at one value;
+    #   constant   -> the frozen quantile value is overwritten (no vector change).
+    _head_free_mask: np.ndarray | None = None  # over the head slots of the optimizer vector
+    _head_values: np.ndarray | None = None
+    _constant_hold: tuple[np.ndarray, np.ndarray] | None = None
+    if _dense_head_hold is not None:
+        _held, _held_values = _dense_head_hold
+        if effective_per_angle_scaling:
+            _head_free_mask, _head_values = ~_held, _held_values
+        elif ad_controller is not None and ad_controller.use_fixed_scaling:
+            if fixed_contrast is not None and fixed_offset is not None:
+                fixed_contrast = np.where(_held[:n_phi], _held_values[:n_phi], fixed_contrast)
+                fixed_offset = np.where(_held[n_phi:], _held_values[n_phi:], fixed_offset)
+                _constant_hold = (fixed_contrast, fixed_offset)
+        elif ad_controller is not None and ad_controller.use_averaged_scaling:
+            _head_free_mask, _head_values = shared_head_hold(_held, _held_values, n_phi)
+            _head_values = np.where(_head_free_mask, 0.0, _head_values)
+    if _head_free_mask is not None and _head_values is not None:
+        initial_params = np.array(initial_params, dtype=np.float64)
+        _n_stripped_head = int((~_head_free_mask).sum())
+        initial_params[: _head_free_mask.size][~_head_free_mask] = _head_values[~_head_free_mask]
+    else:
+        _n_stripped_head = 0
     # Full-length pre-strip initial vector, saved for post-solve diagnostics
     # (`initial_cost`/`params_changed`) that must compare against a
     # same-shape vector -- comparing the stripped and later-restored popt
     # directly would be a shape mismatch.
     _initial_params_full = initial_params
-    if resolved_physical is not None and not resolved_physical.free_mask.all():
-        _phys_free_mask = resolved_physical.free_mask
-        _fixed_physical_full = resolved_physical.values_full
+    if (
+        resolved_physical is not None and not resolved_physical.free_mask.all()
+    ) or _n_stripped_head:
+        _phys_free_mask = (
+            resolved_physical.free_mask
+            if resolved_physical is not None
+            else np.ones(n_physical, dtype=bool)
+        )
+        _fixed_physical_full = (
+            resolved_physical.values_full
+            if resolved_physical is not None
+            else np.asarray(initial_params[-n_physical:], dtype=np.float64)
+        )
+        _head_keep = (
+            np.ones(len(initial_params) - n_physical, dtype=bool)
+            if _head_free_mask is None
+            else _head_free_mask
+        )
         phys_slice = initial_params[-n_physical:]
         initial_params = np.concatenate(
-            [initial_params[:-n_physical], strip_by_mask(phys_slice, _phys_free_mask)]
+            [
+                strip_by_mask(initial_params[:-n_physical], _head_keep),
+                strip_by_mask(phys_slice, _phys_free_mask),
+            ]
         )
         if bounds is not None:
             lower, upper = bounds
             bounds = (
                 np.concatenate(
-                    [lower[:-n_physical], strip_by_mask(lower[-n_physical:], _phys_free_mask)]
+                    [
+                        strip_by_mask(lower[:-n_physical], _head_keep),
+                        strip_by_mask(lower[-n_physical:], _phys_free_mask),
+                    ]
                 ),
                 np.concatenate(
-                    [upper[:-n_physical], strip_by_mask(upper[-n_physical:], _phys_free_mask)]
+                    [
+                        strip_by_mask(upper[:-n_physical], _head_keep),
+                        strip_by_mask(upper[-n_physical:], _phys_free_mask),
+                    ]
                 ),
             )
         log.info(
             f"Fixed physical parameters active: {n_physical - int(_phys_free_mask.sum())} "
-            f"of {n_physical} physical params fixed; optimizer vector reduced to "
+            f"of {n_physical} physical params fixed; "
+            f"{_n_stripped_head} held scaling slot(s) stripped; optimizer vector reduced to "
             f"{len(initial_params)} params"
         )
 
@@ -604,7 +648,10 @@ def fit_with_stratified_least_squares(
             full_physical = restore_by_mask_jax(
                 free_params[n_prefix:], _fixed_physical_tail, _phys_free_mask
             )
-            full_params = jnp.concatenate([free_params[:n_prefix], full_physical])
+            head = free_params[:n_prefix]
+            if _head_free_mask is not None and _head_values is not None:
+                head = restore_by_mask_jax(head, _head_values, _head_free_mask)
+            full_params = jnp.concatenate([head, full_physical])
             return _base_residual_fn(full_params)
     else:
         _solver_residual_fn = residual_fn
@@ -645,7 +692,7 @@ def fit_with_stratified_least_squares(
         # Clamp: a fixed physical parameter can shrink the vector below the
         # nominal phys_idx computed above (e.g. all-physical-fixed constant
         # mode leaves an empty optimizer vector on that branch).
-        phys_idx = min(phys_idx, len(initial_params) - 1)
+        phys_idx = max(min(phys_idx - _n_stripped_head, len(initial_params) - 1), 0)
         params_test = np.array(initial_params, copy=True)
         params_test[phys_idx] *= 1.01  # 1% perturbation
         residuals_1 = _solver_residual_fn(params_test)
@@ -808,12 +855,21 @@ def fit_with_stratified_least_squares(
                 if effective_per_angle_scaling:
                     n_angles = residual_fn.n_phi
                     n_scaling = 2 * n_angles
-                    if i < n_angles:
-                        param_name = f"contrast_angle_{i}"
-                    elif i < n_scaling:
-                        param_name = f"offset_angle_{i - n_angles}"
+                    # Held head slots are not in the vector: map back to the full head index.
+                    _kept_head = (
+                        np.flatnonzero(_head_free_mask)
+                        if _head_free_mask is not None
+                        else np.arange(n_scaling)
+                    )
+                    if i < _kept_head.size:
+                        full_i = int(_kept_head[i])
+                        param_name = (
+                            f"contrast_angle_{full_i}"
+                            if full_i < n_angles
+                            else f"offset_angle_{full_i - n_angles}"
+                        )
                     else:
-                        param_idx = i - n_scaling
+                        param_idx = i - _kept_head.size
                         param_name = (
                             _bounds_log_physical_names[param_idx]
                             if param_idx < len(_bounds_log_physical_names)
@@ -873,6 +929,17 @@ def fit_with_stratified_least_squares(
             ad_controller.l2_applicable
             and bounds is not None  # HierarchicalOptimizer.fit requires finite bounds
         )
+        if _l2_applicable and _n_stripped_head:
+            # L2 alternates over the full per-angle head; a held slot is not in the vector it
+            # would optimise. Keep the baseline solve and say so.
+            _l2_applicable = False
+            _l3_active = False
+            _lam_exec_status = "skipped_held_scaling"
+            log.warning(
+                "execute_layers: laminar L2/L3 skipped because %d scaling slot(s) are held; "
+                "keeping the baseline solve.",
+                _n_stripped_head,
+            )
         if _l2_applicable:
             try:
                 _reg = ad_controller.regularizer if _l3_active else None
@@ -961,7 +1028,7 @@ def fit_with_stratified_least_squares(
             # flag it honestly without a wasteful re-solve (objective unchanged).
             _lam_reg_active = True
             _lam_exec_status = "executed"
-        else:
+        elif _lam_exec_status == "off":
             _lam_exec_status = "no_layers_configured"
 
     # Compute final residuals first (needed for both cost and covariance scaling)
@@ -979,7 +1046,9 @@ def fit_with_stratified_least_squares(
         # use the free physical count when masking is active (matches the
         # `else` branch below, which already reflects this via `len(popt)`).
         _n_physical_dof = int(_phys_free_mask.sum()) if _phys_free_mask is not None else n_physical
-        n_params_effective = 2 * n_phi + _n_physical_dof
+        # The averaged DOF counts the expanded per-angle model, so a held shared slot
+        # removes one parameter per angle.
+        n_params_effective = 2 * n_phi + _n_physical_dof - n_phi * _n_stripped_head
     else:
         n_params_effective = n_params
 
@@ -1078,12 +1147,19 @@ def fit_with_stratified_least_squares(
         full_physical = restore_by_mask_numpy(
             popt[n_prefix:], _fixed_physical_full, _phys_free_mask
         )
-        popt = np.concatenate([popt[:n_prefix], full_physical])
+        _head_popt = popt[:n_prefix]
+        _head_free_idx = list(range(n_prefix))
+        if _head_free_mask is not None and _head_values is not None:
+            # Held scaling slots come back at their held value, with zero covariance.
+            _head_popt = restore_by_mask_numpy(_head_popt, _head_values, _head_free_mask)
+            _head_free_idx = [i for i, free in enumerate(_head_free_mask) if free]
+        n_head_full = len(_head_popt)
+        popt = np.concatenate([_head_popt, full_physical])
         if pcov is not None:
-            n_full = n_prefix + n_physical
+            n_full = n_head_full + n_physical
             full_cov = np.zeros((n_full, n_full))
-            free_idx = list(range(n_prefix)) + [
-                n_prefix + i for i, free in enumerate(_phys_free_mask) if free
+            free_idx = _head_free_idx + [
+                n_head_full + i for i, free in enumerate(_phys_free_mask) if free
             ]
             full_cov[np.ix_(free_idx, free_idx)] = pcov
             pcov = full_cov
@@ -1154,6 +1230,8 @@ def fit_with_stratified_least_squares(
                 fixed_scaling = ad_controller.get_fixed_per_angle_scaling()
                 assert fixed_scaling is not None
                 fixed_contrast, fixed_offset = fixed_scaling
+                if _constant_hold is not None:  # held slots keep their held value
+                    fixed_contrast, fixed_offset = _constant_hold
 
                 log.info(
                     f"Expanding parameters from constant mode:\n"

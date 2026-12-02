@@ -214,48 +214,6 @@ def test_homodyne_hybrid_streaming_names_the_unsupported_route(monkeypatch):
     assert "hybrid streaming" in raised.value.route
 
 
-def test_homodyne_stratified_least_squares_names_the_unsupported_route(monkeypatch):
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-
-    _force_route(monkeypatch, NLSQStrategy.STANDARD)
-    _no_data_preparation(monkeypatch)
-
-    # 2 angles x 710 x 710 = 1.008M points: stratified least squares is really selected.
-    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
-        _fit("static_anisotropic", 2, "contrast", n_t=710)
-
-    assert raised.value.names == ["contrast"]
-    assert "stratified" in raised.value.route
-
-
-class _PrecheckPassedError(Exception):
-    """Raised by the stand-in for the first data-preparation step."""
-
-
-@pytest.mark.parametrize(
-    ("n_phi", "n_t", "extra"),
-    [
-        pytest.param(2, 710, {"stratification": {"enabled": False}}, id="stratification-off"),
-        pytest.param(1, 1001, {}, id="single-angle"),
-        pytest.param(2, 710, {"stratification": {"max_imbalance_ratio": 0.5}}, id="imbalance"),
-        pytest.param(2, 710, {"stratification": {"force_sequential_fallback": True}}, id="forced"),
-    ],
-)
-def test_homodyne_precheck_lets_fits_that_do_not_take_stratified_ls_through(
-    monkeypatch, n_phi, n_t, extra
-):
-    # >= 1M points with a held scaling slot, but real routing never picks stratified LS.
-    _force_route(monkeypatch, NLSQStrategy.STANDARD)
-
-    def _reached(*_a, **_k):
-        raise _PrecheckPassedError
-
-    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", _reached)
-
-    with pytest.raises(_PrecheckPassedError):
-        _fit("static_anisotropic", n_phi, "contrast", n_t=n_t, extra=extra)
-
-
 def _held_two_component(extra_nlsq=None):
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
@@ -652,15 +610,9 @@ def test_homodyne_strategy_functions_refuse_a_held_scaling_value_up_front():
     from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
         fit_with_stratified_hybrid_streaming,
     )
-    from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
-        fit_with_stratified_least_squares,
-    )
 
     # None for the data: a guard placed after preparation would fail with a TypeError.
-    for fn, route in (
-        (fit_with_stratified_hybrid_streaming, "hybrid streaming"),
-        (fit_with_stratified_least_squares, "stratified"),
-    ):
+    for fn, route in ((fit_with_stratified_hybrid_streaming, "hybrid streaming"),):
         with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
             fn(None, True, ["D0"], np.zeros(3), None, None, resolved_physical=_held_resolved())
         assert raised.value.names == ["offset"]
@@ -722,13 +674,10 @@ def test_homodyne_strategy_functions_refuse_equal_scaling_bounds_given_alone(low
     from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
         fit_with_stratified_hybrid_streaming,
     )
-    from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
-        fit_with_stratified_least_squares,
-    )
 
     bounds = (np.array(lower), np.array(upper))
     # No resolved metadata: the equal bounds themselves are the only sign of the hold.
-    for fn in (fit_with_stratified_hybrid_streaming, fit_with_stratified_least_squares):
+    for fn in (fit_with_stratified_hybrid_streaming,):
         with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
             fn(None, True, ["D0"], np.zeros(3), bounds, None)
         assert raised.value.names == names
