@@ -115,7 +115,7 @@ def test_out_of_core_divides_by_the_sigma_it_was_given(monkeypatch, sigma, expec
     assert sigma_source(result, _MODE) == expected
 
 
-def _stratified_result(sigma, sigma_rows=None):
+def _stratified_result(sigma, sigma_rows=None, grid_sigma=True):
     """A direct stratified-LS solve on the 3-angle fixture, with noisy data for unit sigma."""
     config = ConfigManager(config_override=base._config(_MODE))
     raw = _data(None if sigma in (_UNIT, _ONES) else sigma)
@@ -136,7 +136,7 @@ def _stratified_result(sigma, sigma_rows=None):
         t1_flat=t[i],
         t2_flat=t[j],
         g2_flat=obj.g2[phi, i, j],
-        sigma=obj.sigma,
+        sigma=obj.sigma if grid_sigma else None,
         phi_raw=obj.phi,
         q=base.Q,
         L=base.L,
@@ -186,6 +186,19 @@ def test_stratified_least_squares_labels_a_sigma_rows_override():
     result = _stratified_result(_UNIT, sigma_rows=0.5)
     assert sigma_source(result, _MODE) == "data"
     assert result.chi_squared > 0.0
+
+
+def test_a_sigma_rows_override_beats_the_placeholder_flag():
+    # No sigma was supplied (the normalised object carries the 0.01 placeholder flag), but
+    # the rows override the grid: the solve divides by 0.5, not by the placeholder.
+    result = _stratified_result(None, sigma_rows=0.5, grid_sigma=False)
+    assert sigma_source(result, _MODE) == "data"
+
+
+def test_placeholder_rows_are_still_the_placeholder():
+    # Repeated angles make the route build one sigma per row from the 0.01 placeholder.
+    result = _stratified_result(None, sigma_rows=0.01, grid_sigma=False)
+    assert sigma_source(result, _MODE) == "default_constant_0.01"
 
 
 def test_sequential_divides_by_one_when_the_object_has_no_sigma():

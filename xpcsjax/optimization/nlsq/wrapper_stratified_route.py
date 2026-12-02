@@ -684,13 +684,18 @@ def run_stratified_ls_route(
             result.device_info["fallback_reason"] = streaming_fallback_reason
 
         # Both evaluators divide by sigma_rows when it is set, else by the stratified
-        # copy's grid sigma; the placeholder flag lives on `data`.
+        # copy's grid sigma. The placeholder flag lives on `data` and describes the grid;
+        # rows count as the placeholder only when they are the placeholder value (repeated
+        # angles build them from it), not when they override it.
+        from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
+
+        is_default = bool(getattr(data, "sigma_is_default", False))
         divisor = getattr(stratified_data, "sigma_rows", None)
         if divisor is None:
             divisor = getattr(stratified_data, "sigma", None)
-        result.device_info["sigma_basis"] = sigma_basis_of(
-            divisor, getattr(data, "sigma_is_default", False)
-        )
+        else:
+            is_default = is_default and bool(np.all(np.asarray(divisor) == _DEFAULT_SIGMA))
+        result.device_info["sigma_basis"] = sigma_basis_of(divisor, is_default)
 
         logger.info("=" * 80)
         logger.info("STRATIFIED LEAST-SQUARES COMPLETE")
