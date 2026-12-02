@@ -1350,9 +1350,22 @@ class NLSQWrapper(NLSQAdapterBase):
             # is already per-angle: take it as given instead of reading it as compact. It wins
             # over per_angle_scaling_initial, which only seeds a compact vector. Compact seeds
             # (what fit_nlsq / fit_nlsq_jax build) never have this length for n_phi > 1.
-            dense_seed = n_phi > 1 and len(validated_params) == 2 * n_phi + len(
-                physical_param_names
-            )
+            _compact_len = 2 + len(physical_param_names)
+            _dense_len = 2 * n_phi + len(physical_param_names)
+            dense_seed = n_phi > 1 and len(validated_params) == _dense_len
+            if (
+                n_phi > 1
+                and resolved_physical is not None
+                and not resolved_physical.is_noop
+                and len(validated_params) not in (_compact_len, _dense_len)
+            ):
+                # With a hold, any other length would be read as compact and mis-slotted.
+                raise ValueError(
+                    f"A held parameter needs a seed of exactly {_compact_len} slots (compact "
+                    f"[contrast, offset, *physical]) or {_dense_len} slots (dense "
+                    f"[contrast x {n_phi} | offset x {n_phi} | *physical] for {n_phi} angles); "
+                    f"got {len(validated_params)}."
+                )
             if (
                 dense_seed
                 and resolved_per_angle_mode == "averaged"
@@ -1490,6 +1503,25 @@ class NLSQWrapper(NLSQAdapterBase):
                         # one shared pair: the intersection of the per-angle bounds
                         contrast_lower, offset_lower = contrast_lower.max(), offset_lower.max()
                         contrast_upper, offset_upper = contrast_upper.min(), offset_upper.min()
+                        for _name, _lo, _hi in (
+                            ("contrast", contrast_lower, contrast_upper),
+                            ("offset", offset_lower, offset_upper),
+                        ):
+                            if _lo >= _hi:
+                                # Empty is invalid; one point would leave a fixed scalar in the
+                                # solve although no slot is held.
+                                raise ValueError(
+                                    f"The per-angle {_name} bounds have no common range for the "
+                                    f"shared 'averaged' pair (intersection [{_lo}, {_hi}]). Give "
+                                    "the angles overlapping ranges or use 'individual' mode."
+                                )
+                        # The mean of per-angle seeds can fall outside the intersection.
+                        validated_params[0] = np.clip(
+                            validated_params[0], contrast_lower, contrast_upper
+                        )
+                        validated_params[1] = np.clip(
+                            validated_params[1], offset_lower, offset_upper
+                        )
                 else:
                     # Extract compact bounds
                     contrast_lower, offset_lower = lower[0], lower[1]

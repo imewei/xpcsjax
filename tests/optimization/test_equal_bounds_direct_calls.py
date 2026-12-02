@@ -417,19 +417,26 @@ class _SolverBoundaryError(Exception):
     """Stops the fit once the standard solver has been handed its inputs."""
 
 
-def _standard_solver_inputs(monkeypatch, *, dense, hold=()):
+def _standard_solver_inputs(
+    monkeypatch, *, dense, hold=(), rows=2, conflicting_override=False, stub_covariance=False
+):
     """Run ``NLSQWrapper.fit`` on two angles up to the solver; return what it receives.
 
     ``dense`` seeds ``[c0, c1, o0, o1, *physical]``, otherwise the compact
     ``[c, o, *physical]``. ``hold`` lists slot names (``c0``/``c1``/``o0``/``o1``/``alpha``)
     held by equal bounds. Returns ``(solver_x0, solver_bounds, seed, lower, upper)`` where the
-    last three are what the caller passed.
+    last three are what the caller passed. ``rows`` sets how many angle rows a dense seed has;
+    ``conflicting_override`` adds a per-angle override that disagrees with the dense seed;
+    ``stub_covariance`` makes the solver return a finite covariance and returns the fit result.
     """
     seen = {}
 
     def spy(self, **kwargs):
         seen["x0"] = np.asarray(kwargs["validated_params"])
         seen["bounds"] = kwargs["nlsq_bounds"]
+        if stub_covariance:
+            n = seen["x0"].size
+            return seen["x0"], np.diag(np.arange(1.0, n + 1) ** 2) * 1e-4, {}, [], "converged"
         raise _SolverBoundaryError
 
     monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
@@ -441,10 +448,10 @@ def _standard_solver_inputs(monkeypatch, *, dense, hold=()):
     physical = np.array([initial[name] for name in _get_param_names(_MODE)[2:]])
     p_lo, p_hi = np.array([100.0, -2.0, -100.0]), np.array([1e5, 2.0, 100.0])
     if dense:
-        x0 = np.concatenate([[0.31, 0.29], [0.81, 0.79], physical])
-        lower = np.concatenate([[0.0] * 2, [0.5] * 2, p_lo])
-        upper = np.concatenate([[1.0] * 2, [1.5] * 2, p_hi])
-        slots = {"c0": 0, "c1": 1, "o0": 2, "o1": 3}
+        x0 = np.concatenate([[0.31, 0.29, 0.30][:rows], [0.81, 0.79, 0.80][:rows], physical])
+        lower = np.concatenate([[0.0] * rows, [0.5] * rows, p_lo])
+        upper = np.concatenate([[1.0] * rows, [1.5] * rows, p_hi])
+        slots = {"c0": 0, "c1": 1, "o0": rows, "o1": rows + 1}
     else:
         x0 = np.concatenate([[0.3, 0.8], physical])
         lower = np.concatenate([[0.0, 0.5], p_lo])
@@ -453,22 +460,28 @@ def _standard_solver_inputs(monkeypatch, *, dense, hold=()):
     slots["alpha"] = x0.size - 2
     for name in hold:
         x0[slots[name]] = lower[slots[name]] = upper[slots[name]] = x0[slots[name]]
+    if conflicting_override:
+        scaling = {"contrast": [0.55, 0.45], "offset": [1.25, 1.35]}
     obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    fit = NLSQWrapper(enable_recovery=False).fit
+    args = (obj, config, x0, (lower, upper))
+    kwargs = {"analysis_mode": _MODE, "per_angle_scaling_initial": scaling}
+    if stub_covariance:
+        return fit(*args, **kwargs), seen, x0
     with pytest.raises(_SolverBoundaryError):
-        NLSQWrapper(enable_recovery=False).fit(
-            obj,
-            config,
-            x0,
-            (lower, upper),
-            analysis_mode=_MODE,
-            per_angle_scaling_initial=scaling,
-        )
+        fit(*args, **kwargs)
     return seen["x0"], seen["bounds"], x0, lower, upper
 
 
-def test_standard_route_hands_a_dense_seed_to_the_solver_unchanged(monkeypatch):
+@pytest.mark.parametrize("conflicting_override", [False, True], ids=["plain", "override"])
+def test_standard_route_hands_a_dense_seed_to_the_solver_unchanged(
+    conflicting_override, monkeypatch
+):
     # [c0, c1, o0, o1, D0, alpha, D_offset]: 7 slots in, the same 7 slots and bounds out (#122).
-    solver_x0, (lo, hi), x0, lower, upper = _standard_solver_inputs(monkeypatch, dense=True)
+    # A per-angle override only seeds a compact vector; it must not move a dense seed.
+    solver_x0, (lo, hi), x0, lower, upper = _standard_solver_inputs(
+        monkeypatch, dense=True, conflicting_override=conflicting_override
+    )
 
     assert solver_x0.size == 2 * 2 + _N_PHYSICAL
     np.testing.assert_array_equal(solver_x0, x0)
@@ -501,7 +514,7 @@ def test_standard_route_strips_exactly_the_held_slots_of_a_dense_seed(hold, monk
 
 
 def test_standard_route_compact_hold_still_strips_the_expanded_slots(monkeypatch):
-    # A compact contrast hold holds that contrast on every angle.
+    # A compact alpha hold strips that physical slot; the head is still expanded per angle.
     solver_x0, _, x0, *_ = _standard_solver_inputs(monkeypatch, dense=False, hold=("alpha",))
 
     np.testing.assert_array_equal(
@@ -538,8 +551,13 @@ def test_standard_route_dense_hold_matches_the_compact_hold(monkeypatch):
     assert np.all(np.asarray(dense.uncertainties)[:2] == 0.0)
 
 
-def _laminar_dense_call(monkeypatch, *, hold_first_contrast):
-    """Laminar flow on three angles resolves to ``averaged``; hand it a dense seed."""
+def _laminar_dense_call(
+    monkeypatch, *, hold_first_contrast, contrast_bounds=None, contrast_seed=None
+):
+    """Laminar flow on three angles resolves to ``averaged``; hand it a dense seed.
+
+    ``contrast_bounds`` is ``(lower[3], upper[3])`` and ``contrast_seed`` the three seeds.
+    """
     seen = {}
 
     def spy(self, **kwargs):
@@ -559,6 +577,10 @@ def _laminar_dense_call(monkeypatch, *, hold_first_contrast):
     x0 = np.concatenate([[0.30, 0.31, 0.29], [0.80, 0.81, 0.79], physical])
     lower = np.concatenate([[0.0, 0.1, 0.2], [0.5, 0.6, 0.4], np.full(n_p, -1e5)])
     upper = np.concatenate([[1.0, 0.9, 0.8], [1.5, 1.4, 1.6], np.full(n_p, 1e5)])
+    if contrast_bounds is not None:
+        lower[:3], upper[:3] = contrast_bounds
+    if contrast_seed is not None:
+        x0[:3] = contrast_seed
     if hold_first_contrast:
         lower[0] = upper[0] = x0[0]
     obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
@@ -605,3 +627,62 @@ def test_standard_route_dense_seed_without_bounds_holds_a_configured_fixed_param
     assert result.parameters.size == 2 * 2 + _N_PHYSICAL
     assert result.parameters[index] == _HELD
     assert result.uncertainties[index] == 0.0
+
+
+# --- review of #130: averaged collapse, layout guard, covariance placement -----
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper"),
+    [
+        pytest.param([0.0, 0.6, 0.0], [0.4, 1.0, 1.0], id="empty"),
+        pytest.param([0.0, 0.4, 0.0], [0.4, 1.0, 1.0], id="single-point"),
+    ],
+)
+def test_averaged_mode_refuses_per_angle_bounds_without_a_common_range(lower, upper, monkeypatch):
+    # The shared pair is bounded by the intersection; empty is invalid and a single point would
+    # leave a fixed scalar in the solve although no slot is held.
+    with pytest.raises(ValueError, match=r"contrast.*no common range"):
+        _laminar_dense_call(
+            monkeypatch,
+            hold_first_contrast=False,
+            contrast_bounds=(lower, upper),
+            contrast_seed=[0.1, 0.5, 0.3] if lower[1] == 0.4 else [0.1, 0.7, 0.3],
+        )
+
+
+def test_averaged_mode_clips_the_mean_seed_into_the_shared_interval(monkeypatch):
+    # Each seed is feasible for its own angle; their mean (0.267) is below the shared lower 0.6.
+    seen, *_ = _laminar_dense_call(
+        monkeypatch,
+        hold_first_contrast=False,
+        contrast_bounds=([0.0, 0.6, 0.0], [0.7, 1.0, 1.0]),
+        contrast_seed=[0.1, 0.6, 0.1],
+    )
+
+    np.testing.assert_array_equal(seen["bounds"][0][0], 0.6)
+    np.testing.assert_array_equal(seen["bounds"][1][0], 0.7)
+    assert seen["x0"][0] == 0.6
+
+
+def test_standard_route_refuses_a_held_seed_that_is_neither_compact_nor_dense(monkeypatch):
+    # Two angles: compact is 5 slots, dense 7. A 9-slot seed (three angle rows) with a held
+    # physical slot used to be read as compact and slotted wrongly.
+    with pytest.raises(ValueError, match=r"exactly 5 slots .*compact.* or 7 slots .*dense"):
+        _standard_solver_inputs(monkeypatch, dense=True, hold=("alpha",), rows=3)
+
+
+def test_standard_route_dense_mixed_hold_places_the_covariance_on_the_free_slots(monkeypatch):
+    # Hold c0 (head) and alpha (tail); the solver sees 5 slots and returns a finite covariance.
+    result, seen, x0 = _standard_solver_inputs(
+        monkeypatch, dense=True, hold=("c0", "alpha"), stub_covariance=True
+    )
+
+    assert seen["x0"].size == x0.size - 2
+    unc = np.asarray(result.uncertainties)
+    held = np.array([True, False, False, False, False, True, False])
+    assert np.all(unc[held] == 0.0)
+    free = unc[~held]
+    assert np.all(np.isfinite(free)) and np.all(free > 0.0)
+    # the stub variances are 1:4:9:16:25, so the free slots keep their order
+    np.testing.assert_allclose(free / free[0], np.arange(1.0, 6.0))
