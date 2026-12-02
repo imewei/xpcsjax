@@ -23,6 +23,16 @@ the rendered documentation.
   `streaming_diagnostics["result_step_chunking"]`: `"stratified"` when the
   original stratification was reused, `"single_chunk"` otherwise. The
   stratified-LS solve still slices such rows sequentially.
+- **The `LARGE` strategy of `NLSQWrapper` works with `enable_recovery=False`**
+  (#106). It passed `full_output=True` to `curve_fit_large`, which raises on the
+  chunked path and returns five values in memory, so the large tier always failed
+  and the problem was solved in memory by the `standard` tier. It now takes
+  `(popt, pcov)`. Chunks NLSQ leaves out of a chunked fit are reported as
+  `info["dropped_chunks"]` on this path too, and by `LargeDatasetExecutor`, which
+  returns `"partial"` instead of `"converged"` for them (#102). The
+  `two_component` `NLSQWrapper` large tier cannot drop chunks: its residual is not
+  pointwise over `xdata`, so NLSQ refuses to chunk it and the wrapper moves to the
+  in-memory tier; a test pins that.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
