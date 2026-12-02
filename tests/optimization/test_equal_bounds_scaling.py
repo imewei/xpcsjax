@@ -501,3 +501,55 @@ def test_two_component_held_fit_matches_an_independent_chi_squared():
         )
         ssr += float(np.sum(np.asarray(r) ** 2))
     np.testing.assert_allclose(ssr, result.chi_squared, rtol=1e-6)
+
+
+# --- no hold: a CMA-ES backend failure returns what main returned ---------------------
+
+
+def _cmaes_backend_fails(monkeypatch):
+    from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESWrapper
+
+    def _boom(self, *_a, **_k):
+        raise RuntimeError("backend failed")
+
+    monkeypatch.setattr(CMAESWrapper, "fit", _boom)
+
+
+@pytest.mark.parametrize(
+    ("per_angle_mode", "n_expected"),
+    [("constant", 7), ("individual", 2 * 2 + 7)],
+)
+def test_cmaes_failure_without_a_hold_returns_the_live_vector(
+    monkeypatch, per_angle_mode, n_expected
+):
+    _cmaes_backend_fails(monkeypatch)
+
+    result = _fit(
+        "laminar_flow",
+        2,
+        "contrast",
+        per_angle_mode,
+        held=False,
+        cmaes={"enable": True, "max_generations": 2, "population_size": 8},
+    )
+
+    assert result.convergence_status == "failed"
+    # The vector the backend was handed after the mode's layout change: what main returned.
+    assert len(result.parameters) == n_expected
+
+
+def test_cmaes_failure_with_a_hold_returns_the_held_value_in_the_live_vector(monkeypatch):
+    _cmaes_backend_fails(monkeypatch)
+
+    result = _fit(
+        "laminar_flow",
+        2,
+        "contrast",
+        "individual",
+        cmaes={"enable": True, "max_generations": 2, "population_size": 8},
+    )
+
+    assert result.convergence_status == "failed"
+    contrast, _, contrast_unc, _ = _head(result, "laminar_flow")
+    assert np.all(contrast == _HELD["contrast"])
+    assert np.all(contrast_unc == 0.0)

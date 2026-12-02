@@ -1772,6 +1772,17 @@ def fit_nlsq_multistart(
     return result
 
 
+def _cmaes_live_vector(
+    x0: np.ndarray, full_values: np.ndarray | None, free_mask: np.ndarray | None
+) -> np.ndarray:
+    """Return the vector a failed CMA-ES run reports: the live ``x0``, held slots put back."""
+    if free_mask is None or full_values is None:
+        return x0
+    from xpcsjax.optimization.nlsq.parameter_utils import restore_by_mask_numpy
+
+    return restore_by_mask_numpy(x0, full_values, free_mask)
+
+
 def _cmaes_failed_result(
     x0: np.ndarray,
     execution_time: float,
@@ -2010,7 +2021,7 @@ def fit_nlsq_cmaes(
             scaling_upper=np.array([b["max"] for b in _scaling_cfg]),
         )
     _cmaes_free_mask = None  # over the whole optimizer vector, True where free
-    _x0_full = x0  # the caller's vector, before any held slot is stripped
+    _cmaes_full_values = None
 
     # Prepare data arrays for CMA-ES
     # Need to build model function and flatten data
@@ -3081,11 +3092,21 @@ def fit_nlsq_cmaes(
             raise
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
-        return _cmaes_failed_result(_x0_full, execution_time, e, _held_physical)
+        return _cmaes_failed_result(
+            _cmaes_live_vector(x0, _cmaes_full_values, _cmaes_free_mask),
+            execution_time,
+            e,
+            _held_physical,
+        )
     except (RuntimeError, TypeError, OSError, MemoryError) as e:
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
-        return _cmaes_failed_result(_x0_full, execution_time, e, _held_physical)
+        return _cmaes_failed_result(
+            _cmaes_live_vector(x0, _cmaes_full_values, _cmaes_free_mask),
+            execution_time,
+            e,
+            _held_physical,
+        )
     else:
         # Result construction below is intentionally OUTSIDE the except clauses
         # above: a ValueError raised here (e.g. OptimizationResult.__post_init__
