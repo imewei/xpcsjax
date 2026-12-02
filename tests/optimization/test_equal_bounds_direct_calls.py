@@ -47,7 +47,7 @@ _ROUTES = {
 }
 
 
-def _direct_fit(route, monkeypatch, *, held):
+def _direct_fit(route, monkeypatch, *, held, omit_bounds=False):
     """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``."""
     n_phi, extra = _ROUTES[route]
     optimization = {"max_iterations": 3, **(extra or {})}
@@ -74,10 +74,21 @@ def _direct_fit(route, monkeypatch, *, held):
         obj,
         config,
         x0,
-        (lower, upper),
+        None if omit_bounds else (lower, upper),
         analysis_mode=_MODE,
         per_angle_scaling_initial=scaling,
     )
+
+
+@pytest.mark.parametrize("route", ["standard", "out_of_core", "sequential"])
+def test_direct_call_without_bounds_holds_a_configured_fixed_parameter(route, monkeypatch):
+    # The config's nominal alpha bounds are unequal; only fixed_parameters holds it.
+    result = _direct_fit(route, monkeypatch, held=False, omit_bounds=True)
+
+    index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
+    assert result.convergence_status != "failed"
+    assert result.parameters[index] == _HELD
+    assert result.uncertainties[index] == 0.0
 
 
 @pytest.mark.parametrize("route", list(_ROUTES))

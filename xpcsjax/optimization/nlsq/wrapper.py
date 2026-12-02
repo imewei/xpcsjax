@@ -915,6 +915,27 @@ class NLSQWrapper(NLSQAdapterBase):
             resolved_physical = resolve_physical_for_direct_call(
                 config, analysis_mode, initial_params, bounds
             )
+        if (
+            bounds is None
+            and resolved_physical is not None
+            and not resolved_physical.is_noop
+            and resolved_physical.head_lower is not None
+            and resolved_physical.head_upper is not None
+            and np.asarray(initial_params).size
+            == resolved_physical.head_lower.size + len(resolved_physical.physical_names)
+        ):
+            # Something is held and the caller gave no bounds: the solvers would load the
+            # config's nominal ones (or run unbounded), which know nothing of
+            # fixed_parameters / active_parameters. Materialise the resolved bounds.
+            _rp = resolved_physical
+            bounds = (
+                np.concatenate(
+                    [_rp.head_lower, np.where(_rp.free_mask, _rp.lower_full, _rp.values_full)]
+                ),
+                np.concatenate(
+                    [_rp.head_upper, np.where(_rp.free_mask, _rp.upper_full, _rp.values_full)]
+                ),
+            )
         if resolved_physical is not None:
             # A held value is never reparameterised: the round trip rounds it,
             # and the solve would then run on the rounded value.
