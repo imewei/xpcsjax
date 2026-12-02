@@ -221,3 +221,62 @@ def test_two_component_stratified_ls_skips_the_layers_that_need_every_scaling_sl
     assert result.nlsq_diagnostics["execute_layers_status"] == "skipped_held_scaling"
     assert result.nlsq_diagnostics["hierarchical_active"] is False
     assert np.all(np.asarray(result.parameters)[3:6] == _TC_HELD["offset"])
+
+
+# --- laminar_flow, hybrid streaming route ---------------------------------------------------
+
+
+def _hybrid_fit(monkeypatch, which, per_angle_mode, *, held=True, n_phi=3, spy=None):
+    """One public laminar_flow fit that really reaches the streaming solver (1.2M tiled rows)."""
+    import copy
+
+    from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
+
+    from tests.optimization import test_fixed_parameters_integration as laminar
+
+    data, config = laminar._hybrid_streaming_fake_stratify_and_config(
+        monkeypatch=monkeypatch, per_angle_mode=per_angle_mode, n_phi=n_phi, fixed_parameters={}
+    )
+    if held:
+        raw = copy.deepcopy(config.config)
+        value = _HELD[which]
+        space = raw.setdefault("parameter_space", {})
+        space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
+        config = ConfigManager(config_override=raw)
+    if spy is not None:
+        original = AdaptiveHybridStreamingOptimizer.fit
+
+        def recording_fit(self, *args, **kwargs):
+            spy.append(kwargs)
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(AdaptiveHybridStreamingOptimizer, "fit", recording_fit)
+    result = fit_nlsq_jax(data, config, use_adapter=False)
+    assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
+    return result
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize("per_angle_mode", ["individual", "averaged", "constant"])
+def test_hybrid_streaming_holds_the_scaling_value(monkeypatch, per_angle_mode, which):
+    n_phi = 3
+    seen: list = []
+    held = _hybrid_fit(monkeypatch, which, per_angle_mode, spy=seen)
+    free = _hybrid_fit(monkeypatch, which, per_angle_mode, held=False)
+
+    contrast, offset, contrast_unc, offset_unc = _head(held, "laminar_flow")
+    value, unc = (contrast, contrast_unc) if which == "contrast" else (offset, offset_unc)
+    assert np.all(value == _HELD[which])
+    assert np.all(unc == 0.0)
+    other = offset if which == "contrast" else contrast
+    assert np.all(np.isfinite(other))
+
+    # The solver never saw the held slots: a held slot is not a parameter.
+    n_solver = {"individual": 2 * n_phi - n_phi + 7, "averaged": 2 - 1 + 7, "constant": 7}
+    assert len(seen[0]["p0"]) == n_solver[per_angle_mode]
+    if per_angle_mode == "individual":
+        # This fixture's unweighted (sigma None) per-point residual is masked to zero off the
+        # whitened route, so chi^2 and the DOF read back from it say nothing here.
+        return
+    # The expanded constrained model of averaged counts n_phi parameters for its shared slot.
+    assert round(_dof(held) - _dof(free)) == {"averaged": n_phi, "constant": 0}[per_angle_mode]

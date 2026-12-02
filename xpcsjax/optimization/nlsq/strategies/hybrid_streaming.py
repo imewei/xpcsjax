@@ -33,8 +33,10 @@ from xpcsjax.optimization.nlsq.hierarchical import (
 )
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
+    held_dense_head,
     restore_by_mask_jax,
     restore_by_mask_numpy,
+    shared_head_hold,
     strip_by_mask,
 )
 from xpcsjax.optimization.nlsq.parameter_utils import (
@@ -537,15 +539,6 @@ def fit_with_stratified_hybrid_streaming(
     callback and reported only if it observed something; a frozen scaling builds
     no monitor.
     """
-    from xpcsjax.optimization.nlsq.parameter_utils import (
-        reject_held_scaling,
-        reject_held_scaling_in_bounds,
-    )
-
-    reject_held_scaling(resolved_physical, "hybrid streaming route")
-    reject_held_scaling_in_bounds(
-        bounds, len(initial_params), len(physical_param_names), "hybrid streaming route"
-    )
     if not HYBRID_STREAMING_AVAILABLE:
         raise RuntimeError(
             "AdaptiveHybridStreamingOptimizer not available. "
@@ -777,6 +770,45 @@ def fit_with_stratified_hybrid_streaming(
     enable_group_variance_regularization = layer_setup.enable_group_variance_regularization
     group_variance_lambda = layer_setup.group_variance_lambda
     anti_degeneracy_components = layer_setup.anti_degeneracy_components
+
+    # Held scaling slots (equal bounds), per resolved per-angle mode:
+    #   individual -> strip the slot from the solver vector (like a held physical slot);
+    #   averaged   -> the shared pair is held only if every angle holds it at one value;
+    #   constant   -> the frozen quantile value is overwritten (no vector change).
+    # The layers that index the per-angle head (L2/L3/L4, group variance) are skipped while a
+    # head slot is stripped: they would address the wrong entries of the reduced vector.
+    _head_free_mask: np.ndarray | None = None  # over the head slots of the solver vector
+    _head_values: np.ndarray | None = None
+    _n_held_expanded = 0  # parameters of the expanded constrained model that are held
+    _dense_hold = held_dense_head(bounds, n_phi, n_physical) if per_angle_scaling else None
+    if _dense_hold is not None:
+        _held, _held_values = _dense_hold
+        if use_fixed_scaling:
+            assert fixed_contrast_per_angle is not None and fixed_offset_per_angle is not None
+            fixed_contrast_per_angle = np.where(
+                _held[:n_phi], _held_values[:n_phi], fixed_contrast_per_angle
+            )
+            fixed_offset_per_angle = np.where(
+                _held[n_phi:], _held_values[n_phi:], fixed_offset_per_angle
+            )
+            fixed_contrast_jax = jnp.asarray(fixed_contrast_per_angle)
+            fixed_offset_jax = jnp.asarray(fixed_offset_per_angle)
+        elif use_constant:  # the shared [contrast, offset] pair
+            _head_free_mask, _head_values = shared_head_hold(_held, _held_values, n_phi)
+            _head_values = np.where(_head_free_mask, 0.0, _head_values)
+            _n_held_expanded = n_phi * int((~_head_free_mask).sum())
+        else:
+            _head_free_mask, _head_values = ~_held, _held_values
+            _n_held_expanded = int(_held.sum())
+    if _head_free_mask is not None and _head_free_mask.all():
+        _head_free_mask = _head_values = None
+    if _head_free_mask is not None:
+        hierarchical_optimizer = adaptive_regularizer = gradient_monitor = None
+        enable_group_variance_regularization = False
+        logger.info(
+            f"{int((~_head_free_mask).sum())} held scaling slot(s): layers 2-4 are skipped "
+            "(they address the full per-angle layout)"
+        )
     # ===================================================================== #
     if enable_group_variance_regularization and group_variance_indices_raw is None:
         if is_laminar_flow and per_angle_scaling and n_phi > 3:
@@ -1207,6 +1239,7 @@ def fit_with_stratified_hybrid_streaming(
         hierarchical_optimizer is not None
         and anti_degeneracy_components.get("hierarchical_optimizer") is not None
         and ad_config.get("enable", True)
+        and _head_free_mask is None
     )
     # Track params for fitting
     fit_initial_params, fit_bounds = forward_transform_per_angle_params(
@@ -1267,11 +1300,39 @@ def fit_with_stratified_hybrid_streaming(
             f"{len(fit_initial_params)} params"
         )
 
+    # Held head slots leave the solver vector too: the head is what precedes the physical tail.
+    if _head_free_mask is not None and _head_values is not None:
+        _n_head_now = len(fit_initial_params) - _n_phys_free
+        assert _n_head_now == _head_free_mask.size, (_n_head_now, _head_free_mask.size)
+        _head_full = np.array(fit_initial_params[:_n_head_now], dtype=np.float64)
+        _head_full[~_head_free_mask] = _head_values[~_head_free_mask]
+        fit_initial_params = np.concatenate(
+            [strip_by_mask(_head_full, _head_free_mask), fit_initial_params[_n_head_now:]]
+        )
+        if fit_bounds is not None:
+            fit_bounds = (
+                np.concatenate(
+                    [
+                        strip_by_mask(fit_bounds[0][:_n_head_now], _head_free_mask),
+                        fit_bounds[0][_n_head_now:],
+                    ]
+                ),
+                np.concatenate(
+                    [
+                        strip_by_mask(fit_bounds[1][:_n_head_now], _head_free_mask),
+                        fit_bounds[1][_n_head_now:],
+                    ]
+                ),
+            )
+
     # The optimized pair gets the widest per-angle bounds, not the first angle's.
     if whitened_route and not use_fixed_scaling and fit_bounds is not None:
         assert bounds is not None
-        fit_bounds[0][:2] = bounds[0][:n_phi].min(), bounds[0][n_phi : 2 * n_phi].min()
-        fit_bounds[1][:2] = bounds[1][:n_phi].max(), bounds[1][n_phi : 2 * n_phi].max()
+        _pair_free = np.ones(2, dtype=bool) if _head_free_mask is None else _head_free_mask
+        for _slot, _k in enumerate(np.flatnonzero(_pair_free)):
+            _blk = slice(_k * n_phi, (_k + 1) * n_phi)
+            fit_bounds[0][_slot] = bounds[0][_blk].min()
+            fit_bounds[1][_slot] = bounds[1][_blk].max()
 
     # Phase 6: per-angle scaling uses the standard pointwise model on all resolved modes.
     active_model_fn: Callable[..., Any] = model_fn_pointwise
@@ -1287,10 +1348,14 @@ def fit_with_stratified_hybrid_streaming(
     # parameters are fixed this is exactly `model_fn_pointwise` itself, so
     # every call site is byte-identical to the pre-fix behavior.
     _solver_model_fn: Callable[..., Any]
-    if _phys_free_mask is not None:
-        assert _fixed_physical_full is not None
+    if _phys_free_mask is not None or _head_free_mask is not None:
         _base_model_fn = active_model_fn
-        _fixed_physical_tail = _fixed_physical_full
+        _fixed_physical_tail = (
+            _fixed_physical_full if _fixed_physical_full is not None else np.zeros(n_physical)
+        )
+        _phys_mask_closure = (
+            _phys_free_mask if _phys_free_mask is not None else np.ones(n_physical, dtype=bool)
+        )
         _n_phys_free_closure = _n_phys_free
         _n_reduced_expected = len(fit_initial_params)
 
@@ -1311,10 +1376,12 @@ def fit_with_stratified_hybrid_streaming(
                 )
             n_prefix = free_arr.shape[0] - _n_phys_free_closure
             full_physical = restore_by_mask_jax(
-                free_arr[n_prefix:], _fixed_physical_tail, _phys_free_mask
+                free_arr[n_prefix:], _fixed_physical_tail, _phys_mask_closure
             )
-            full_params = jnp.concatenate([free_arr[:n_prefix], full_physical])
-            return _base_model_fn(x_batch, *full_params)
+            head = free_arr[:n_prefix]
+            if _head_free_mask is not None and _head_values is not None:
+                head = restore_by_mask_jax(head, _head_values, _head_free_mask)
+            return _base_model_fn(x_batch, *jnp.concatenate([head, full_physical]))
 
         active_model_fn = _solver_model_fn
 
@@ -1325,7 +1392,7 @@ def fit_with_stratified_hybrid_streaming(
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
         if fit_bounds is not None:
             fit_initial_params = np.clip(fit_initial_params, *fit_bounds)
-        if use_averaged_scaling:
+        if use_averaged_scaling and _head_free_mask is None:
             fit_initial_params, used_least_squares_start = whitened.averaged_scaling_start(
                 active_model_fn,
                 x_data,
@@ -1607,7 +1674,11 @@ def fit_with_stratified_hybrid_streaming(
         # The unprojected vector: projection turns an infinity into a bound.
         whitened.check_streaming_result(raw, start_cost, end_cost)
         # One count for the covariance here and the wrapper's reduced chi-squared.
-        n_params_effective = 2 * n_phi + _n_phys_free if use_averaged_scaling else len(result["x"])
+        n_params_effective = (
+            2 * n_phi + _n_phys_free - _n_held_expanded
+            if use_averaged_scaling
+            else len(result["x"])
+        )
         # NLSQ's covariance counts input rows; replace it before it is finalized.
         result["pcov"], covariance_unknown_reason = whitened.data_covariance(
             active_model_fn,
@@ -1657,25 +1728,35 @@ def fit_with_stratified_hybrid_streaming(
     # ``result.get("pcov", None)`` rather than a pre-extracted local. Fixed
     # slots get a zero row/column (exact-zero uncertainty invariant), not an
     # approximated small variance.
-    if _phys_free_mask is not None:
-        assert _fixed_physical_full is not None
+    if _phys_free_mask is not None or _head_free_mask is not None:
         n_prefix = len(popt) - _n_phys_free
-        full_physical = restore_by_mask_numpy(
-            popt[n_prefix:], _fixed_physical_full, _phys_free_mask
+        _phys_mask_full = (
+            _phys_free_mask if _phys_free_mask is not None else np.ones(n_physical, dtype=bool)
         )
-        popt = np.concatenate([popt[:n_prefix], full_physical])
+        head_free_idx = list(range(n_prefix))
+        head_full = popt[:n_prefix]
+        if _head_free_mask is not None and _head_values is not None:
+            head_full = restore_by_mask_numpy(head_full, _head_values, _head_free_mask)
+            head_free_idx = [int(i) for i in np.flatnonzero(_head_free_mask)]
+        n_head_full = len(head_full)
+        full_physical = (
+            restore_by_mask_numpy(popt[n_prefix:], _fixed_physical_full, _phys_free_mask)
+            if _phys_free_mask is not None and _fixed_physical_full is not None
+            else popt[n_prefix:]
+        )
+        popt = np.concatenate([head_full, full_physical])
         _pcov_reduced = result.get("pcov", None)
         if _pcov_reduced is not None and _pcov_reduced.shape[0] == n_prefix + _n_phys_free:
-            n_full = n_prefix + n_physical
+            n_full = n_head_full + n_physical
             full_cov = np.zeros((n_full, n_full))
-            free_idx = list(range(n_prefix)) + [
-                n_prefix + i for i, free in enumerate(_phys_free_mask) if free
+            free_idx = head_free_idx + [
+                n_head_full + i for i, free in enumerate(_phys_mask_full) if free
             ]
             full_cov[np.ix_(free_idx, free_idx)] = np.asarray(_pcov_reduced)
             result["pcov"] = full_cov
         elif _pcov_reduced is not None:
             logger.warning(
-                "Fixed physical parameters active but result['pcov'] shape "
+                "Fixed or held parameters active but result['pcov'] shape "
                 f"{_pcov_reduced.shape} does not match the expected reduced "
                 f"size ({n_prefix + _n_phys_free}, {n_prefix + _n_phys_free}); "
                 "leaving it unexpanded (downstream shape-mismatch fallback "
@@ -1820,6 +1901,7 @@ def fit_with_stratified_hybrid_streaming(
         "method": "adaptive_hybrid_streaming",
         "hybrid_streaming_diagnostics": diagnostics,
         "covariance_is_placeholder": covariance_is_placeholder_final,
+        "n_held_scaling": _n_held_expanded,  # held scaling slots are not parameters in the DOF
     }
     if whitened_route:
         info["whitened"] = True

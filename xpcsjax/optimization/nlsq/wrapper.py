@@ -962,14 +962,6 @@ class NLSQWrapper(NLSQAdapterBase):
             f"Strategy selection: {strategy_decision.strategy.value} ({strategy_decision.reason})"
         )
 
-        # Two routes cannot hold a contrast/offset value: refuse before any data preparation
-        # (the guards at the routes themselves stay as a backstop).
-        if resolved_physical is not None and resolved_physical.has_held_scaling:
-            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
-
-            if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
-                reject_held_scaling(resolved_physical, "hybrid streaming route")
-
         # Handle HYBRID_STREAMING (extreme scale - index array > 75% RAM)
         if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
             if not HYBRID_STREAMING_AVAILABLE:
@@ -4105,9 +4097,6 @@ class NLSQWrapper(NLSQAdapterBase):
         resolved_physical: ResolvedPhysicalParameters | None = None,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets."""
-        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
-
-        reject_held_scaling(resolved_physical, "hybrid streaming route")
         return fit_with_stratified_hybrid_streaming(
             stratified_data=stratified_data,
             per_angle_scaling=per_angle_scaling,

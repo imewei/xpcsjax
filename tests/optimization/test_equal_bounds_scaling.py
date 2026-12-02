@@ -191,29 +191,6 @@ def test_sequential_route_holds_the_scaling_value():
     assert np.all(contrast_unc == 0.0)
 
 
-# --- the two routes that cannot hold: one named error, before any data preparation ---
-
-
-def _no_data_preparation(monkeypatch):
-    def _boom(*_a, **_k):
-        raise AssertionError("the route refused too late: data preparation already started")
-
-    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", _boom)
-
-
-def test_homodyne_hybrid_streaming_names_the_unsupported_route(monkeypatch):
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-
-    _force_route(monkeypatch, NLSQStrategy.HYBRID_STREAMING)
-    _no_data_preparation(monkeypatch)
-
-    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
-        _fit("static_anisotropic", 2, "offset")
-
-    assert raised.value.names == ["offset"]
-    assert "hybrid streaming" in raised.value.route
-
-
 def _held_two_component(extra_nlsq=None):
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
@@ -577,34 +554,6 @@ def test_two_component_cmaes_warmstart_auto_skip_counts_free_parameters_only(mon
 # --- direct calls to the strategy functions refuse before any preparation ---------------
 
 
-def _held_resolved():
-    from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
-
-    return ResolvedPhysicalParameters(
-        physical_names=["D0"],
-        values_full=np.array([1.0]),
-        lower_full=np.array([0.0]),
-        upper_full=np.array([2.0]),
-        free_mask=np.array([True]),
-        head_lower=np.array([0.1, 0.9]),
-        head_upper=np.array([0.5, 0.9]),
-    )
-
-
-def test_homodyne_strategy_functions_refuse_a_held_scaling_value_up_front():
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
-        fit_with_stratified_hybrid_streaming,
-    )
-
-    # None for the data: a guard placed after preparation would fail with a TypeError.
-    for fn, route in ((fit_with_stratified_hybrid_streaming, "hybrid streaming"),):
-        with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
-            fn(None, True, ["D0"], np.zeros(3), None, None, resolved_physical=_held_resolved())
-        assert raised.value.names == ["offset"]
-        assert route in raised.value.route
-
-
 def test_heterodyne_hybrid_streaming_function_refuses_a_held_scaling_value_up_front():
     from xpcsjax.core import HeterodyneModel
     from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
@@ -639,34 +588,3 @@ def test_out_of_core_held_scaling_uncertainty_is_zero_on_a_placeholder_covarianc
     assert np.all(offset == _HELD["offset"])
     assert np.all(offset_unc == 0.0)  # held: exactly zero even with no covariance
     assert np.all(np.isnan(contrast_unc))  # free: unknown
-
-
-@pytest.mark.parametrize(
-    ("lower", "upper", "names"),
-    [
-        pytest.param([0.3, 0.5, 0.0], [0.3, 1.5, 2.0], ["contrast"], id="compact-contrast"),
-        pytest.param([0.1, 0.9, 0.0], [0.5, 0.9, 2.0], ["offset"], id="compact-offset"),
-    ],
-)
-def test_homodyne_strategy_functions_refuse_equal_scaling_bounds_given_alone(lower, upper, names):
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
-        fit_with_stratified_hybrid_streaming,
-    )
-
-    bounds = (np.array(lower), np.array(upper))
-    # No resolved metadata: the equal bounds themselves are the only sign of the hold.
-    for fn in (fit_with_stratified_hybrid_streaming,):
-        with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
-            fn(None, True, ["D0"], np.zeros(3), bounds, None)
-        assert raised.value.names == names
-
-
-def test_homodyne_strategy_functions_accept_unequal_scaling_bounds_up_front():
-    from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_in_bounds
-
-    bounds = (np.array([0.1, 0.5, 0.0]), np.array([0.5, 1.5, 2.0]))
-    reject_held_scaling_in_bounds(bounds, 3, 1, "hybrid streaming route")  # no raise
-    reject_held_scaling_in_bounds(None, 3, 1, "hybrid streaming route")
-    # A vector shorter than the bounds (physical slots already stripped) is not misread.
-    reject_held_scaling_in_bounds(bounds, 2, 1, "hybrid streaming route")

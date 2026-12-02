@@ -479,6 +479,12 @@ def run_stratified_ls_route(
                     )
                 if _hs_n_params_effective is None and _hs_n_fixed_physical > 0:
                     _hs_n_params_effective = len(popt) - _hs_n_fixed_physical
+                # A held contrast/offset is not a degree of freedom either.
+                _hs_n_held = int(info.get("n_held_scaling", 0))
+                if _hs_n_held:
+                    if _hs_n_params_effective is None:
+                        _hs_n_params_effective = len(popt) - _hs_n_fixed_physical
+                    _hs_n_params_effective -= _hs_n_held
 
                 # Create result
                 result = wrapper._create_fit_result(
