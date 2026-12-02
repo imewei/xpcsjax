@@ -114,6 +114,23 @@ the rendered documentation.
   commands still work; `pytest-qt` moved to the `dev` extra. The system check
   now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
   either is installed but fails to load (for example without libEGL).
+- **`NLSQWrapper.fit` (standard direct route) takes a dense per-angle seed as given**
+  (#122). A seed `[contrast x n_phi | offset x n_phi | *physical]` with its bounds was
+  read as compact (the second contrast became the offset, the offsets joined the physical
+  tail). In `individual` per-angle mode (and the static modes) the vector and bounds now
+  reach the solver unchanged, and held slots (equal bounds, `fixed_parameters`,
+  `active_parameters`) are stripped from the dense layout like from a compact one. In
+  `averaged` mode (`auto` picks it from a configurable threshold, 3 angles by default;
+  an explicit `averaged` is honoured with any number of angles) the head collapses to
+  one shared pair: the mean of the seeds, clipped into the intersection of the
+  per-angle bounds. An empty or single-point intersection raises a `ValueError`. In
+  `constant` mode the scaling keeps its quantile-frozen value, with equal-bounds holds
+  applied. A seed that is neither compact nor dense, together with a held parameter,
+  raises a `ValueError` naming both expected lengths (it used to be read as compact).
+  The `ValueError` that #119 added for a dense seed with a hold is gone. Compact seeds,
+  which `fit_nlsq` and `fit_nlsq_jax` build, are unchanged. The one refusal left for a
+  dense seed: a held contrast/offset slot in `averaged` mode, where the angles share one
+  pair.
 - **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
   (#98, #104) of `chunk_size` rows, for `laminar_flow` and `two_component` alike.
   The objective and its derivatives equal the previous ones apart from rounding (the

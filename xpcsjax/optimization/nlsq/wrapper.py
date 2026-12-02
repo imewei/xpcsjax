@@ -1350,20 +1350,39 @@ class NLSQWrapper(NLSQAdapterBase):
         if per_angle_scaling:
             n_phi = n_phi_unique
 
-            # shortcut: the expansion below reads only the compact layout (same as main), so a
-            # dense seed is misread; with a hold the reduction then keeps the wrong prefix.
-            # Refuse that combination; no-hold behaviour is unchanged. Lift when the dense
-            # seed is supported on this route (see followup-issue-dense-seed.md).
+            # A dense seed [contrast x n_phi | offset x n_phi | *physical] (its bounds likewise)
+            # is already per-angle: take it as given instead of reading it as compact. It wins
+            # over per_angle_scaling_initial, which only seeds a compact vector. Compact seeds
+            # (what fit_nlsq / fit_nlsq_jax build) never have this length for n_phi > 1.
+            _compact_len = 2 + len(physical_param_names)
+            _dense_len = 2 * n_phi + len(physical_param_names)
+            dense_seed = n_phi > 1 and len(validated_params) == _dense_len
             if (
                 resolved_physical is not None
                 and not resolved_physical.is_noop
-                and len(validated_params) > 2 + len(physical_param_names)
+                and len(validated_params) not in (_compact_len, _dense_len)
             ):
+                # With a hold, any other length would be read as compact and mis-slotted. For
+                # one angle compact == dense, so every other length is wrong too.
                 raise ValueError(
-                    "A dense per-angle vector is not supported on the standard direct route "
-                    "when a parameter is held (equal bounds, fixed_parameters or "
-                    "active_parameters): pass the compact [contrast, offset, *physical] seed, "
-                    "or use the sequential route."
+                    f"A held parameter needs a seed of exactly {_compact_len} slots (compact "
+                    f"[contrast, offset, *physical]) or {_dense_len} slots (dense "
+                    f"[contrast x {n_phi} | offset x {n_phi} | *physical] for {n_phi} angles); "
+                    f"got {len(validated_params)}."
+                )
+            if (
+                dense_seed
+                and resolved_per_angle_mode == "averaged"
+                and resolved_physical is not None
+                and resolved_physical.has_held_scaling
+            ):
+                # One shared contrast/offset pair cannot honour a per-angle hold; the head_hold
+                # lookup would silently drop it.
+                raise ValueError(
+                    "A held (equal-bounds) contrast or offset slot cannot be combined with a "
+                    "dense per-angle seed in 'averaged' per-angle mode: the angles share one "
+                    "contrast/offset pair. Pass a compact [contrast, offset, *physical] seed "
+                    "and bounds, or set per_angle_mode to 'individual' or 'constant'."
                 )
 
             # Expand parameters from compact to per-angle form
@@ -1371,16 +1390,22 @@ class NLSQWrapper(NLSQAdapterBase):
             # Output: [contrast_0, ..., contrast_{n-1}, offset_0, ..., offset_{n-1}, *physical]
             #         (e.g., 2*n_phi + 3 params for static_isotropic with n_phi angles)
 
-            contrast_single = validated_params[0]
-            offset_single = validated_params[1]
-            physical_params = validated_params[2:]
+            if dense_seed:
+                contrast_single = float(np.mean(validated_params[:n_phi]))
+                offset_single = float(np.mean(validated_params[n_phi : 2 * n_phi]))
+                physical_params = validated_params[2 * n_phi :]
+            else:
+                contrast_single = validated_params[0]
+                offset_single = validated_params[1]
+                physical_params = validated_params[2:]
 
             # Replicate contrast and offset for each angle
             # CRITICAL FIX: For laminar_flow mode, use consistent initialization
             # to prevent per-angle params from absorbing the shear signal
             is_laminar_flow = "gamma_dot_t0" in physical_param_names
             use_consistent_init = (
-                is_laminar_flow
+                not dense_seed
+                and is_laminar_flow
                 and per_angle_contrast_override is None
                 and per_angle_offset_override is None
                 and n_phi > 3  # Only for many angles where absorption is a problem
@@ -1412,6 +1437,9 @@ class NLSQWrapper(NLSQAdapterBase):
                     )
                     contrast_per_angle = np.full(n_phi, contrast_single)
                     offset_per_angle = np.full(n_phi, offset_single)
+            elif dense_seed:
+                contrast_per_angle = np.array(validated_params[:n_phi], dtype=np.float64)
+                offset_per_angle = np.array(validated_params[n_phi : 2 * n_phi], dtype=np.float64)
             else:
                 if per_angle_contrast_override is not None:
                     contrast_per_angle = per_angle_contrast_override
@@ -1470,11 +1498,40 @@ class NLSQWrapper(NLSQAdapterBase):
             if nlsq_bounds is not None:
                 lower, upper = nlsq_bounds
 
-                # Extract compact bounds
-                contrast_lower, offset_lower = lower[0], lower[1]
-                contrast_upper, offset_upper = upper[0], upper[1]
-                physical_lower = lower[2:]
-                physical_upper = upper[2:]
+                if dense_seed:
+                    contrast_lower, offset_lower = lower[:n_phi], lower[n_phi : 2 * n_phi]
+                    contrast_upper, offset_upper = upper[:n_phi], upper[n_phi : 2 * n_phi]
+                    physical_lower = lower[2 * n_phi :]
+                    physical_upper = upper[2 * n_phi :]
+                    if resolved_per_angle_mode == "averaged":
+                        # one shared pair: the intersection of the per-angle bounds
+                        contrast_lower, offset_lower = contrast_lower.max(), offset_lower.max()
+                        contrast_upper, offset_upper = contrast_upper.min(), offset_upper.min()
+                        for _name, _lo, _hi in (
+                            ("contrast", contrast_lower, contrast_upper),
+                            ("offset", offset_lower, offset_upper),
+                        ):
+                            if _lo >= _hi:
+                                # Empty is invalid; one point would leave a fixed scalar in the
+                                # solve although no slot is held.
+                                raise ValueError(
+                                    f"The per-angle {_name} bounds have no common range for the "
+                                    f"shared 'averaged' pair (intersection [{_lo}, {_hi}]). Give "
+                                    "the angles overlapping ranges or use 'individual' mode."
+                                )
+                        # The mean of per-angle seeds can fall outside the intersection.
+                        validated_params[0] = np.clip(
+                            validated_params[0], contrast_lower, contrast_upper
+                        )
+                        validated_params[1] = np.clip(
+                            validated_params[1], offset_lower, offset_upper
+                        )
+                else:
+                    # Extract compact bounds
+                    contrast_lower, offset_lower = lower[0], lower[1]
+                    contrast_upper, offset_upper = upper[0], upper[1]
+                    physical_lower = lower[2:]
+                    physical_upper = upper[2:]
 
                 # Size the scaling-head bounds per the resolved mode.
                 # individual -> 2*n_phi ; averaged -> 2 ; constant -> 0 (frozen).
