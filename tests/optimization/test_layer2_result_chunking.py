@@ -14,41 +14,48 @@ from xpcsjax.optimization.nlsq.strategies.residual import create_stratified_resi
 _PHYSICS = ["D0", "alpha", "D_offset", "gamma_dot_t0", "beta", "gamma_dot_t_offset", "phi0"]
 
 
-def _layer2(monkeypatch, target_chunk_size):
-    """The real layer-2 route on 300 phi-ordered rows (100 per angle) without chunk_sizes."""
-    real = observed._config
+def _layer2(target_chunk_size):
+    """The real layer-2 route on 300 phi-ordered rows (100 per angle) without chunk_sizes.
 
-    def config(mode, extra_top=None):
-        extra_top["optimization"]["stratification"] = {"target_chunk_size": target_chunk_size}
-        return real(mode, extra_top=extra_top)
+    The patches live for this one call, so each call runs with its own target.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        real = observed._config
 
-    monkeypatch.setattr(observed, "_config", config)
-    seen = {}
-    real_make = wrapper_stratified_route.create_stratified_residual_function
+        def config(mode, extra_top=None):
+            extra_top["optimization"]["stratification"] = {"target_chunk_size": target_chunk_size}
+            return real(mode, extra_top=extra_top)
 
-    def make(*args, **kwargs):
-        seen["residuals"] = real_make(*args, **kwargs)
-        return seen["residuals"]
+        patch.setattr(observed, "_config", config)
+        seen = {}
+        real_make = wrapper_stratified_route.create_stratified_residual_function
 
-    monkeypatch.setattr(wrapper_stratified_route, "create_stratified_residual_function", make)
-    result = observed._fit(monkeypatch, "layer2", observed._masked_sigma(), n_tile=1)
-    return result, seen
+        def make(*args, **kwargs):
+            seen["residuals"] = real_make(*args, **kwargs)
+            return seen["residuals"]
+
+        patch.setattr(wrapper_stratified_route, "create_stratified_residual_function", make)
+        result = observed._fit(patch, "layer2", observed._masked_sigma(), n_tile=1)
+    return result, seen["residuals"]
 
 
-def test_rows_whose_sequential_slices_miss_an_angle_give_the_full_batch_residuals(monkeypatch):
-    # 64-row slices of phi-ordered rows: the first holds angle 0 only.
-    sliced, seen = _layer2(monkeypatch, target_chunk_size=64)
-    whole, _ = _layer2(monkeypatch, target_chunk_size=100_000)
+def test_rows_whose_sequential_slices_miss_an_angle_give_the_full_batch_residuals():
+    # 64-row slices of phi-ordered rows: the first holds angle 0 only. 100,000 is one chunk.
+    sliced, sliced_fn = _layer2(target_chunk_size=64)
+    whole, whole_fn = _layer2(target_chunk_size=100_000)
 
+    assert sliced_fn.n_chunks == 1 and whole_fn.n_chunks == 1
     assert sliced.convergence_status == whole.convergence_status
     np.testing.assert_allclose(sliced.parameters, whole.parameters, rtol=1e-12)
     np.testing.assert_allclose(sliced.chi_squared, whole.chi_squared, rtol=1e-12)
-    # The residual function the result step built holds every row once, in row order.
-    assert seen["residuals"].n_total_points == 300
+    # The residual vectors agree row by row, in row order, at the fitted parameters.
+    at = np.asarray(whole.parameters)
+    assert np.asarray(sliced_fn(at)).shape == (300,)
+    np.testing.assert_allclose(np.asarray(sliced_fn(at)), np.asarray(whole_fn(at)), rtol=1e-12)
 
 
-def test_the_result_says_which_chunking_it_used(monkeypatch):
-    result, _ = _layer2(monkeypatch, target_chunk_size=64)
+def test_the_result_says_which_chunking_it_used():
+    result, _ = _layer2(target_chunk_size=64)
 
     assert result.streaming_diagnostics["result_step_chunking"] == "single_chunk"
 
