@@ -53,14 +53,43 @@ class ResolvedPhysicalParameters:
     lower_full: np.ndarray
     upper_full: np.ndarray
     free_mask: np.ndarray
-    # Scaling values held by equal contrast/offset bounds (``None``: free).
-    held_contrast: float | None = None
-    held_offset: float | None = None
+    # Scaling bounds as supplied, ``[contrast, offset]`` or the dense
+    # ``[contrast x n_phi | offset x n_phi]``; a slot with equal bounds is held.
+    head_lower: np.ndarray | None = None
+    head_upper: np.ndarray | None = None
+
+    def head_hold(self, n_head: int) -> tuple[np.ndarray, np.ndarray] | None:
+        """``(free_mask, values)`` of a scaling head of ``n_head`` slots; ``None`` if none is held.
+
+        Compact ``[contrast, offset]`` bounds apply to every angle of a dense head.
+        """
+        if self.head_lower is None or self.head_upper is None:
+            return None
+        lower, upper = self.head_lower, self.head_upper
+        if lower.size != n_head:
+            if lower.size != 2 or n_head % 2:
+                return None
+            lower, upper = np.repeat(lower, n_head // 2), np.repeat(upper, n_head // 2)
+        free = lower < upper
+        return None if free.all() else (free, lower)
+
+    @property
+    def held_scaling_names(self) -> list[str]:
+        """``contrast`` and/or ``offset`` when any of its slots is held."""
+        if self.head_lower is None or self.head_upper is None:
+            return []
+        half = self.head_lower.size // 2
+        equal = self.head_lower == self.head_upper
+        return [
+            name
+            for name, block in (("contrast", equal[:half]), ("offset", equal[half:]))
+            if block.any()
+        ]
 
     @property
     def has_held_scaling(self) -> bool:
-        """Whether contrast or offset is held by equal bounds."""
-        return self.held_contrast is not None or self.held_offset is not None
+        """Whether any contrast or offset slot is held by equal bounds."""
+        return bool(self.held_scaling_names)
 
     @property
     def is_noop(self) -> bool:
@@ -83,9 +112,9 @@ def resolve_optimized_physical_parameters(
 
     Physical-parameter-only by design (grilling round 1 Q1) -- a scaling name
     in ``fixed_parameters`` is a hard fit-time error (grilling round 1 Q5, Q8).
-    Equal contrast or equal offset bounds (``scaling_lower`` / ``scaling_upper``,
-    each ``[contrast, offset]``) hold that scaling value, as equal bounds hold a
-    physical parameter.
+    Equal contrast or equal offset bounds (``scaling_lower`` / ``scaling_upper``, each
+    ``[contrast, offset]`` or the dense ``[contrast x n_phi | offset x n_phi]``) hold that
+    scaling slot, as equal bounds hold a physical parameter.
 
     Raises
     ------
@@ -168,20 +197,15 @@ def resolve_optimized_physical_parameters(
             "is fixed or excluded. Free at least one parameter."
         )
 
-    held_scaling: list[float | None] = [None, None]
-    if scaling_lower is not None and scaling_upper is not None:
-        for i in range(2):
-            if scaling_lower[i] == scaling_upper[i]:
-                held_scaling[i] = float(scaling_lower[i])
-
+    has_head = scaling_lower is not None and scaling_upper is not None
     return ResolvedPhysicalParameters(
         physical_names=list(physical_names),
         values_full=values_full,
         lower_full=lower_full,
         upper_full=upper_full,
         free_mask=free_mask,
-        held_contrast=held_scaling[0],
-        held_offset=held_scaling[1],
+        head_lower=np.asarray(scaling_lower, dtype=np.float64) if has_head else None,
+        head_upper=np.asarray(scaling_upper, dtype=np.float64) if has_head else None,
     )
 
 
@@ -221,8 +245,8 @@ def resolve_physical_for_direct_call(
     else:
         lower = np.asarray(bounds[0], dtype=np.float64)[-len(names) :]
         upper = np.asarray(bounds[1], dtype=np.float64)[-len(names) :]
-        scaling_lower = np.asarray(bounds[0], dtype=np.float64)[:2]
-        scaling_upper = np.asarray(bounds[1], dtype=np.float64)[:2]
+        scaling_lower = np.asarray(bounds[0], dtype=np.float64)[: n_vector - len(names)]
+        scaling_upper = np.asarray(bounds[1], dtype=np.float64)[: n_vector - len(names)]
     return resolve_optimized_physical_parameters(
         manager,
         names,
@@ -327,14 +351,7 @@ def reject_held_scaling(resolved_physical: ResolvedPhysicalParameters | None, ro
     """
     if resolved_physical is None or not resolved_physical.has_held_scaling:
         return
-    held = [
-        name
-        for name, value in (
-            ("contrast", resolved_physical.held_contrast),
-            ("offset", resolved_physical.held_offset),
-        )
-        if value is not None
-    ]
+    held = resolved_physical.held_scaling_names
     raise ValueError(
         f"Equal min/max bounds on {held} hold the scaling value, which the {route} cannot "
         "do yet. Give the parameter a range, or fit without this route."
@@ -386,12 +403,11 @@ def zero_fixed_uncertainties(
     for i, free in enumerate(resolved_physical.free_mask):
         if not free:
             unc[-n_physical + i] = 0.0
-    # A held contrast or offset: the dense scaling-first head is [contrast x n_phi | offset x n_phi].
-    n_phi = (unc.size - n_physical) // 2
-    if resolved_physical.held_contrast is not None:
-        unc[:n_phi] = 0.0
-    if resolved_physical.held_offset is not None:
-        unc[n_phi : 2 * n_phi] = 0.0
+    # The scaling-first head is [contrast x n_phi | offset x n_phi].
+    n_head = unc.size - n_physical
+    hold = resolved_physical.head_hold(n_head)
+    if hold is not None:
+        unc[:n_head][~hold[0]] = 0.0
     return unc
 
 
@@ -429,11 +445,9 @@ def failed_fit_vector(
             [params[:n_prefix], restore_by_mask_numpy(tail, resolved_physical.values_full, free)]
         )
     # The scaling head is [contrast x n | offset x n]: n is 1 for the compact [contrast, offset].
-    n_scaling = n_prefix // 2
-    if resolved_physical.held_contrast is not None:
-        params[:n_scaling] = resolved_physical.held_contrast
-    if resolved_physical.held_offset is not None:
-        params[n_scaling:n_prefix] = resolved_physical.held_offset
+    hold = resolved_physical.head_hold(n_prefix)
+    if hold is not None:
+        params[:n_prefix][~hold[0]] = hold[1][~hold[0]]
     return params, zero_fixed_uncertainties(np.full(params.size, np.nan), resolved_physical)
 
 

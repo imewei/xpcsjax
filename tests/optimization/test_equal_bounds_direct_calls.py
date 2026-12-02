@@ -47,7 +47,7 @@ _ROUTES = {
 
 
 def _direct_fit(route, monkeypatch, *, held):
-    """One direct solver call; ``held`` holds alpha by equal bounds, else by ``fixed_parameters``."""
+    """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``."""
     n_phi, extra = _ROUTES[route]
     optimization = {"max_iterations": 3, **(extra or {})}
     config = ConfigManager(
@@ -216,3 +216,87 @@ def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(faili
     assert params.size >= len(ALL_PARAM_NAMES)
     assert params[index] == held_value
     assert np.asarray(result.uncertainties)[index] == 0.0
+
+
+# --- direct calls with a scaling hold: dense layouts and bounds=None ----------------
+
+_HELD_CONTRAST = 0.28  # near the simulated 0.3, so every per-angle fit still converges
+
+
+def _scaling_fit(route, monkeypatch, *, dense, bounds_given, held_slots=(0,)):
+    """Direct ``NLSQWrapper.fit`` with contrast slots held by equal bounds.
+
+    ``dense`` uses the ``[c0, c1 | o0, o1 | physics]`` layout and holds ``held_slots`` of the
+    contrast block (a mixed hold when one slot stays free); otherwise the compact layout
+    holds the single contrast. ``bounds_given=False`` passes ``bounds=None`` and relies on
+    the configured bounds.
+    """
+    n_phi = 2
+    top = {
+        "optimization": {
+            "max_iterations": 3,
+            **(
+                {"stratification": {"force_sequential_fallback": True}}
+                if route == "sequential"
+                else {}
+            ),
+        }
+    }
+    if not dense:
+        top["parameter_space"] = {
+            "bounds": [{"name": "contrast", "min": _HELD_CONTRAST, "max": _HELD_CONTRAST}]
+        }
+    config = ConfigManager(config_override=base._config(_MODE, extra_top=top))
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=n_phi)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    physical = np.array([initial[name] for name in names[2:]])
+    p_lo, p_hi = np.array([100.0, -2.0, -100.0]), np.array([1e5, 2.0, 100.0])
+    p_lo = np.array([-1e4, -2.0, -1e5])
+    p_hi = np.array([1e5, 2.0, 1e5])
+    if dense:
+        x0 = np.concatenate([[0.3] * n_phi, [0.8] * n_phi, physical])
+        lower = np.concatenate([[0.0] * n_phi, [0.5] * n_phi, p_lo])
+        upper = np.concatenate([[1.0] * n_phi, [1.5] * n_phi, p_hi])
+        for slot in held_slots:
+            x0[slot] = lower[slot] = upper[slot] = _HELD_CONTRAST
+    else:
+        x0 = np.concatenate([[_HELD_CONTRAST, 0.8], physical])
+        lower = np.concatenate([[_HELD_CONTRAST, 0.5], p_lo])
+        upper = np.concatenate([[_HELD_CONTRAST, 1.5], p_hi])
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    if route == "out_of_core":
+        _force_out_of_core(monkeypatch)
+    return NLSQWrapper(enable_recovery=False).fit(
+        obj,
+        config,
+        x0,
+        (lower, upper) if bounds_given else None,
+        analysis_mode=_MODE,
+        per_angle_scaling_initial=scaling,
+    )
+
+
+@pytest.mark.parametrize("route", ["sequential", "out_of_core"])
+@pytest.mark.parametrize("held_slots", [(0,), (1,), (0, 1)], ids=["first", "second", "both"])
+def test_dense_scaling_head_holds_exactly_the_equal_bounds_slots(route, held_slots, monkeypatch):
+    result = _scaling_fit(route, monkeypatch, dense=True, bounds_given=True, held_slots=held_slots)
+
+    contrast = np.asarray(result.parameters)[:2]
+    unc = np.asarray(result.uncertainties)[:2]
+    for slot in range(2):
+        if slot in held_slots:
+            assert contrast[slot] == _HELD_CONTRAST
+            assert unc[slot] == 0.0
+        else:
+            assert contrast[slot] != _HELD_CONTRAST  # a free slot is not mistaken for a held one
+    assert np.all(np.isfinite(np.asarray(result.parameters)))
+
+
+@pytest.mark.parametrize("route", ["sequential", "out_of_core"])
+def test_bounds_none_uses_the_configured_equal_bounds(route, monkeypatch):
+    result = _scaling_fit(route, monkeypatch, dense=False, bounds_given=False)
+
+    contrast = np.asarray(result.parameters)[:2]
+    assert np.all(contrast == _HELD_CONTRAST)
+    assert np.all(np.asarray(result.uncertainties)[:2] == 0.0)

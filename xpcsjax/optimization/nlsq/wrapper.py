@@ -1043,11 +1043,11 @@ class NLSQWrapper(NLSQAdapterBase):
                 if resolved_physical.has_held_scaling and seq_initial_params is not None:
                     seq_initial_params = np.array(seq_initial_params, dtype=np.float64)
                     _n_head = seq_initial_params.size - len(resolved_physical.physical_names)
-                    _half = _n_head // 2
-                    if resolved_physical.held_contrast is not None:
-                        seq_initial_params[:_half] = resolved_physical.held_contrast
-                    if resolved_physical.held_offset is not None:
-                        seq_initial_params[_half:_n_head] = resolved_physical.held_offset
+                    _hold = resolved_physical.head_hold(_n_head)
+                    if _hold is not None:
+                        seq_initial_params[:_n_head] = np.where(
+                            _hold[0], seq_initial_params[:_n_head], _hold[1]
+                        )
                 # Sequential's own strip_fixed_parameters/restore_fixed_parameters
                 # (strategies/sequential.py) derives its free/fixed mask from
                 # bounds equality (lower == upper), so narrowing bounds is enough
@@ -1282,10 +1282,10 @@ class NLSQWrapper(NLSQAdapterBase):
             _fc, _fo = compute_quantile_per_angle_scaling(stratified_data, logger=logger)
             _fc, _fo = np.asarray(_fc), np.asarray(_fo)
             if resolved_physical is not None:  # equal bounds hold a scaling value
-                if resolved_physical.held_contrast is not None:
-                    _fc = np.full_like(_fc, resolved_physical.held_contrast)
-                if resolved_physical.held_offset is not None:
-                    _fo = np.full_like(_fo, resolved_physical.held_offset)
+                _hold = resolved_physical.head_hold(_fc.size + _fo.size)
+                if _hold is not None:
+                    _fc = np.where(_hold[0][: _fc.size], _fc, _hold[1][: _fc.size])
+                    _fo = np.where(_hold[0][_fc.size :], _fo, _hold[1][_fc.size :])
             frozen_scaling_for_residual = (_fc, _fo)
 
         # Step 6: Build the residual function now that the per-angle mode is resolved.
@@ -1578,13 +1578,10 @@ class NLSQWrapper(NLSQAdapterBase):
         _head_free = np.ones(_head_len, dtype=bool)
         _head_values = np.array(validated_params[:_head_len], dtype=np.float64)
         if resolved_physical is not None and _head_len > 0:
-            _n_s = _head_len // 2
-            if resolved_physical.held_contrast is not None:
-                _head_free[:_n_s] = False
-                _head_values[:_n_s] = resolved_physical.held_contrast
-            if resolved_physical.held_offset is not None:
-                _head_free[_n_s:] = False
-                _head_values[_n_s:] = resolved_physical.held_offset
+            _hold = resolved_physical.head_hold(_head_len)
+            if _hold is not None:
+                _head_free = _hold[0]
+                _head_values = np.where(_head_free, _head_values, _hold[1])
         _hold_head = not bool(_head_free.all())
         # Full-length pre-solve physical vector (fixed slots already carrying
         # their override value via `resolved_physical.values_full`), saved
@@ -1831,24 +1828,23 @@ class NLSQWrapper(NLSQAdapterBase):
             0 if resolved_physical is None else n_physical - int(resolved_physical.free_mask.sum())
         )
         n_free_physical = n_physical - n_fixed_physical
-        # A held contrast or offset is not a degree of freedom either: n_phi in the
-        # dense model, one in the solver vector of ``averaged`` mode.
-        n_held_scaling = 0
-        if resolved_physical is not None:
-            n_held_scaling = int(resolved_physical.held_contrast is not None) + int(
-                resolved_physical.held_offset is not None
-            )
+        # A held contrast or offset slot is not a degree of freedom either. In ``averaged``
+        # mode one solver slot stands for n_phi slots of the expanded constrained model.
+        n_held_slots = int((~_head_free).sum())
+        n_held_expanded = n_held_slots * (
+            n_phi_unique if resolved_per_angle_mode == "averaged" else 1
+        )
         n_dof_effective: int | None = None
         dof_basis: str | None = None
         if scaling_mapper is not None:
             if resolved_per_angle_mode in ("averaged", "individual"):
-                n_dof_effective = (2 - n_held_scaling) * n_phi_unique + n_free_physical
+                n_dof_effective = 2 * n_phi_unique - n_held_expanded + n_free_physical
                 dof_basis = "expanded_constrained_model"
             elif resolved_per_angle_mode == "constant":
                 n_dof_effective = n_free_physical
                 dof_basis = "physics_only"
-        if n_dof_effective is None and (n_fixed_physical > 0 or n_held_scaling > 0):
-            n_dof_effective = len(popt) - n_fixed_physical - n_held_scaling * n_phi_unique
+        if n_dof_effective is None and (n_fixed_physical > 0 or n_held_slots > 0):
+            n_dof_effective = len(popt) - n_fixed_physical - n_held_slots
 
         # laminar_flow, per-point branch (also the stratified-LS fall-through):
         # count the rows that carry a residual. A sigma at or below 1e-10 is not
@@ -2982,7 +2978,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Load bounds if not provided
         if bounds is None:
-            bounds = param_manager.get_parameter_bounds(base_param_names)
+            bounds = (config_lower_bounds, config_upper_bounds)
             logger.info("Loaded parameter bounds from config")
 
         if initial_params is not None:
@@ -3084,6 +3080,11 @@ class NLSQWrapper(NLSQAdapterBase):
                 solver_initial_params[:n_phi_total] = per_angle_contrast_override
             if per_angle_offset_override is not None:
                 solver_initial_params[n_phi_total : 2 * n_phi_total] = per_angle_offset_override
+            # A held slot keeps its bound value, whatever a per-angle initial says.
+            if bounds is not None and bounds[0].size == solver_initial_params.size:
+                solver_initial_params = np.where(
+                    bounds[0] == bounds[1], bounds[0], solver_initial_params
+                )
 
         param_lower_bounds = config_lower_bounds.copy()
         param_upper_bounds = config_upper_bounds.copy()

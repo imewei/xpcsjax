@@ -204,7 +204,8 @@ def test_homodyne_streaming_and_stratified_routes_reject_a_held_scaling_value():
         lower_full=np.array([0.0]),
         upper_full=np.array([2.0]),
         free_mask=np.array([True]),
-        held_offset=0.9,
+        head_lower=np.array([0.1, 0.9]),
+        head_upper=np.array([0.5, 0.9]),
     )
 
     with pytest.raises(ValueError, match=r"offset.*streaming"):
@@ -299,3 +300,29 @@ def test_legacy_averaged_path_counts_solver_parameters_for_the_covariance(held, 
     result = hc.fit_nlsq_multi_phi(model, c2, phi, config)
 
     assert result.nlsq_diagnostics["covariance_dof"]["n_params"] == solver_count
+
+
+def test_sequential_route_holds_the_value_against_conflicting_per_angle_initials():
+    """Per-angle initial overrides replace the scaling seed; the hold must not follow them."""
+    top = {
+        "optimization": {
+            "max_iterations": 3,
+            "nlsq": {},
+            "stratification": {"force_sequential_fallback": True},
+        },
+        "parameter_space": {"bounds": [{"name": "contrast", "min": 0.25, "max": 0.25}]},
+    }
+    overrides = {"contrast": [0.4, 0.45], "offset": [0.9, 0.9]}
+    config = ConfigManager(
+        config_override=base._config(
+            "static_anisotropic", extra_initial={"per_angle_scaling": overrides}, extra_top=top
+        )
+    )
+    data = base._synthetic_data("static_anisotropic", n_t=10, n_phi=2)
+
+    result = fit_nlsq_jax(data, config)
+
+    contrast, offset, contrast_unc, _ = _head(result, "static_anisotropic")
+    assert np.all(contrast == 0.25)
+    assert np.all(contrast_unc == 0.0)
+    assert np.all(np.isfinite(offset))

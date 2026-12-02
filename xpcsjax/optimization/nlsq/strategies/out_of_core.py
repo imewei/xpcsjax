@@ -214,22 +214,18 @@ def fit_with_out_of_core_accumulation(
     # `(J^T J)[free, free] == J[:, free]^T @ J[:, free]` and dropping a
     # column is identical to never differentiating along it.
     free_idx: np.ndarray | None = None
-    n_held_scaling = 0  # held contrast / offset parameters (each is n_phi degrees of freedom)
+    n_held_head = 0  # held contrast / offset slots of the scaling head
     if resolved_physical is not None and not resolved_physical.is_noop:
         n_physical_names = len(resolved_physical.physical_names)
         head = np.asarray(initial_params[:-n_physical_names], dtype=np.float64).copy()
         full_free_mask = np.ones(n_params, dtype=bool)
-        # A held contrast / offset takes its half of the scaling head
-        # ([contrast x n | offset x n]; empty in ``constant`` mode).
-        n_half = head.size // 2
-        if resolved_physical.held_contrast is not None and n_half:
-            head[:n_half] = resolved_physical.held_contrast
-            full_free_mask[:n_half] = False
-            n_held_scaling += 1
-        if resolved_physical.held_offset is not None and n_half:
-            head[n_half:] = resolved_physical.held_offset
-            full_free_mask[n_half : head.size] = False
-            n_held_scaling += 1
+        # Each held contrast / offset slot of the scaling head
+        # ([contrast x n | offset x n]; empty in ``constant`` mode) keeps its bound value.
+        hold = resolved_physical.head_hold(head.size) if head.size else None
+        if hold is not None:
+            head = np.where(hold[0], head, hold[1])
+            full_free_mask[: head.size] = hold[0]
+            n_held_head = int((~hold[0]).sum())
         # Pin every fixed physical slot to its configured value before the
         # optimizer (or the physics kernels) ever see it.
         initial_params = np.concatenate([head, resolved_physical.values_full])
@@ -518,8 +514,10 @@ def fit_with_out_of_core_accumulation(
     # reads this from ``info`` so reduced chi-squared uses the covariance's count.
     n_fixed = 0
     if free_idx is not None:
-        n_held_slots = int((~np.isin(np.arange(n_params), free_idx))[: n_params - n_physical].sum())
-        n_fixed = n_params - len(free_idx) - n_held_slots + n_held_scaling * n_phi
+        # One held slot of the expanded (averaged) basis stands for n_phi held angles;
+        # otherwise every represented slot counts once.
+        expanded = n_params_effective > n_params
+        n_fixed = n_params - len(free_idx) + n_held_head * ((n_phi - 1) if expanded else 0)
     n_params_estimated = n_params_effective - n_fixed
 
     # The kernel zero-masks the diagonal and gives a +inf sigma no weight.
