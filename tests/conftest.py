@@ -4,7 +4,7 @@ import importlib.util
 
 
 def pytest_addoption(parser, pluginmanager):
-    """Block the pytest-qt plugin when PySide6 is absent (bare [dev] / CLI envs).
+    """Block the pytest-qt plugin when PySide6 cannot be found (a broken install).
 
     pytest-qt raises QtBindingsNotFoundError during plugin init if it loads
     without a Qt binding; blocking it here (before init) lets GUI test modules

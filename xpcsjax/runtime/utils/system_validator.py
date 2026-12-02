@@ -58,8 +58,17 @@ REQUIRED_DEPENDENCIES: tuple[tuple[str, str, str], ...] = (
     ("datashader", "0.16", "datashader"),
     ("xarray", "2024.0", "xarray"),
     ("colorcet", "3.1", "colorcet"),
+    ("PySide6", "6.7", "PySide6"),
+    ("pyqtgraph", "0.13", "pyqtgraph"),
     ("packaging", "24.0", "packaging"),
 )
+
+# Distributions whose import is also tried: a Qt build can be installed yet fail
+# to load (for example without libEGL), and the version check alone cannot see it.
+IMPORT_PROBED: dict[str, str] = {
+    "PySide6": "PySide6.QtWidgets",
+    "pyqtgraph": "pyqtgraph",
+}
 
 # Required config templates under xpcsjax/config/templates/
 REQUIRED_TEMPLATES: tuple[str, ...] = (
@@ -270,6 +279,7 @@ class SystemValidator:
         missing: list[str] = []
         outdated: list[str] = []
         unparseable: list[str] = []
+        unimportable: list[str] = []
         present: list[str] = []
 
         for dist_name, min_version, _import_name in REQUIRED_DEPENDENCIES:
@@ -285,8 +295,15 @@ class SystemValidator:
                 present.append(f"{dist_name}=={actual}")
             else:
                 outdated.append(f"{dist_name}=={actual} (need >= {min_version})")
+                continue
+            if satisfies and dist_name in IMPORT_PROBED:
+                module = IMPORT_PROBED[dist_name]
+                try:
+                    importlib.import_module(module)
+                except Exception as exc:  # a broken Qt can raise ImportError or OSError
+                    unimportable.append(f"{module} ({type(exc).__name__}: {exc})")
 
-        if not missing and not outdated and not unparseable:
+        if not missing and not outdated and not unparseable and not unimportable:
             return ValidationResult(
                 success=True,
                 severity=Severity.INFO,
@@ -302,11 +319,14 @@ class SystemValidator:
             problems.append("Outdated: " + ", ".join(outdated))
         if unparseable:
             problems.append("Unparseable version: " + ", ".join(unparseable))
+        if unimportable:
+            problems.append("Installed but cannot be imported: " + ", ".join(unimportable))
         return ValidationResult(
             success=False,
             severity=Severity.ERROR,
             message=(
-                f"{len(missing) + len(outdated) + len(unparseable)} dependency issue(s) detected"
+                f"{len(missing) + len(outdated) + len(unparseable) + len(unimportable)} "
+                "dependency issue(s) detected"
             ),
             name="Dependency Versions",
             details="\n  ".join(problems) + "\n  Run `uv sync` to resolve.",

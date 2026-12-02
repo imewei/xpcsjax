@@ -23,12 +23,10 @@ argument is forwarded to Qt, so a headless smoke run is possible:
 
    $ xpcsjax-gui -platform offscreen
 
-The GUI is an **optional extra** — install it with the ``gui`` extra (PySide6 +
-PyQtGraph), see :doc:`/installation`:
-
-.. code-block:: shell
-
-   uv pip install "xpcsjax[gui]"   # or: pip install "xpcsjax[gui]"
+The GUI is installed with the package: PySide6 and PyQtGraph are core
+dependencies, see :doc:`/installation`. On a Linux machine without a desktop,
+Qt also needs system libraries such as ``libEGL``, ``libGL`` and
+``libxkbcommon``.
 
 Architecture: the GUI never imports JAX
 ---------------------------------------

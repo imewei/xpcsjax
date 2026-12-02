@@ -45,6 +45,8 @@ requirements:
     - datashader >=0.16
     - xarray >=2024.0
     - colorcet >=3.1
+    - pyside6 >=6.7
+    - pyqtgraph >=0.13
     # [dev] extra -- test/lint/release tooling
     - pytest >=9.0.2
     - pytest-cov >=7.0
@@ -67,6 +69,7 @@ requirements:
     - python-build >=1.2
     - twine >=5.0
     - setuptools >=83.0.0
+    - pytest-qt >=4.4
     # [docs] extra
     - sphinx >=8.0
     - furo >=2024.8.6
@@ -75,10 +78,6 @@ requirements:
     - sphinx-design >=0.6
     - myst-parser >=4.0
     - mistune >=3.3.0
-    # [gui] extra
-    - pyside6 >=6.7
-    - pyqtgraph >=0.13
-    - pytest-qt >=4.4
     # [packaging] extra
     - pyinstaller >=6.0
 
@@ -104,8 +103,9 @@ about:
 extra:
   recipe-maintainers:
     - imewei
-  # `run:` bundles pyproject.toml's core dependencies plus every optional
-  # extra (dev, docs, gui, packaging -- i.e. the `xpcsjax[all]` pip target),
+  # `run:` bundles pyproject.toml's core dependencies (PySide6 and pyqtgraph
+  # included) plus every optional extra (dev, docs, packaging -- i.e. the
+  # `xpcsjax[all]` pip target),
   # not just the core-required set, so `mamba install xpcsjax` matches
   # `pip install xpcsjax[all]`. Three floors were relaxed below their PyPI
   # pyproject.toml value because conda-forge's mirror lags upstream (see

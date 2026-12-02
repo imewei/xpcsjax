@@ -15,7 +15,7 @@ Quick install (uv)
 
 The recommended installer is `uv <https://docs.astral.sh/uv/>`_. To get every
 feature and avoid missing-dependency issues, install with the ``all`` extra,
-which pulls **every** optional dependency — the ``gui``, ``dev``,
+which pulls **every** optional dependency — the ``dev``,
 ``docs``, and ``packaging`` extras combined (fast viz via datashader is a
 CORE dependency, not a separate extra — see below):
 
@@ -43,14 +43,15 @@ Or, in the same environment — or any other virtualenv (``venv``,
 
 Either installer pulls the core runtime dependencies declared in
 ``pyproject.toml`` (``jax``, ``nlsq``, ``evosax``, ``h5py``,
-``jaxopt``, ``psutil``, ``tqdm``, ``datashader``, ``xarray``, ``pillow``, …
-— fast viz via datashader is a CORE dependency, not an optional extra); the
-``all`` extra adds the GUI (PySide6 + PyQtGraph) and the full dev/docs/
-packaging toolchains (pytest, ruff, mypy, Sphinx, PyInstaller, …) on top.
+``jaxopt``, ``psutil``, ``tqdm``, ``datashader``, ``xarray``, ``pillow``,
+``PySide6``, ``pyqtgraph``, … — fast viz via datashader and the desktop
+workbench are CORE dependencies, not optional extras); the ``all`` extra adds
+the full dev/docs/packaging toolchains (pytest, ruff, mypy, Sphinx,
+PyInstaller, …) on top.
 
-For a **minimal install** (no GUI), drop the extra — ``uv pip install xpcsjax``
+For a **runtime-only install**, drop the extra — ``uv pip install xpcsjax``
 / ``pip install xpcsjax``. Individual extras can also be requested by name,
-e.g. ``uv pip install "xpcsjax[gui]"``.
+e.g. ``uv pip install "xpcsjax[docs]"``.
 
 From source (development)
 -------------------------
@@ -88,17 +89,16 @@ For a continuous-rebuild workflow:
    uv pip install sphinx-autobuild
    make -C docs livehtml
 
-GUI extras
-----------
+Desktop workbench
+-----------------
 
-The desktop analysis workbench (:doc:`/user_guide/gui`) is optional. Install
-the ``gui`` extra for PySide6 + PyQtGraph, and the ``packaging`` extra if you
-want to freeze a standalone app with PyInstaller:
+PySide6 and PyQtGraph are installed with the package, so the desktop analysis
+workbench (:doc:`/user_guide/gui`) needs no extra. The ``gui`` extra is now
+empty and kept so that older install commands still work. Add the
+``packaging`` extra if you want to freeze a standalone app with PyInstaller:
 
 .. code-block:: shell
 
-   uv pip install "xpcsjax[gui]"        # PySide6 + PyQtGraph
-   pip install "xpcsjax[gui]"           # same, inside conda/mamba/other venvs
    xpcsjax-gui                          # launch the workbench
 
    uv pip install "xpcsjax[packaging]"  # pyinstaller (frozen-app builds)

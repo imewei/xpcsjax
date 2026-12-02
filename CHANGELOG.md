@@ -13,6 +13,12 @@ the rendered documentation.
 
 ### Changed
 
+- **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.
+  Every pip install now downloads Qt, and installing fails on a platform without
+  PySide6 wheels. The `gui` extra is empty and kept so that older install
+  commands still work; `pytest-qt` moved to the `dev` extra. The system check
+  now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
+  either is installed but fails to load (for example without libEGL).
 - **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
   (#98) of `chunk_size` rows. Results equal the previous ones apart from rounding. The
   input data and the final residual vector stay in memory.

@@ -347,7 +347,7 @@ Use the project Makefile rather than reinventing pytest/ruff invocations — the
 
 | Action | Command |
 |---|---|
-| Install dev deps | `make dev` (= `uv pip install -e ".[dev]"`); GUI tests skip without Qt, so use `uv sync --extra dev --extra gui` for the full suite |
+| Install dev deps | `make dev` (= `uv pip install -e ".[dev]"`); includes Qt and `pytest-qt`, so the GUI tests run (headless Linux needs the Qt system libraries) |
 | Run all tests | `make test` |
 | Run a single test file | `uv run pytest tests/optimization/test_nlsq_core.py -v` |
 | Run a single test | `uv run pytest tests/optimization/test_nlsq_core.py::test_name -v` |
