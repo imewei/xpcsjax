@@ -171,13 +171,16 @@ the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
 
 ``"default_constant_0.01"``
     No :math:`\sigma` was supplied and the route divided by the 0.01
-    placeholder, so :math:`\chi^2` is the raw sum of squares times
-    :math:`10^4`. Sequential per-angle, out-of-core and stratified
-    least-squares fits do this.
+    placeholder. For one residual vector that multiplies the raw sum of
+    squares by :math:`10^4`. Sequential per-angle, out-of-core, stratified
+    least-squares and CMA-ES fits do this. CMA-ES with shear weighting
+    divides by the placeholder scaled per angle and reports
+    ``"default_constant_0.01+shear_weights"``.
 
 ``"none_unweighted"``
-    No :math:`\sigma` was supplied and the route did not divide: :math:`\chi^2`
-    is the raw sum of squares. The standard in-memory route does this.
+    The route divided by nothing (no :math:`\sigma`, or unit weights from a
+    direct caller): :math:`\chi^2` is the raw sum of squares. The standard
+    in-memory route does this for a placeholder :math:`\sigma`.
 
 ``"data_uniform_dropped"``
     A :math:`\sigma` that is the same everywhere was supplied and the standard
@@ -185,9 +188,16 @@ the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
     squares, not the sum divided by :math:`\sigma^2`. The sequential route
     divides by the same array (``"data"``).
 
-The same data can therefore report :math:`\chi^2` that differs by a constant
-factor between the standard and sequential routes. Compare the raw sums of
-squares, or fits on one route.
+The factor above holds for the same residual vector only. Routes also differ
+in which rows they leave out and in the parameters they land on (the sequential
+route fits each angle alone and combines the results), so the raw sums of
+squares of two routes can differ too: one dataset gave 0.0845 on the standard
+route and about 0.155 on the sequential route (#110, cause not established).
+Compare :math:`\chi^2` between fits on one route, or compare raw sums of
+squares evaluated on the same rows.
+
+Hybrid-streaming results carry no ``sigma_basis``; they keep the earlier rule,
+which labels by whether a :math:`\sigma` was supplied, until #110 is closed.
 
 The sequential route sets ``quality_flag`` from the share of angles that were
 solved (``device_info["quality_flag_basis"] == "angle_success_rate"``), not from

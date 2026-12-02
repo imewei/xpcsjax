@@ -355,21 +355,17 @@ def quality_flag_from_reduced_chi2(reduced_chi_squared: float) -> QualityFlag:
     return "poor"
 
 
-def sigma_basis_of(data: Any, *, dropped_uniform: bool = False) -> str:
+def sigma_basis_of(sigma: Any, is_default: bool, *, dropped_uniform: bool = False) -> str:
     """Name what a route divided its residuals by, as ``fit_quality.sigma_source`` labels it.
 
-    The routes that weight every residual by ``data.sigma`` (sequential, out-of-core,
-    stratified least squares) divide by the 0.01 placeholder when none was supplied
-    (``data.sigma_is_default``) and by the supplied array otherwise. The standard route
-    drops a ``sigma`` that is the same everywhere before it solves
-    (``dropped_uniform=True``), so it divided by nothing.
+    ``sigma`` is the array the solve was handed (``None`` means unit weights: the
+    route divided by 1) and ``is_default`` is ``data.sigma_is_default``, true when
+    that array is the 0.01 placeholder. ``dropped_uniform`` is the standard route,
+    which discards a ``sigma`` that is the same everywhere before it solves, so it
+    divided by nothing.
     """
-    if getattr(data, "sigma_is_default", False):
+    if sigma is None:
+        return "none_unweighted"
+    if is_default:
         return "none_unweighted" if dropped_uniform else "default_constant_0.01"
-    if dropped_uniform:
-        return (
-            "data_uniform_dropped"
-            if getattr(data, "sigma", None) is not None
-            else "none_unweighted"
-        )
-    return "data"
+    return "data_uniform_dropped" if dropped_uniform else "data"

@@ -69,10 +69,12 @@ def sigma_source(result: OptimizationResult, mode: str) -> str:
       chi2 is the raw SSR (verified: ``chi2 / SSR == 1`` on both).
     * ``"data_uniform_dropped"`` — a supplied ``sigma`` that is the same everywhere:
       the standard route drops it, so chi2 is the raw SSR, not SSR / sigma**2.
+    * ``"default_constant_0.01+shear_weights"`` — CMA-ES with shear weighting,
+      which divides the placeholder by the per-angle weights.
 
     A route that records what it divided by in ``device_info["sigma_basis"]``
-    (standard, sequential, out-of-core, stratified least squares) is reported as
-    recorded; the rules above, which go by whether the caller supplied a
+    (standard, sequential, out-of-core, stratified least squares, CMA-ES) is
+    reported as recorded; the rules above, which go by whether the caller supplied a
     ``sigma``, are the fallback for the routes that do not (streaming).
     """
     if mode == "two_component":

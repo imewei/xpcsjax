@@ -1956,7 +1956,9 @@ class NLSQWrapper(NLSQAdapterBase):
             n_data_observed=n_data_observed,
         )
         result.device_info["sigma_basis"] = sigma_basis_of(
-            data, dropped_uniform=sigma_for_solver is None
+            getattr(stratified_data, "sigma", None),
+            getattr(data, "sigma_is_default", False),
+            dropped_uniform=sigma_for_solver is None,
         )
         return result
 
@@ -3437,7 +3439,9 @@ class NLSQWrapper(NLSQAdapterBase):
             "type": "CPU",  # Sequential strategy runs on CPU via nlsq.CurveFit
             "backend": "nlsq.CurveFit",
             "strategy": "sequential_per_angle",
-            "sigma_basis": sigma_basis_of(data),
+            "sigma_basis": sigma_basis_of(
+                getattr(data, "sigma", None), getattr(data, "sigma_is_default", False)
+            ),
             # The rating counts solved angles; it does not read chi-squared.
             "quality_flag_basis": "angle_success_rate",
         }

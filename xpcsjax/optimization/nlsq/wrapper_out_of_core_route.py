@@ -137,7 +137,9 @@ def run_out_of_core_route(
             "strategy": "out_of_core",
             "fast_mode": use_fast_mode,
             "decision": strategy_reason,
-            "sigma_basis": sigma_basis_of(data),
+            "sigma_basis": sigma_basis_of(
+                getattr(data, "sigma", None), getattr(data, "sigma_is_default", False)
+            ),
         },
         recovery_actions=[recovery_tag],
         quality_flag=quality_flag,

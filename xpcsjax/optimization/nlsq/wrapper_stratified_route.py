@@ -683,7 +683,10 @@ def run_stratified_ls_route(
             result.device_info["fallback_occurred"] = True
             result.device_info["fallback_reason"] = streaming_fallback_reason
 
-        result.device_info["sigma_basis"] = sigma_basis_of(data)
+        # The solve divides by the stratified copy's sigma; the placeholder flag lives on `data`.
+        result.device_info["sigma_basis"] = sigma_basis_of(
+            getattr(stratified_data, "sigma", None), getattr(data, "sigma_is_default", False)
+        )
 
         logger.info("=" * 80)
         logger.info("STRATIFIED LEAST-SQUARES COMPLETE")

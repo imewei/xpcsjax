@@ -21,6 +21,7 @@ from xpcsjax.optimization.nlsq.core import (
     _get_param_names,
     _load_initial_params_from_config,
     _normalize_data_to_object,
+    fit_nlsq_cmaes,
     fit_nlsq_jax,
 )
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
@@ -29,6 +30,7 @@ from xpcsjax.optimization.nlsq.wrapper_stratified_route import run_stratified_ls
 from xpcsjax.service.fit_quality import sigma_source
 
 _MODE = "laminar_flow"
+_UNIT = "unit"
 _SEQUENTIAL = {"optimization": {"stratification": {"force_sequential_fallback": True}}}
 
 
@@ -84,10 +86,12 @@ def test_sequential_rating_says_it_comes_from_the_angle_success_rate():
 # --- out-of-core and stratified least squares ----------------------------------
 
 
-def _wrapper_inputs(sigma):
-    config = ConfigManager(config_override=base._config(_MODE))
-    data = _data(sigma)
+def _wrapper_inputs(sigma, extra=None):
+    config = ConfigManager(config_override=base._config(_MODE, extra_top=extra))
+    data = _data(None if sigma == _UNIT else sigma)
     obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    if sigma == _UNIT:  # a direct caller's object that carries no sigma at all
+        obj.sigma, obj.sigma_is_default = None, False
     initial, scaling = _load_initial_params_from_config(config, _MODE, data)
     x0 = np.array([initial[name] for name in _get_param_names(_MODE)])
     width = 0.5 * np.abs(x0) + 1e-3
@@ -96,8 +100,8 @@ def _wrapper_inputs(sigma):
 
 @pytest.mark.parametrize(
     ("sigma", "expected"),
-    [(None, "default_constant_0.01"), (1e-4, "data")],
-    ids=["no_sigma", "uniform_sigma"],
+    [(None, "default_constant_0.01"), (1e-4, "data"), (_UNIT, "none_unweighted")],
+    ids=["no_sigma", "uniform_sigma", "unit_sigma"],
 )
 def test_out_of_core_divides_by_the_sigma_it_was_given(monkeypatch, sigma, expected):
     decision = StrategyDecision(NLSQStrategy.OUT_OF_CORE, 0.001, 0.0, 1.0, "forced")
@@ -112,13 +116,15 @@ def test_out_of_core_divides_by_the_sigma_it_was_given(monkeypatch, sigma, expec
 
 @pytest.mark.parametrize(
     ("sigma", "expected"),
-    [(None, "default_constant_0.01"), (1e-4, "data")],
-    ids=["no_sigma", "uniform_sigma"],
+    [(None, "default_constant_0.01"), (1e-4, "data"), (_UNIT, "none_unweighted")],
+    ids=["no_sigma", "uniform_sigma", "unit_sigma"],
 )
 def test_stratified_least_squares_divides_by_the_sigma_it_was_given(sigma, expected):
     config = ConfigManager(config_override=base._config(_MODE))
-    raw = _data(sigma)
+    raw = _data(None if sigma == _UNIT else sigma)
     obj = _normalize_data_to_object(raw, config, logging.getLogger(__name__))
+    if sigma == _UNIT:
+        obj.sigma, obj.sigma_is_default = None, False
     t = raw["t1"][:, 0]
     phi, i, j = (
         a.ravel()
@@ -152,4 +158,40 @@ def test_stratified_least_squares_divides_by_the_sigma_it_was_given(sigma, expec
         stratification_diagnostics=None,
     )
     assert result is not None
+    assert sigma_source(result, _MODE) == expected
+
+
+def test_sequential_divides_by_one_when_the_object_has_no_sigma():
+    obj, config, x0, bounds, scaling = _wrapper_inputs(_UNIT, _SEQUENTIAL)
+    result = NLSQWrapper(enable_recovery=False).fit(
+        obj, config, x0, bounds, analysis_mode=_MODE, per_angle_scaling_initial=scaling
+    )
+    assert result.device_info["strategy"] == "sequential_per_angle"
+    assert sigma_source(result, _MODE) == "none_unweighted"
+
+
+# --- CMA-ES ----------------------------------------------------------------------
+
+_CMAES = {"cmaes": {"enable": True, "auto_select": False}}
+_SHEAR = {"anti_degeneracy": {"shear_weighting": {"enable": True}}}
+
+
+@pytest.mark.parametrize(
+    ("sigma", "nlsq", "expected"),
+    [
+        (None, _CMAES, "default_constant_0.01"),
+        (1e-4, _CMAES, "data"),
+        (None, {**_CMAES, **_SHEAR}, "default_constant_0.01+shear_weights"),
+    ],
+    ids=["no_sigma", "supplied_sigma", "no_sigma_shear_weighted"],
+)
+def test_cmaes_labels_the_sigma_both_of_its_solves_divide_by(sigma, nlsq, expected):
+    config = ConfigManager(
+        config_override=base._config(_MODE, extra_top={"optimization": {"nlsq": nlsq}})
+    )
+    data = base._synthetic_data(_MODE, n_phi=5)
+    if sigma is None:
+        del data["sigma"]
+    result = fit_nlsq_cmaes(data, config)
+    assert result.device_info["method"] == "cmaes"
     assert sigma_source(result, _MODE) == expected
