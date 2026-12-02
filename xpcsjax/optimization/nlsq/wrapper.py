@@ -1346,6 +1346,22 @@ class NLSQWrapper(NLSQAdapterBase):
         if per_angle_scaling:
             n_phi = n_phi_unique
 
+            # shortcut: the expansion below reads only the compact layout (same as main), so a
+            # dense seed is misread; with a hold the reduction then keeps the wrong prefix.
+            # Refuse that combination; no-hold behaviour is unchanged. Lift when the dense
+            # seed is supported on this route (see followup-issue-dense-seed.md).
+            if (
+                resolved_physical is not None
+                and not resolved_physical.is_noop
+                and len(validated_params) > 2 + len(physical_param_names)
+            ):
+                raise ValueError(
+                    "A dense per-angle vector is not supported on the standard direct route "
+                    "when a parameter is held (equal bounds, fixed_parameters or "
+                    "active_parameters): pass the compact [contrast, offset, *physical] seed, "
+                    "or use the sequential route."
+                )
+
             # Expand parameters from compact to per-angle form
             # Input:  [contrast, offset, *physical] (e.g., 5 params)
             # Output: [contrast_0, ..., contrast_{n-1}, offset_0, ..., offset_{n-1}, *physical]

@@ -117,3 +117,5 @@ Ruling: the homodyne strategy functions also refuse equal contrast/offset bounds
 Ruling: the heterodyne stratified dispatch re-raises `NLSQHeldScalingNotSupportedError` before its
   best-effort fallback catch — the fallback would run the in-memory fit, which is the OOM path
   the user avoided and hides the refusal — cost if wrong: none.
+
+Ruling: standard direct route + dense per-angle seed + any hold raises ValueError; the no-hold dense behaviour is left as on main — the compact-only expansion (wrapper.py Step 6.6) is identical to f87f647 and misreads a dense seed with nothing held (boundary test: 7-slot seed reaches the solver as 8 slots), so it is not caused by holding and a dense-seed rewrite does not belong in this PR — cost if wrong: a caller with a dense seed and a hold gets an error instead of a (wrong) fit; no-hold callers see no change. Follow-up: followup-issue-dense-seed.md.

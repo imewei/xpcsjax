@@ -47,10 +47,11 @@ _ROUTES = {
 }
 
 
-def _direct_fit(route, monkeypatch, *, held, omit_bounds=False, dense_seed=False):
+def _direct_fit(route, monkeypatch, *, held, omit_bounds=False, dense_seed=False, free=False):
     """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``.
 
-    ``dense_seed`` starts from ``[contrast x 2 | offset x 2 | physics]`` on two angles.
+    ``free`` holds nothing at all. ``dense_seed`` starts from
+    ``[contrast x 2 | offset x 2 | physics]`` on two angles.
     """
     n_phi, extra = _ROUTES[route]
     if dense_seed:
@@ -59,7 +60,7 @@ def _direct_fit(route, monkeypatch, *, held, omit_bounds=False, dense_seed=False
     config = ConfigManager(
         config_override=base._config(
             _MODE,
-            fixed_parameters=None if held else {"alpha": _HELD},
+            fixed_parameters=None if held or free else {"alpha": _HELD},
             extra_top={"optimization": optimization},
         )
     )
@@ -407,3 +408,44 @@ def test_direct_call_now_validates_the_fixed_parameter_names():
     # #100's validation runs on a direct call too: a typo no longer passes silently.
     with pytest.raises(ValueError, match="D0_typo"):
         _direct_wrapper_call(fixed_parameters={"D0_typo": 1.0})
+
+
+# --- dense per-angle seed on the standard direct route -------------------------
+
+
+class _SolverBoundaryError(Exception):
+    """Stops the fit once the standard solver has been handed its inputs."""
+
+
+def _standard_solver_inputs(monkeypatch, *, held, free=False):
+    seen = {}
+
+    def spy(self, **kwargs):
+        seen["x0"] = np.asarray(kwargs["validated_params"])
+        seen["bounds"] = kwargs["nlsq_bounds"]
+        raise _SolverBoundaryError
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
+    with pytest.raises(_SolverBoundaryError):
+        _direct_fit("standard", monkeypatch, held=held, dense_seed=True, free=free)
+    return seen
+
+
+def test_standard_route_hands_a_dense_seed_to_the_solver_unchanged(monkeypatch):
+    # No hold at all: pins the compact-only expansion that main also has (see the follow-up
+    # issue). When the dense seed is supported this assertion becomes len(x0) == 7.
+    seen = _standard_solver_inputs(monkeypatch, held=False, free=True)
+    # [c0, c1, o0, o1, D0, alpha, D_offset] is read as compact: c1 becomes the offset seed.
+    assert seen["x0"].size == 2 * 2 + (2 + 2 + _N_PHYSICAL - 2)
+    assert seen["bounds"][0].size == seen["x0"].size
+
+
+def test_standard_route_rejects_a_dense_seed_when_a_parameter_is_held(monkeypatch):
+    # With a hold the double expansion would reduce a misread vector; refuse instead.
+    monkeypatch.setattr(
+        NLSQWrapper,
+        "_execute_optimization_with_fallback",
+        lambda self, **kw: pytest.fail("the solver must not be reached"),
+    )
+    with pytest.raises(ValueError, match="dense per-angle vector is not supported"):
+        _direct_fit("standard", monkeypatch, held=True, dense_seed=True)
