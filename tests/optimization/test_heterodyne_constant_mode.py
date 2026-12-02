@@ -134,6 +134,8 @@ def _b2_config_dict() -> dict:
             "dt": _B2_DT,
             "start_frame": 1,
             "end_frame": _B2_N_TIMES,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _B2_Q},
         },
         "scaling": {

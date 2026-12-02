@@ -249,6 +249,8 @@ def _build_model() -> HeterodyneModel:
             "dt": _DT,
             "start_frame": 1,
             "end_frame": _N_T,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _Q},
         },
         "scaling": {

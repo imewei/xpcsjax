@@ -25,7 +25,17 @@ def test_cli_b1(tmp_path):
     from xpcsjax.data.xpcs_loader import XPCSDataLoader
 
     requested = tmp_path / "experiment.h5"
-    path = generate_config("static_anisotropic", tmp_path / "cfg.yaml", data_path=str(requested))
+    path = generate_config(
+        "static_anisotropic",
+        tmp_path / "cfg.yaml",
+        data_path=str(requested),
+        q=0.0237,
+        dt=0.1,
+        start_frame=1,
+        time_length=10,
+        frame_step=1,
+        time_unit="seconds",
+    )
     cfg = ConfigManager(str(path)).config
     # The loader must open the requested file, not the template's ./data/sample.hdf...
     exp = XPCSDataLoader(config_dict=cfg).exp_config
@@ -113,8 +123,14 @@ def test_cli_b4(tmp_path, monkeypatch):
         monkeypatch,
         {
             "analysis_mode": "two_component",
-            "temporal": {"dt": 0.1, "time_length": 3},
-            "scattering": {"wavevector_q": 0.0237},
+            "analyzer_parameters": {
+                "dt": 0.1,
+                "start_frame": 1,
+                "end_frame": 3,
+                "frame_step": 1,
+                "time_unit": "seconds",
+                "scattering": {"wavevector_q": 0.0237},
+            },
         },
     )
     assert seen, "model was never evaluated"
@@ -128,7 +144,13 @@ def test_cli_b5(tmp_path, monkeypatch, caplog):
             monkeypatch,
             {
                 "analysis_mode": "static_isotropic",
-                "analyzer_parameters": {"dt": 0.1, "start_frame": 1, "end_frame": 3},
+                "analyzer_parameters": {
+                    "dt": 0.1,
+                    "start_frame": 1,
+                    "end_frame": 3,
+                    "frame_step": 1,
+                    "time_unit": "seconds",
+                },
                 "initial_parameters": {
                     "parameter_names": ["D0", "alpha", "D_offset"],
                     "values": [1000.0, 1.0, 0.0],

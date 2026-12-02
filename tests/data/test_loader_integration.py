@@ -10,19 +10,23 @@ the old placeholder ever did off the maintainer box.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from xpcsjax.data import load_xpcs_data
+from xpcsjax.data.xpcs_loader import XPCSDataFormatError
 
 
-def _write_synthetic_npz_cache(path, *, n_phi: int = 3, n_t: int = 6, q: float = 0.0237):
+def _write_synthetic_npz_cache(
+    path, *, n_phi: int = 3, n_t: int = 6, q: float = 0.0237, dt: float = 0.5
+):
     """Write a minimal, valid 1-D-time-axis NPZ cache the loader can read directly.
 
     Schema mirrors ``XPCSDataLoader._load_from_cache``: ``c2_exp`` ``(n_phi, N, N)``,
     1-D monotonic ``t1``/``t2``, plus ``wavevector_q_list`` / ``phi_angles_list``.
-    No ``cache_metadata_json`` is written, so the q-vector cross-check is bypassed
-    (it is optional). Saved UNCOMPRESSED so ``np.load(mmap_mode="r")`` works.
+    No ``cache_metadata_json`` is written: it is a plain data file, so the frame
+    count and time axis are checked against the configuration instead. Saved UNCOMPRESSED so ``np.load(mmap_mode="r")`` works.
     """
-    t = np.arange(n_t, dtype=np.float64)  # 1-D, strictly monotonic
+    t = np.linspace(0, dt * (n_t - 1), n_t)  # 1-D, strictly monotonic, [0, dt, 2dt, ...]
     phi = np.linspace(0.0, 144.0, n_phi, dtype=np.float64)
     # Symmetric, finite, square per-angle correlation surface (g2-like decay).
     dtau = np.abs(t[:, None] - t[None, :])
@@ -53,6 +57,8 @@ def test_load_synthetic_npz_cache_roundtrip(tmp_path):
             "dt": 0.5,
             "start_frame": 1,
             "end_frame": n_t,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0237},
         },
     }
@@ -76,3 +82,32 @@ def test_load_synthetic_npz_cache_roundtrip(tmp_path):
     # Time arrays are monotonic.
     assert np.all(np.diff(np.asarray(data["t1"])) > 0)
     assert np.all(np.diff(np.asarray(data["t2"])) > 0)
+
+
+def _plain_npz_config(tmp_path, *, dt, end_frame):
+    return {
+        "experimental_data": {
+            "data_folder_path": str(tmp_path),
+            "data_file_name": "synthetic_cache.npz",
+        },
+        "analyzer_parameters": {
+            "dt": dt,
+            "start_frame": 1,
+            "end_frame": end_frame,
+            "frame_step": 1,
+            "time_unit": "seconds",
+            "scattering": {"wavevector_q": 0.0237},
+        },
+    }
+
+
+def test_plain_npz_with_wrong_frame_count_is_an_error(tmp_path):
+    _, n_t = _write_synthetic_npz_cache(tmp_path / "synthetic_cache.npz")
+    with pytest.raises(XPCSDataFormatError, match="frames"):
+        load_xpcs_data(config_dict=_plain_npz_config(tmp_path, dt=0.5, end_frame=n_t + 3))
+
+
+def test_plain_npz_time_axis_must_match_dt(tmp_path):
+    _, n_t = _write_synthetic_npz_cache(tmp_path / "synthetic_cache.npz", dt=0.5)
+    with pytest.raises(XPCSDataFormatError, match="dt"):
+        load_xpcs_data(config_dict=_plain_npz_config(tmp_path, dt=0.1, end_frame=n_t))

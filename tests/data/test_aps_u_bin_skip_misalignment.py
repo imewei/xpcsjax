@@ -14,6 +14,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests._instrument import loader_settings
 from xpcsjax.data.xpcs_loader import XPCSDataFormatError, XPCSDataLoader
 
 
@@ -46,7 +47,7 @@ def _loader() -> XPCSDataLoader:
     exist even to exercise the earlier out-of-range guard.
     """
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {}
+    loader.settings = loader_settings(q=0.02, dt=0.1, start_frame=1, end_frame=4)
     loader.config = {}
     return loader
 
@@ -64,7 +65,6 @@ def test_bin_skip_raises_instead_of_misaligning(tmp_path):
     path = tmp_path / "aps_u.h5"
     _write_aps_u_file(path, n_processed_bins=3, n_matrices=2)
     loader = _loader()
-    loader.analyzer_config["scattering"] = {"wavevector_q": 0.02}
     with pytest.raises(XPCSDataFormatError, match="exceeds available matrices"):
         loader._load_aps_u_format(str(path))
 

@@ -96,6 +96,8 @@ def test_result_builder_reports_undefined_reduced_chi2_only_when_masked():
                 "dt": 0.1,
                 "start_frame": 1,
                 "end_frame": 12,
+                "frame_step": 1,
+                "time_unit": "seconds",
                 "scattering": {"wavevector_q": 0.01},
             }
         }

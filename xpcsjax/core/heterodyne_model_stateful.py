@@ -69,7 +69,9 @@ class HeterodyneModel:
         Parameters
         ----------
         config : dict
-            Configuration with temporal, scattering, and parameters sections.
+            Configuration with ``analyzer_parameters`` (``dt``, ``start_frame``,
+            ``end_frame``, ``frame_step``, ``time_unit``, ``scattering.wavevector_q``)
+            and ``parameters`` sections.
 
         Returns
         -------
@@ -78,56 +80,15 @@ class HeterodyneModel:
         """
         param_manager = HeterodyneParameterManager.from_config(config)
 
-        # Read from analyzer_parameters (canonical) with legacy fallback
-        # ``or {}``: a present-but-null YAML section (``scattering: null``)
-        # arrives as None, not a missing key.
-        ap = config.get("analyzer_parameters") or {}
-        temporal = config.get("temporal") or {}
-        scattering = config.get("scattering") or {}
+        # dt, frames and q come from analyzer_parameters only; a missing, invalid
+        # or old-location value raises InstrumentSettingsError naming the key.
+        from xpcsjax.config.instrument_settings import require_instrument_settings
 
-        if "dt" not in ap and "dt" not in temporal:
-            logger.warning(
-                "HeterodyneModel.from_config: 'dt' missing from both "
-                "analyzer_parameters and temporal config; defaulting to 1.0s. "
-                "This is almost certainly wrong for real XPCS data (typical "
-                "dt is 1e-3 to 1e-6 s) and will silently produce a fit with "
-                "the wrong time axis."
-            )
-        dt = float(ap.get("dt", temporal.get("dt", 1.0)))
-
-        if "start_frame" in ap:
-            start_frame = int(ap["start_frame"])
-            if "end_frame" not in ap:
-                logger.warning(
-                    "HeterodyneModel.from_config: 'start_frame' present but "
-                    "'end_frame' missing from analyzer_parameters; deriving it "
-                    "from temporal.time_length (default 1000). Verify this "
-                    "matches the actual number of time points in the loaded data."
-                )
-            end_frame = int(
-                ap.get("end_frame", start_frame + int(temporal.get("time_length", 1000)) - 1)
-            )
-            n_times = end_frame - start_frame + 1
-            t_start = dt  # relative time within window: first usable frame at 1×dt
-        else:
-            if "time_length" not in temporal:
-                logger.warning(
-                    "HeterodyneModel.from_config: 'time_length' missing from "
-                    "temporal config; defaulting to 1000. Verify this matches "
-                    "the actual number of time points in the loaded data."
-                )
-            n_times = int(temporal.get("time_length", 1000))
-            t_start = float(temporal.get("t_start", dt))
-
-        ap_scat = ap.get("scattering") or {}
-        if "wavevector_q" not in ap_scat and "wavevector_q" not in scattering:
-            logger.warning(
-                "HeterodyneModel.from_config: 'wavevector_q' missing from "
-                "analyzer_parameters.scattering and scattering config; "
-                "defaulting to 0.01 A^-1. This is a physics parameter — "
-                "verify it matches the actual q-value for this data."
-            )
-        q = float(ap_scat.get("wavevector_q", scattering.get("wavevector_q", 0.01)))
+        settings = require_instrument_settings(config, "two_component")
+        dt = settings.dt
+        n_times = settings.n_frames
+        t_start = dt  # relative time within window: first usable frame at 1×dt
+        q = settings.q
 
         factors = create_physics_factors(
             n_times=n_times,

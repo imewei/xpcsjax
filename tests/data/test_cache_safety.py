@@ -15,16 +15,27 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests._instrument import loader_settings
 from xpcsjax.data.xpcs_loader import XPCSDataLoader
 
 
 def _bare_loader() -> XPCSDataLoader:
     """Bypass __init__ to avoid needing a YAML config on disk."""
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {"scattering": {"wavevector_q": 0.0054}}
+    loader.settings = loader_settings(q=0.0054, dt=1.0, start_frame=1, end_frame=4)
     loader.exp_config = {"cache_compression": False}
     loader.config = {}
     return loader
+
+
+# Everything validate_cache_q_vector requires for _bare_loader()'s settings.
+_META = {
+    "config_wavevector_q": 0.0054,
+    "q_count": 1,
+    "dt": 1.0,
+    "requested_start_frame": 1,
+    "requested_end_frame": 4,
+}
 
 
 def _good_payload() -> dict[str, np.ndarray]:
@@ -90,7 +101,7 @@ def test_object_dtype_under_data_key_is_refused(tmp_path: Path):
         t2=np.arange(4, dtype=np.float64),
         wavevector_q_list=np.array([0.0054], dtype=np.float64),
         phi_angles_list=np.array([0.0], dtype=np.float64),
-        cache_metadata_json=np.asarray(json.dumps({"config_wavevector_q": 0.0054, "q_count": 1})),
+        cache_metadata_json=np.asarray(json.dumps(_META)),
     )
 
     loader = _bare_loader()
@@ -137,7 +148,7 @@ def test_oversized_cached_shape_rejected_before_materialization(
         t2=np.arange(16, dtype=np.float64),
         wavevector_q_list=np.array([0.0054], dtype=np.float64),
         phi_angles_list=np.array([0.0], dtype=np.float64),
-        cache_metadata_json=np.asarray(json.dumps({"config_wavevector_q": 0.0054, "q_count": 1})),
+        cache_metadata_json=np.asarray(json.dumps(_META)),
     )
 
     monkeypatch.setattr(xl, "MAX_CORRELATION_ALLOC_BYTES", 1024)

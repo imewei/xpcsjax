@@ -58,6 +58,8 @@ def _cmaes_smoke_config_dict() -> dict:
             "dt": _DT,
             "start_frame": 1,
             "end_frame": _N_TIMES,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _Q},
         },
         "scaling": {

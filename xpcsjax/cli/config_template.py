@@ -15,6 +15,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from xpcsjax.config.instrument_settings import instrument_problems
 from xpcsjax.config.manager import ConfigManager
 from xpcsjax.service.config import ValidationReport, available_modes
 from xpcsjax.utils.logging import get_logger
@@ -77,6 +78,10 @@ def generate_config(
     q: float | None = None,
     dt: float | None = None,
     time_length: int | None = None,
+    start_frame: int | None = None,
+    frame_step: int | None = None,
+    time_unit: str | None = None,
+    gap: float | None = None,
 ) -> Path:
     """Generate a populated configuration file from a mode-specific template.
 
@@ -101,6 +106,11 @@ def generate_config(
         If provided, injected as ``analyzer_parameters.dt``.
     time_length : int or None, optional
         If provided, injected as ``end_frame`` (last frame, inclusive).
+    start_frame, frame_step, time_unit : optional
+        If provided, injected as ``analyzer_parameters.<name>``.
+    gap : float or None, optional
+        If provided, injected as ``geometry.stator_rotor_gap``; ignored (with a
+        warning) for modes other than ``laminar_flow``.
 
     Returns
     -------
@@ -130,15 +140,11 @@ def generate_config(
     with open(template_path, encoding="utf-8") as f:
         content = f.read()
 
-    # ------------------------------------------------------------------
-    # String-level substitutions against the canonical placeholder values
-    # used in every xpcsjax template (verified across all 4 templates):
-    #   file_path: null            wavevector_q: 0.0237
-    #   dt: 0.1                    end_frame: 1000
-    # ------------------------------------------------------------------
-    import yaml
+    # Every instrument setting ships blank (``key: null``) in the templates; a
+    # provided value fills its line, an unprovided one stays blank (a draft).
+    import re
 
-    substitutions: list[tuple[str, str]] = []
+    import yaml
 
     def _scalar(value: object) -> str:
         # yaml.dump appends a "\n...\n" document-end marker to a bare scalar;
@@ -153,26 +159,29 @@ def generate_config(
             return yaml.dump(value, default_style='"', width=1 << 31).strip()
         return yaml.dump(value, default_flow_style=True, width=1 << 31).splitlines()[0].strip()
 
+    def _fill(text: str, key: str, value: object) -> str:
+        pattern = re.compile(rf"(?m)^(\s*){re.escape(key)}:([ \t]*)null\b")
+        if not pattern.search(text):
+            logger.warning("Blank '%s' not found in template for mode '%s'", key, mode)
+            return text
+        return pattern.sub(lambda m: f"{m.group(1)}{key}: {_scalar(value)}", text, count=1)
+
     if data_path is not None:
-        substitutions.append(("file_path: null", f"file_path: {_scalar(data_path)}"))
-
-    if q is not None:
-        substitutions.append(("wavevector_q: 0.0237", f"wavevector_q: {_scalar(q)}"))
-
-    if dt is not None:
-        substitutions.append(("dt: 0.1", f"dt: {_scalar(dt)}"))
-
-    if time_length is not None:
-        substitutions.append(("end_frame: 1000", f"end_frame: {_scalar(time_length)}"))
-
-    for placeholder, replacement in substitutions:
-        if placeholder not in content:
-            logger.warning(
-                "Placeholder '%s' not found in template for mode '%s'",
-                placeholder,
-                mode,
-            )
-        content = content.replace(placeholder, replacement, 1)
+        content = _fill(content, "file_path", data_path)
+    if gap is not None and mode != "laminar_flow":
+        logger.warning("stator_rotor_gap is a laminar_flow setting; ignored for mode '%s'", mode)
+        gap = None
+    for key, value in (
+        ("wavevector_q", q),
+        ("dt", dt),
+        ("end_frame", time_length),
+        ("start_frame", start_frame),
+        ("frame_step", frame_step),
+        ("time_unit", time_unit),
+        ("stator_rotor_gap", gap),
+    ):
+        if value is not None:
+            content = _fill(content, key, value)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
@@ -224,8 +233,10 @@ def validate_config_file(config_path: Path | str) -> ValidationReport:
     Returns
     -------
     ValidationReport
-        ``ok=True`` if the file exists, parses as YAML, and constructs a
-        valid ``ConfigManager``; otherwise ``ok=False`` with the failure
+        ``ok=True`` if the file exists, parses as YAML, constructs a valid
+        ``ConfigManager`` and its instrument settings are valid; blank or
+        absent settings do not fail it but are listed in ``incomplete``
+        (``status == "incomplete"``). Otherwise ``ok=False`` with the failure
         reason in ``errors``.
     """
     config_path = Path(config_path)
@@ -259,7 +270,11 @@ def validate_config_file(config_path: Path | str) -> ValidationReport:
     except Exception as exc:
         return ValidationReport(ok=False, errors=[f"Structural validation failed: {exc}"])
 
-    return ValidationReport(ok=True)
+    # Instrument settings: blank/absent = incomplete draft (ok, reported); invalid
+    # or in an old key location = error. XPCSJAX_VALIDATE_CONFIG does not skip this.
+    missing, invalid, structural = instrument_problems(parsed)
+    errors = [*invalid, *structural]
+    return ValidationReport(ok=not errors, errors=errors, incomplete=list(missing))
 
 
 # -----------------------------------------------------------------------------
@@ -336,11 +351,19 @@ def interactive_builder(mode: str) -> dict[str, Any]:
 
     print(f"=== xpcsjax Config Builder (mode={mode}) ===\n")
 
+    # No defaults: every instrument setting is asked for and must be answered.
     data_path = _prompt("Data file path", "", required=True)
-    q = _prompt("Wavevector q [Å⁻¹]", "0.0237", cast=float)
-    dt = _prompt("Time step dt [seconds]", "0.1", cast=float)
-    start_frame = _prompt("Starting frame (1-indexed)", "1", cast=int)
-    end_frame = _prompt("Ending frame (inclusive)", "1000", cast=int)
+    q = _prompt("Wavevector q [Å⁻¹]", "", required=True, cast=float)
+    dt = _prompt("Time step dt [seconds]", "", required=True, cast=float)
+    start_frame = _prompt("Starting frame (1-indexed)", "", required=True, cast=int)
+    end_frame = _prompt("Ending frame (inclusive; -1 is not accepted)", "", required=True, cast=int)
+    frame_step = _prompt("Frame step (must be 1)", "", required=True, cast=int)
+    time_unit = _prompt('Time unit (must be "seconds")', "", required=True)
+    gap = (
+        _prompt("Stator-rotor gap [Å]", "", required=True, cast=float)
+        if mode == "laminar_flow"
+        else None
+    )
 
     phi_raw = _prompt("Phi angles (comma-separated, degrees)", "0.0")
     try:
@@ -365,6 +388,8 @@ def interactive_builder(mode: str) -> dict[str, Any]:
             "dt": dt,
             "start_frame": start_frame,
             "end_frame": end_frame,
+            "frame_step": frame_step,
+            "time_unit": time_unit,
             "scattering": scattering,
         },
         "experimental_data": {
@@ -379,6 +404,9 @@ def interactive_builder(mode: str) -> dict[str, Any]:
             "directory": output_dir,
         },
     }
+
+    if gap is not None:
+        config["analyzer_parameters"]["geometry"] = {"stator_rotor_gap": gap}
 
     logger.info("Interactive config built (mode=%s)", mode)
     print("\nConfiguration built successfully.")

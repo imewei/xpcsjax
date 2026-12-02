@@ -61,29 +61,25 @@ analysis_mode: "two_component"
 # -----------------------------------------------------------------------------
 # ANALYZER PARAMETERS
 # -----------------------------------------------------------------------------
+# Every value below is required and comes only from this file; a blank value makes
+# a fit fail and name the key. two_component takes no geometry.stator_rotor_gap
+# (the gap is a laminar_flow setting; one given here is ignored).
 analyzer_parameters:
-  dt: 0.1                               # Time step [seconds]. MUST be > 0.
+  dt: null                              # Time step [seconds]. MUST be > 0.
                                         # For heterodyne, dt must resolve the
                                         # cross-term oscillation period. Wrong dt
                                         # → wrong D0_ref, D0_sample, AND v0.
-  start_frame: 1                        # First frame, 1-INDEXED. MUST be >= 1.
+  start_frame: null                     # First frame, 1-INDEXED. MUST be >= 1.
                                         # Skip beam-on transients.
-  end_frame: 1000                       # Last frame, INCLUSIVE. MUST be > start_frame.
+  end_frame: null                       # Last frame, INCLUSIVE. MUST be > start_frame.
                                         # ⚠ -1 sentinel REJECTED — resolve absolute first.
-  frame_step: 1                         # 1 = use all (RECOMMENDED for heterodyne).
-                                        # >1 = subsample for exploration.
-  time_unit: "seconds"                  # "seconds" — internal math assumes SI.
+  frame_step: null                      # Stride between frames. MUST be 1 (every frame).
+  time_unit: null                       # MUST be "seconds" — internal math assumes SI seconds.
 
   scattering:
-    wavevector_q: 0.0237                # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
+    wavevector_q: null                  # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
                                         # q = 4π/λ · sin(θ/2). Wrong q → wrong D0
                                         # for both reference AND sample components.
-
-  geometry:
-    stator_rotor_gap: 2000000           # Cross-term path length [Å].
-                                        # For heterodyne, this enters the cross-term
-                                        # phase factor integration. Set physically
-                                        # accurately (here 200 µm = 2×10⁶ Å).
 
 # -----------------------------------------------------------------------------
 # ANALYSIS SETTINGS

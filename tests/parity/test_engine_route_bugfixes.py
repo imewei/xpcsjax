@@ -243,6 +243,8 @@ def _single_angle_config() -> ConfigManager:
             "dt": _SA_DT,
             "start_frame": 1,
             "end_frame": _SA_N_T,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _SA_Q},
         },
         "scaling": {

@@ -20,6 +20,7 @@ from __future__ import annotations
 import h5py
 import numpy as np
 
+from tests._instrument import loader_settings
 from xpcsjax.data.xpcs_loader import XPCSDataLoader
 
 
@@ -52,7 +53,7 @@ def _write_multi_bin_aps_u_file(path, *, n_q: int, n_phi: int, n_t: int = 4) -> 
 
 def _bare_loader(config: dict | None = None) -> XPCSDataLoader:
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {}
+    loader.settings = loader_settings(q=0.0054, dt=0.1, start_frame=1, end_frame=4)
     loader.config = config or {}
     loader.load_degradations = []
     return loader

@@ -48,26 +48,21 @@ analysis_mode: "static_isotropic"
 # -----------------------------------------------------------------------------
 # ANALYZER PARAMETERS — describe the experimental run
 # -----------------------------------------------------------------------------
+# Every value below is required and comes only from this file; a blank value makes
+# a fit fail and name the key. stator_rotor_gap is a laminar_flow setting only.
 analyzer_parameters:
-  dt: 0.1                       # Time step between frames [seconds]. MUST be > 0.
+  dt: null                      # Time step between frames [seconds]. MUST be > 0.
                                 # Wrong dt → wrong D0 (D0 scales with dt).
-  start_frame: 1                # First frame to analyze, 1-INDEXED. MUST be >= 1.
+  start_frame: null             # First frame to analyze, 1-INDEXED. MUST be >= 1.
                                 # Use > 1 to skip beam-on transients.
-  end_frame: 1000               # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
+  end_frame: null               # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
                                 # ⚠ -1 sentinel is REJECTED; resolve to absolute first.
-  frame_step: 1                 # Stride between frames. 1 = use all (RECOMMENDED).
-                                # >1 = subsample for exploration (logged when active).
-  time_unit: "seconds"          # "seconds" (default) — internal math assumes SI.
+  frame_step: null              # Stride between frames. MUST be 1 (every frame).
+  time_unit: null               # MUST be "seconds" — internal math assumes SI seconds.
 
   scattering:
-    wavevector_q: 0.0237        # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
+    wavevector_q: null          # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
                                 # q = 4π/λ · sin(θ/2). Wrong q → wrong D0 (q² scaling).
-
-  geometry:
-    stator_rotor_gap: 2000000   # Couette gap [Å]. UNUSED in static; required by
-                                # loader for cross-mode symmetry. Set realistically
-                                # (here 200 µm) so config remains valid if you
-                                # later switch to laminar_flow.
 
 # -----------------------------------------------------------------------------
 # ANALYSIS SETTINGS

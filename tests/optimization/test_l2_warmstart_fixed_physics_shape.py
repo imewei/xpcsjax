@@ -59,6 +59,8 @@ def _make_model_with_fixed_ref_params(n_phi: int, n_t: int = 16):
             "dt": _DT,
             "start_frame": 1,
             "end_frame": n_t,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _Q},
         },
         "scaling": {

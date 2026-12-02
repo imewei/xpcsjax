@@ -97,7 +97,31 @@ def _build_parser() -> argparse.ArgumentParser:
         "--time-length",
         type=int,
         default=None,
-        help="Number of frames (injected as end_frame, inclusive)",
+        help="Last frame, inclusive (injected as end_frame)",
+    )
+    parser.add_argument(
+        "--start-frame",
+        type=int,
+        default=None,
+        help="First frame, 1-indexed (injected as start_frame)",
+    )
+    parser.add_argument(
+        "--frame-step",
+        type=int,
+        default=None,
+        help="Frame step (injected as frame_step; must be 1)",
+    )
+    parser.add_argument(
+        "--time-unit",
+        type=str,
+        default=None,
+        help='Time unit (injected as time_unit; must be "seconds")',
+    )
+    parser.add_argument(
+        "--gap",
+        type=float,
+        default=None,
+        help="Stator-rotor gap [Å] (laminar_flow only; injected as stator_rotor_gap)",
     )
     parser.add_argument(
         "--overwrite",
@@ -169,7 +193,11 @@ def main() -> None:
         print(f"Validating: {args.output}")
         report = validate_config_file(args.output)
         if report.ok:
-            print("Result: VALID")
+            print(f"Result: {report.status.upper()}")
+            if report.incomplete:
+                print("Blank instrument settings (a fit needs every one):")
+                for key in report.incomplete:
+                    print(f"  - {key}")
         else:
             for err in report.errors:
                 print(f"ERROR: {err}")
@@ -204,6 +232,10 @@ def main() -> None:
             q=args.q,
             dt=args.dt,
             time_length=args.time_length,
+            start_frame=args.start_frame,
+            frame_step=args.frame_step,
+            time_unit=args.time_unit,
+            gap=args.gap,
         )
         print(f"Created: {output}")
     except FileExistsError as exc:

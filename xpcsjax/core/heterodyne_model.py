@@ -182,12 +182,11 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
             t = t1_arr.reshape(-1)
 
         if dt is None:
-            # t is a concrete array here (compute_g1 is not JIT-compiled).
-            # Use plain Python/numpy arithmetic to get a Python float — avoids
-            # creating a JAX 0-d array that forces JIT retracing on every new t.
-            dt_float = float(t[1] - t[0]) if len(t) > 1 else 1.0
-        else:
-            dt_float = float(dt)
+            raise ValueError(
+                "dt is required: it comes from analyzer_parameters.dt, never from the "
+                "time axis or a default"
+            )
+        dt_float = float(dt)
 
         phi_arr = jnp.asarray(phi)
         if phi_arr.ndim == 0:
@@ -282,7 +281,7 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
 
             Optional keys:
 
-            - ``dt``: time step (default 1.0).
+            - ``dt``: time step (required; no default).
             - ``contrast``: speckle contrast (default 1.0).
             - ``offset``: baseline offset (default 0.0).
         ctx : dict, optional
@@ -297,7 +296,9 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
 
         t = jnp.asarray(data["t"])
         q = float(data["q"])
-        dt = float(data.get("dt", 1.0))
+        if data.get("dt") is None:
+            raise ValueError("data['dt'] is required (analyzer_parameters.dt); there is no default")
+        dt = float(data["dt"])
         contrast = float(data.get("contrast", 1.0))
         offset = float(data.get("offset", 0.0))
 

@@ -110,6 +110,10 @@ def test_orchestrator_heterodyne_writes_all_files(
     config = {
         "analyzer_parameters": {
             "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },
@@ -208,7 +212,15 @@ def test_missing_q_raises(
     converged_homodyne_result,
     synthetic_multi_angle_data,
 ):
-    bad_config = {"analyzer_parameters": {"dt": 0.1}}
+    bad_config = {
+        "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
+        }
+    }
     with pytest.raises(ValueError, match="wavevector_q"):
         generate_nlsq_plots(
             model=homodyne_model,

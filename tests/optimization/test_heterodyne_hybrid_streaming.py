@@ -15,11 +15,12 @@ def _make_synthetic_heterodyne(n_phi: int = 2, n_t: int = 8, seed: int = 0):
     """
     import jax.numpy as jnp
 
+    from tests._instrument import template_config
     from xpcsjax.config import ConfigManager
     from xpcsjax.core.heterodyne_jax_backend import compute_c2_heterodyne
     from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
 
-    cfg = ConfigManager("xpcsjax/config/templates/xpcsjax_two_component.yaml")
+    cfg = ConfigManager(config_override=template_config("two_component"))
     model = HeterodyneModel.from_config(cfg.config)
 
     t = np.arange(1, n_t + 1, dtype=np.float64) * model.dt

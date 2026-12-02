@@ -101,6 +101,8 @@ def test_stratified_ls_clips_out_of_bounds_physics_init(caplog):
             "dt": 0.1,
             "start_frame": 1,
             "end_frame": n_t,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
         },
         "scaling": {

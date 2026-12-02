@@ -28,6 +28,12 @@ types
     safety.
 """
 
+from xpcsjax.config.instrument_settings import (
+    InstrumentSettings,
+    InstrumentSettingsError,
+    instrument_problems,
+    require_instrument_settings,
+)
 from xpcsjax.config.manager import ConfigManager, load_xpcs_config
 from xpcsjax.config.parameter_manager import ParameterManager
 from xpcsjax.config.parameter_registry import (
@@ -63,6 +69,10 @@ from xpcsjax.config.types import (
 __all__ = [
     # Configuration management
     "ConfigManager",
+    "InstrumentSettings",
+    "InstrumentSettingsError",
+    "instrument_problems",
+    "require_instrument_settings",
     "load_xpcs_config",
     # Parameter manager
     "ParameterManager",

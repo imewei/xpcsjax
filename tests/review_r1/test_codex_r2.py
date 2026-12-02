@@ -130,7 +130,7 @@ def test_r2_a10_npz_has_one_phi_per_surface():
     np.savez(buf, **data)
     buf.seek(0)
     with pytest.raises(XPCSDataFormatError):
-        load_from_cache(_bare_loader(), buf)
+        load_from_cache(_bare_loader(), buf, managed=False)
 
 
 def _preview_call(cfg):
@@ -160,6 +160,8 @@ def test_r2_a12_and_config_b5_two_component_preview_uses_fit_inputs():
             "dt": 0.1,
             "start_frame": 1,
             "end_frame": 4,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"phi_angles": [0.0]},
         },
     }
@@ -171,7 +173,13 @@ def test_r2_a12_and_config_b5_two_component_preview_uses_fit_inputs():
 def test_r2_c1_reordered_active_list_keeps_registry_order():
     cfg = {
         "analysis_mode": "static_isotropic",
-        "analyzer_parameters": {"dt": 0.1, "start_frame": 1, "end_frame": 2},
+        "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 2,
+            "frame_step": 1,
+            "time_unit": "seconds",
+        },
         "initial_parameters": {
             "parameter_names": ["D0", "alpha", "D_offset"],
             "values": [100.0, 0.8, 0.25],
@@ -212,12 +220,19 @@ def test_r2_c4_cache_replay_does_not_accumulate():
     import io
     import json
 
-    from tests.review_r1.test_codex_data import _bare_loader, _qc_data
+    from tests.review_r1.test_codex_data import Q, _bare_loader, _qc_data
     from xpcsjax.data.npz_cache import load_from_cache
 
     loader = _bare_loader()
     buf = io.BytesIO()
-    np.savez(buf, **_qc_data(), cache_metadata_json=json.dumps({"load_degradations": ["fallback"]}))
+    metadata = {
+        "load_degradations": ["fallback"],
+        "config_wavevector_q": Q,
+        "dt": 1.0,
+        "requested_start_frame": 1,
+        "requested_end_frame": 4,
+    }
+    np.savez(buf, **_qc_data(), cache_metadata_json=json.dumps(metadata))
     raw = buf.getvalue()
     for _ in range(2):
         load_from_cache(loader, io.BytesIO(raw))
@@ -230,7 +245,13 @@ def test_r2_data_b17_schema_validation_reports_instead_of_raising():
     report = validate_config_schema(
         {
             "experimental_data": {"data_folder_path": ".", "data_file_name": "x.hdf"},
-            "analyzer_parameters": {"start_frame": 1, "end_frame": 4, "dt": "bad"},
+            "analyzer_parameters": {
+                "start_frame": 1,
+                "end_frame": 4,
+                "frame_step": 1,
+                "time_unit": "seconds",
+                "dt": "bad",
+            },
         }
     )
     assert not report.is_valid
@@ -339,7 +360,13 @@ def test_r3_a9_schema_validation_reports_overflowing_number():
     report = validate_config_schema(
         {
             "experimental_data": {"data_folder_path": ".", "data_file_name": "x.hdf"},
-            "analyzer_parameters": {"start_frame": 1, "end_frame": 4, "dt": 10**400},
+            "analyzer_parameters": {
+                "start_frame": 1,
+                "end_frame": 4,
+                "frame_step": 1,
+                "time_unit": "seconds",
+                "dt": 10**400,
+            },
         }
     )
     assert not report.is_valid
@@ -358,6 +385,8 @@ def test_r3_c1_stateful_plot_model_keeps_its_own_grid_at_fit_q():
             "dt": 0.1,
             "start_frame": 1,
             "end_frame": 4,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
             "geometry": {"stator_rotor_gap": 1.0},
         },
@@ -434,7 +463,7 @@ def test_r4_a2_phi_column_is_flattened_at_the_boundary():
     buf = io.BytesIO()
     np.savez(buf, **data)
     buf.seek(0)
-    loaded = load_from_cache(_bare_loader(), buf)
+    loaded = load_from_cache(_bare_loader(), buf, managed=False)
     np.testing.assert_array_equal(loaded["phi_angles_list"], [0.0, 45.0])
 
 
@@ -451,6 +480,8 @@ def test_r4_c1_fit_q_twin_does_not_chain_previous_twins():
             "dt": 0.1,
             "start_frame": 1,
             "end_frame": 4,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
             "geometry": {"stator_rotor_gap": 1.0},
         },

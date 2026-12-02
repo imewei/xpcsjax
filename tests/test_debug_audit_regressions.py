@@ -164,6 +164,8 @@ def test_aps_old_zero_selection_raises(tmp_path, monkeypatch, quality_enabled) -
             "dt": 0.1,
             "start_frame": 1,
             "end_frame": 8,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.03},
         },
         "data_filtering": data_filtering,
@@ -203,6 +205,8 @@ def test_aps_old_quality_filter_guards_allocation_before_accumulation(
             "dt": 0.1,
             "start_frame": 1,
             "end_frame": 8,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.03},
         },
         "data_filtering": {

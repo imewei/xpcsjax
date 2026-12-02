@@ -198,15 +198,16 @@ class TestHomodyneModelInitValidation:
 
     def _minimal_config(self, end_frame: int = 99) -> dict:
         return {
+            "analysis_mode": "laminar_flow",
             "analyzer_parameters": {
-                "temporal": {
-                    "dt": 1e-3,
-                    "start_frame": 0,
-                    "end_frame": end_frame,
-                },
+                "dt": 1e-3,
+                "start_frame": 1,
+                "end_frame": end_frame,
+                "frame_step": 1,
+                "time_unit": "seconds",
                 "scattering": {"wavevector_q": 0.01},
                 "geometry": {"stator_rotor_gap": 1e6},
-            }
+            },
         }
 
     def test_negative_end_frame_raises_value_error(self) -> None:

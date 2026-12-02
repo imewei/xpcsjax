@@ -92,6 +92,8 @@ def _het_smoke_config_dict() -> dict:
             "dt": _HET_DT,
             "start_frame": 1,
             "end_frame": _HET_N_TIMES,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _HET_Q},
         },
         "scaling": {

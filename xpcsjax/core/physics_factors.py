@@ -87,7 +87,7 @@ class PhysicsFactors:
 
     # Configuration parameters
     wavevector_q: float
-    stator_rotor_gap: float
+    stator_rotor_gap: float | None
     dt: float
 
     # Pre-computed factors
@@ -102,7 +102,7 @@ class PhysicsFactors:
     def from_config(
         cls,
         q: float,
-        L: float,
+        L: float | None,
         dt: float,
     ) -> "PhysicsFactors":
         """Create PhysicsFactors from experimental configuration.
@@ -114,8 +114,9 @@ class PhysicsFactors:
         ----------
         q : float
             Scattering wave vector magnitude [Å⁻¹]
-        L : float
-            Sample-detector distance (stator_rotor_gap) [Å]
+        L : float or None
+            Stator-rotor gap [Å]. ``None`` outside ``laminar_flow`` (no shear
+            term): ``sinc_prefactor`` is then ``0.0`` and unused by the kernels.
         dt : float
             Time step between frames [s]
 
@@ -144,7 +145,7 @@ class PhysicsFactors:
         # Compute derived factors
         dt_value = dt
         wavevector_q_squared_half_dt = 0.5 * (q**2) * dt_value
-        sinc_prefactor = 0.5 / np.pi * q * L * dt_value
+        sinc_prefactor = 0.0 if L is None else 0.5 / np.pi * q * L * dt_value
 
         # __post_init__ runs self._validate().
         instance = cls(
@@ -155,7 +156,7 @@ class PhysicsFactors:
             sinc_prefactor=sinc_prefactor,
         )
 
-        logger.debug(f"Created PhysicsFactors: q={q:.6e}, L={L:.6e}, dt={dt_value:.6e}")
+        logger.debug(f"Created PhysicsFactors: q={q:.6e}, L={L}, dt={dt_value:.6e}")
         logger.debug(f"  q^2*dt/2 = {wavevector_q_squared_half_dt:.6e}")
         logger.debug(f"  q*L*dt/(2*pi) = {sinc_prefactor:.6e}")
 
@@ -177,7 +178,7 @@ class PhysicsFactors:
         # Check positivity
         if self.wavevector_q <= 0:
             raise ValueError(f"wavevector_q must be positive, got {self.wavevector_q}")
-        if self.stator_rotor_gap <= 0:
+        if self.stator_rotor_gap is not None and self.stator_rotor_gap <= 0:
             raise ValueError(
                 f"stator_rotor_gap must be positive, got {self.stator_rotor_gap}",
             )
@@ -187,7 +188,7 @@ class PhysicsFactors:
         # Check finiteness
         if not np.isfinite(self.wavevector_q):
             raise ValueError(f"wavevector_q must be finite, got {self.wavevector_q}")
-        if not np.isfinite(self.stator_rotor_gap):
+        if self.stator_rotor_gap is not None and not np.isfinite(self.stator_rotor_gap):
             raise ValueError(
                 f"stator_rotor_gap must be finite, got {self.stator_rotor_gap}",
             )
@@ -201,7 +202,9 @@ class PhysicsFactors:
                 f"XPCS range [1e-4, 1] A^-1",
             )
 
-        if self.stator_rotor_gap < 1e5 or self.stator_rotor_gap > 1e8:
+        if self.stator_rotor_gap is not None and (
+            self.stator_rotor_gap < 1e5 or self.stator_rotor_gap > 1e8
+        ):
             logger.warning(
                 f"stator_rotor_gap = {self.stator_rotor_gap:.6e} A is outside typical "
                 f"range [1e5, 1e8] A (10 um - 10 mm)",
@@ -277,11 +280,14 @@ class PhysicsFactors:
             "sinc_prefactor": self.sinc_prefactor,
         }
 
+    def _gap_text(self) -> str:
+        return "n/a" if self.stator_rotor_gap is None else f"{self.stator_rotor_gap:.6e}"
+
     def __str__(self) -> str:
         """Human-readable string representation."""
         return (
             f"PhysicsFactors(q={self.wavevector_q:.6e} A^-1, "
-            f"L={self.stator_rotor_gap:.6e} A, "
+            f"L={self._gap_text()} A, "
             f"dt={self.dt:.6e} s)"
         )
 
@@ -290,7 +296,7 @@ class PhysicsFactors:
         return (
             f"PhysicsFactors(\n"
             f"  wavevector_q={self.wavevector_q:.6e},\n"
-            f"  stator_rotor_gap={self.stator_rotor_gap:.6e},\n"
+            f"  stator_rotor_gap={self._gap_text()},\n"
             f"  dt={self.dt:.6e},\n"
             f"  wavevector_q_squared_half_dt={self.wavevector_q_squared_half_dt:.6e},\n"
             f"  sinc_prefactor={self.sinc_prefactor:.6e}\n"
@@ -298,68 +304,38 @@ class PhysicsFactors:
         )
 
 
-def create_physics_factors_from_config_dict(config: dict) -> PhysicsFactors:
-    """Create PhysicsFactors from a homodyne configuration dictionary.
+def create_physics_factors_from_config_dict(
+    config: dict, analysis_mode: str | None = None
+) -> PhysicsFactors:
+    """Create PhysicsFactors from a configuration dictionary.
 
-    Convenience function that extracts the necessary parameters from
-    a standard homodyne configuration dictionary.
+    Reads ``dt``, ``scattering.wavevector_q`` and (``laminar_flow`` only)
+    ``geometry.stator_rotor_gap`` from ``analyzer_parameters`` through
+    :func:`~xpcsjax.config.instrument_settings.require_instrument_settings`;
+    nothing is defaulted.
 
     Parameters
     ----------
     config : dict
-        Homodyne configuration dictionary with structure::
-
-            {
-                'analyzer_parameters': {
-                    'temporal': {'dt': float},
-                    'scattering': {'wavevector_q': float},
-                    'geometry': {'stator_rotor_gap': float}
-                }
-            }
+        Configuration mapping (see ``require_instrument_settings`` for the keys).
+    analysis_mode : str, optional
+        Overrides ``config["analysis_mode"]``.
 
     Returns
     -------
     PhysicsFactors
-        Pre-computed physics factors
+        Pre-computed physics factors (``stator_rotor_gap`` is ``None`` outside
+        ``laminar_flow``).
 
     Raises
     ------
-    KeyError
-        If required configuration keys are missing
-    ValueError
-        If parameter values are invalid
-
-    Examples
-    --------
-    >>> config = {
-    ...     'analyzer_parameters': {
-    ...         'temporal': {'dt': 0.1},
-    ...         'scattering': {'wavevector_q': 0.01},
-    ...         'geometry': {'stator_rotor_gap': 2e6}
-    ...     }
-    ... }
-    >>> factors = create_physics_factors_from_config_dict(config)
+    xpcsjax.config.instrument_settings.InstrumentSettingsError
+        If a setting is missing, invalid or in an old key location.
     """
-    try:
-        analyzer_params = config["analyzer_parameters"]
-        # Canonical shipped templates put dt FLAT under analyzer_parameters;
-        # a legacy nested analyzer_parameters.temporal.dt form is also
-        # accepted for backward compatibility (mirrors HomodyneModel's
-        # _extract_config in homodyne_model.py). Flat takes precedence.
-        dt = analyzer_params["dt"] if "dt" in analyzer_params else analyzer_params["temporal"]["dt"]
-        q = analyzer_params["scattering"]["wavevector_q"]
-        L = analyzer_params["geometry"]["stator_rotor_gap"]
+    from xpcsjax.config.instrument_settings import require_instrument_settings
 
-        return PhysicsFactors.from_config(q=q, L=L, dt=dt)
-
-    except KeyError as e:
-        raise KeyError(
-            f"Missing required configuration key: {e}. "
-            f"Expected structure: config['analyzer_parameters']['dt'] (or the "
-            f"legacy config['analyzer_parameters']['temporal']['dt']), "
-            f"config['analyzer_parameters']['scattering']['wavevector_q'], "
-            f"config['analyzer_parameters']['geometry']['stator_rotor_gap']",
-        ) from e
+    s = require_instrument_settings(config, analysis_mode)
+    return PhysicsFactors.from_config(q=s.q, L=s.gap, dt=s.dt)
 
 
 __all__ = ["PhysicsFactors", "create_physics_factors_from_config_dict"]
