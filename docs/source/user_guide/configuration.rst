@@ -296,13 +296,11 @@ Equal bounds
     the others stay free. In ``laminar_flow`` and the static modes the held value
     is in ``result.parameters``; in ``two_component`` ``constant`` mode the frozen
     scaling is in ``nlsq_diagnostics["contrast_per_angle_fixed"]`` and
-    ``["offset_per_angle_fixed"]``, not in ``result.parameters``. The in-memory,
-    out-of-core, sequential, CMA-ES and multistart routes hold it, and so does
-    ``NLSQAdapter.fit``. **Known limit (not yet supported):** the hybrid-streaming
-    route and the >= 1M-point stratified least-squares route do not hold a scaling
-    value yet, so they raise ``NLSQHeldScalingNotSupportedError``
-    (``xpcsjax.optimization.exceptions``) before the route's own preparation; give
-    the parameter a range for such a dataset.
+    ``["offset_per_angle_fixed"]``, not in ``result.parameters``. Every route holds it: in-memory,
+    out-of-core, sequential, CMA-ES, multistart, hybrid streaming and the >= 1M-point
+    stratified least-squares route, and so does ``NLSQAdapter.fit``. Layers 2-4
+    address the full per-angle scaling head, so they are skipped on the hybrid
+    streaming and stratified least-squares routes while a head slot is held.
     ``fixed_parameters`` still takes physical parameters only.
 
     Calling ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` directly applies the same

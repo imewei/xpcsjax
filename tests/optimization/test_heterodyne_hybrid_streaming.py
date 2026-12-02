@@ -2022,14 +2022,9 @@ def test_streaming_resolves_canonical_mode(monkeypatch, token, n_phi, threshold,
     captured = {}
     real_builder = hs.build_heterodyne_pointwise_model
 
-    def _spy(*, stratified_data, model, physical_param_names, per_angle_mode):
+    def _spy(*, per_angle_mode, **kwargs):
         captured["mode"] = per_angle_mode
-        return real_builder(
-            stratified_data=stratified_data,
-            model=model,
-            physical_param_names=physical_param_names,
-            per_angle_mode=per_angle_mode,
-        )
+        return real_builder(per_angle_mode=per_angle_mode, **kwargs)
 
     monkeypatch.setattr(hs, "build_heterodyne_pointwise_model", _spy)
 

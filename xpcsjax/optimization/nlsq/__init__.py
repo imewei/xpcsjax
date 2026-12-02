@@ -150,7 +150,6 @@ except ImportError:
 # =============================================================================
 
 # NLSQAdapter using CurveFit class
-from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
 from xpcsjax.optimization.nlsq.adapter import (
     AdapterConfig,
     NLSQAdapter,
@@ -909,12 +908,10 @@ def _fit_nlsq_heterodyne(
             from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
                 build_heterodyne_stratified_data,
             )
-            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
             from xpcsjax.optimization.nlsq.strategies.heterodyne_hybrid_streaming import (
                 fit_with_stratified_hybrid_streaming_heterodyne,
             )
 
-            reject_held_scaling_bounds(model.param_manager, "hybrid streaming route")
             _log_strategy("hybrid_streaming", f"memory tier {decision.strategy.name}")
             strat = build_heterodyne_stratified_data(model, c2, phi, weights)
             lower, upper = model.param_manager.get_bounds()
@@ -1056,8 +1053,6 @@ def _fit_nlsq_heterodyne(
             )
             _safe_log_heterodyne_completion(result, model, len(phi))
             return result
-        except NLSQHeldScalingNotSupportedError:
-            raise  # a typed refusal is the answer, not a reason for the in-memory fit
         # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
         except Exception as exc:  # best-effort: never let stratification break a fit
             from xpcsjax.utils.logging import get_logger as _get_logger

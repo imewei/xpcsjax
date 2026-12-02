@@ -280,3 +280,92 @@ def test_hybrid_streaming_holds_the_scaling_value(monkeypatch, per_angle_mode, w
         return
     # The expanded constrained model of averaged counts n_phi parameters for its shared slot.
     assert round(_dof(held) - _dof(free)) == {"averaged": n_phi, "constant": 0}[per_angle_mode]
+
+
+# --- two_component, hybrid streaming route ----------------------------------------------------
+
+
+def _tc_hybrid_fit(which, per_angle_mode, *, held=True, spy=None):
+    """Drive the real heterodyne hybrid-streaming strategy on a tiny synthetic dataset."""
+    import copy
+
+    from tests.optimization._heterodyne_fixtures import _build_cfgmgr, make_synthetic_two_component
+    from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
+    from xpcsjax.optimization.nlsq.heterodyne_result_builder import build_hybrid_streaming_result
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
+        build_heterodyne_stratified_data,
+    )
+    from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as hs
+
+    _, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    raw = copy.deepcopy(_build_cfgmgr(3, 12).config)
+    if held:
+        space = raw.setdefault("parameter_space", {})
+        space["bounds"] = [
+            *space.get("bounds", []),
+            {"name": which, "min": _TC_HELD[which], "max": _TC_HELD[which]},
+        ]
+    model = HeterodyneModel.from_config(raw)
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
+    lo, hi = model.param_manager.get_bounds()
+
+    if spy is not None:
+        real = hs.AdaptiveHybridStreamingOptimizer.fit
+
+        def recording_fit(self, *args, **kwargs):
+            spy.append(np.asarray(kwargs["p0"]))
+            return real(self, *args, **kwargs)
+
+        hs.AdaptiveHybridStreamingOptimizer.fit = recording_fit
+    try:
+        popt, pcov, info = hs.fit_with_stratified_hybrid_streaming_heterodyne(
+            stratified_data=strat,
+            model=model,
+            physical_param_names=list(model.param_manager.varying_names),
+            initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+            bounds=(np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)),
+            hybrid_config={
+                "warmup_iterations": 10,
+                "max_warmup_iterations": 20,
+                "gauss_newton_max_iterations": 10,
+                "verbose": 0,
+            },
+            anti_degeneracy_config={"per_angle_mode": per_angle_mode},
+        )
+    finally:
+        if spy is not None:
+            hs.AdaptiveHybridStreamingOptimizer.fit = real
+    result = build_hybrid_streaming_result(
+        model=model, popt=popt, pcov=pcov, info=info, phi_angles=phi
+    )
+    return result, info
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize("per_angle_mode", ["individual", "averaged", "constant"])
+def test_two_component_hybrid_streaming_holds_the_scaling_value(per_angle_mode, which):
+    n_phi = 3
+    seen: list = []
+    held, info = _tc_hybrid_fit(which, per_angle_mode, spy=seen)
+    free, _ = _tc_hybrid_fit(which, per_angle_mode, held=False)
+
+    value = _TC_HELD[which]
+    if per_angle_mode == "constant":
+        # No head in the vector: the frozen per-angle value is the held one.
+        frozen = held.nlsq_diagnostics[f"{which}_per_angle_fixed"]
+        assert np.all(np.asarray(frozen) == value)
+        assert len(seen[0]) == len(held.parameters)
+    else:
+        n_blk = n_phi if per_angle_mode == "individual" else 1
+        sl = slice(0, n_blk) if which == "contrast" else slice(n_blk, 2 * n_blk)
+        other = slice(n_blk, 2 * n_blk) if which == "contrast" else slice(0, n_blk)
+        p, u = np.asarray(held.parameters), np.asarray(held.uncertainties)
+        assert np.all(p[sl] == value)
+        assert np.all(u[sl] == 0.0)
+        assert np.all(np.isfinite(p[other]))
+        # The solver vector lost exactly the held slots.
+        assert len(seen[0]) == len(held.parameters) - n_blk
+        # Held slots are not parameters: the degrees of freedom grow by n_phi (the shared
+        # averaged slot counts n_phi in the expanded constrained model).
+        assert _dof(held) - _dof(free) == pytest.approx(n_phi, abs=1e-6)
+    assert info["n_held_scaling"] == (0 if per_angle_mode == "constant" else n_phi)

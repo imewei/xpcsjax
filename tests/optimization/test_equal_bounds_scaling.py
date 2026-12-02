@@ -200,28 +200,29 @@ def _held_two_component(extra_nlsq=None):
     return ConfigManager(config_override=raw), data
 
 
-def test_two_component_hybrid_streaming_names_the_unsupported_route(monkeypatch):
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+def test_two_component_hybrid_streaming_route_holds_the_scaling_value(monkeypatch):
     from xpcsjax.optimization.nlsq import heterodyne_memory
-    from xpcsjax.optimization.nlsq import heterodyne_stratified_data as strat_data
 
     monkeypatch.setattr(
         heterodyne_memory,
         "select_nlsq_strategy",
         lambda *a, **k: StrategyDecision(heterodyne_memory.NLSQStrategy.LARGE, 0.0, 0.0, 1.0, "x"),
     )
+    hybrid = {
+        "enable": True,
+        "warmup_iterations": 10,
+        "max_warmup_iterations": 20,
+        "gauss_newton_max_iterations": 10,
+        "verbose": 0,
+    }
+    cfg, data = _held_two_component({"hybrid_streaming": hybrid})
 
-    def _boom(*_a, **_k):
-        raise AssertionError("refused too late: stratified data was already built")
+    result = fit_nlsq(data, cfg)
 
-    monkeypatch.setattr(strat_data, "build_heterodyne_stratified_data", _boom)
-    cfg, data = _held_two_component({"hybrid_streaming": {"enable": True}})
-
-    with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
-        fit_nlsq(data, cfg)
-
-    assert raised.value.names == ["offset"]
-    assert "hybrid streaming" in raised.value.route
+    assert result.nlsq_diagnostics["hybrid_streaming"]
+    # three angles resolve to the averaged head [contrast, offset | physics]
+    assert result.parameters[1] == 1.05
+    assert result.uncertainties[1] == 0.0
 
 
 _ESCAPES = {
@@ -549,29 +550,6 @@ def test_two_component_cmaes_warmstart_auto_skip_counts_free_parameters_only(mon
 
     # 3 contrast + 3 offset + 14 physics, minus the 3 held offsets.
     assert seen == [3 + 14]
-
-
-# --- direct calls to the strategy functions refuse before any preparation ---------------
-
-
-def test_heterodyne_hybrid_streaming_function_refuses_a_held_scaling_value_up_front():
-    from xpcsjax.core import HeterodyneModel
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-    from xpcsjax.optimization.nlsq.strategies.heterodyne_hybrid_streaming import (
-        fit_with_stratified_hybrid_streaming_heterodyne,
-    )
-
-    cfg, _ = _held_two_component()
-    model = HeterodyneModel.from_config(cfg.config)
-
-    with pytest.raises(NLSQHeldScalingNotSupportedError, match="hybrid streaming"):
-        fit_with_stratified_hybrid_streaming_heterodyne(
-            stratified_data=None,
-            model=model,
-            physical_param_names=[],
-            initial_params=np.zeros(1),
-            bounds=(np.zeros(1), np.ones(1)),
-        )
 
 
 def test_out_of_core_held_scaling_uncertainty_is_zero_on_a_placeholder_covariance(monkeypatch):

@@ -35,13 +35,11 @@ the rendered documentation.
   static modes the held value is in `result.parameters`; in `two_component`
   `constant` mode the frozen scaling is in `nlsq_diagnostics["contrast_per_angle_fixed"]`
   and `["offset_per_angle_fixed"]`, not in `result.parameters`.
-  **Known limit (not yet supported):** the hybrid streaming route and the stratified
-  least-squares route (>= 1M points, homodyne and `two_component`) do not hold a
-  scaling value yet. With one they raise
-  `xpcsjax.optimization.exceptions.NLSQHeldScalingNotSupportedError` before the
-  route's own preparation (no fallback turns it into a failed result). Holding is
-  possible there but needs the free mask carried through those solves; it is a
-  follow-up. Until then, give the parameter a range for such a dataset.
+  The hybrid streaming route and the stratified least-squares route (>= 1M points,
+  homodyne and `two_component`) hold it too (#121); they no longer raise
+  `NLSQHeldScalingNotSupportedError`, which is removed. Layers 2-4 address the full
+  per-angle scaling head, so they are skipped on those routes while a head slot is
+  held.
 - **`NLSQAdapter.fit` and `NLSQWrapper.fit` called directly hold equal-bounds
   physical parameters** (#105) as `fit_nlsq_jax` does; an equal pair used to reach
   the solver and fail with "Lower bounds must be less than upper bounds".

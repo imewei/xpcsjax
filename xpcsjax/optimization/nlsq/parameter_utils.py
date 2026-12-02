@@ -390,69 +390,6 @@ def shared_head_hold(
     return free, shared
 
 
-def reject_held_scaling(resolved_physical: ResolvedPhysicalParameters | None, route: str) -> None:
-    """Raise when equal contrast/offset bounds reach a route that cannot hold them.
-
-    The hybrid streaming and stratified least-squares (>= 1M points) routes cannot strip a
-    scaling slot from their solve, and would silently fit it.
-
-    Raises
-    ------
-    NLSQHeldScalingNotSupportedError
-        If ``resolved_physical`` holds contrast or offset.
-    """
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-
-    if resolved_physical is not None and resolved_physical.has_held_scaling:
-        raise NLSQHeldScalingNotSupportedError(resolved_physical.held_scaling_names, route)
-
-
-def reject_held_scaling_in_bounds(
-    bounds: tuple[np.ndarray, np.ndarray] | None, n_vector: int, n_physical: int, route: str
-) -> None:
-    """Refuse equal contrast/offset bounds a direct caller gave without resolved metadata.
-
-    Same rule as :func:`reject_held_scaling`, read off the ``[scaling head | physical]``
-    bounds. A bounds array that does not match the parameter vector (physical slots already
-    stripped) is left alone.
-
-    Raises
-    ------
-    NLSQHeldScalingNotSupportedError
-        If a contrast or offset slot has equal bounds.
-    """
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-
-    if bounds is None or np.asarray(bounds[0]).size != n_vector:
-        return
-    n_head = n_vector - n_physical
-    equal = np.asarray(bounds[0])[:n_head] == np.asarray(bounds[1])[:n_head]
-    half = n_head // 2
-    held = [
-        name
-        for name, block in (("contrast", equal[:half]), ("offset", equal[half:]))
-        if block.any()
-    ]
-    if held:
-        raise NLSQHeldScalingNotSupportedError(held, route)
-
-
-def reject_held_scaling_bounds(param_manager: Any, route: str) -> None:
-    """Heterodyne counterpart of :func:`reject_held_scaling`, read off the manager's bounds.
-
-    Raises
-    ------
-    NLSQHeldScalingNotSupportedError
-        If contrast or offset has equal bounds.
-    """
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-
-    pairs = param_manager.get_bounds_as_tuples(["contrast", "offset"])
-    held = [name for name, (lo, hi) in zip(("contrast", "offset"), pairs, strict=True) if lo == hi]
-    if held:
-        raise NLSQHeldScalingNotSupportedError(held, route)
-
-
 def zero_fixed_uncertainties(
     uncertainties: np.ndarray, resolved_physical: "ResolvedPhysicalParameters | None"
 ) -> np.ndarray:
