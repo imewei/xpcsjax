@@ -530,6 +530,10 @@ def _with_held_entries(result: NLSQResult, model: HeterodyneModel) -> NLSQResult
     cov[held_idx, :] = 0.0
     cov[:, held_idx] = 0.0
     result.uncertainties, result.covariance = unc, cov
+    if result.jacobian is not None:  # zero columns for the held slots
+        jac = np.zeros((np.asarray(result.jacobian).shape[0], n))
+        jac[:, vary] = np.asarray(result.jacobian)
+        result.jacobian = jac
     result.parameter_names = list(ALL_PARAM_NAMES)
     return result
 

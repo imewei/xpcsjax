@@ -224,10 +224,12 @@ def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(faili
     index = ALL_PARAM_NAMES.index("D0_ref")
     config = NLSQConfig.from_dict({"analysis_mode": "two_component", "max_iterations": 3})
     if failing:
-        monkeypatch.setattr(
-            "xpcsjax.optimization.nlsq.heterodyne_adapter.NLSQAdapter.fit_jax",
-            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
-        )
+        # Both solvers fail, so the fallback cannot supply a result.
+        for solver in ("NLSQAdapter.fit_jax", "NLSQAdapter.fit", "NLSQWrapper.fit"):
+            monkeypatch.setattr(
+                f"xpcsjax.optimization.nlsq.heterodyne_adapter.{solver}",
+                lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+            )
 
     result = fit_nlsq_jax(model, c2[0], float(phi[0]), config)
 
@@ -235,6 +237,36 @@ def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(faili
     assert params.size >= len(ALL_PARAM_NAMES)
     assert params[index] == held_value
     assert np.asarray(result.uncertainties)[index] == 0.0
+    if failing:
+        assert not result.success
+    else:
+        assert result.success
+        # Every per-parameter field is in the full layout, the Jacobian included.
+        assert result.jacobian is None or result.jacobian.shape[1] == len(ALL_PARAM_NAMES)
+        if result.jacobian is not None:
+            assert np.all(result.jacobian[:, index] == 0.0)
+
+
+def test_full_vector_result_expands_the_jacobian_columns():
+    from xpcsjax.optimization.nlsq.heterodyne_core import _with_held_entries
+    from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
+
+    model, _, _ = _held_model(n_phi=1, hold=("D0_ref",))
+    pm = model.param_manager
+    n_vary = pm.n_varying
+    result = NLSQResult(
+        parameters=np.asarray(pm.get_initial_values()),
+        parameter_names=list(pm.varying_names),
+        success=True,
+        message="ok",
+        jacobian=np.ones((5, n_vary)),
+    )
+
+    full = _with_held_entries(result, model)
+
+    assert full.jacobian.shape == (5, len(ALL_PARAM_NAMES))
+    assert np.all(full.jacobian[:, ALL_PARAM_NAMES.index("D0_ref")] == 0.0)
+    assert full.jacobian.sum() == 5 * n_vary
 
 
 # --- direct calls with a scaling hold: dense layouts and bounds=None ----------------
