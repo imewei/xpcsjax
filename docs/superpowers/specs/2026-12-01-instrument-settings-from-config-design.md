@@ -1,6 +1,10 @@
 # Instrument settings come from the configuration only
 
-Status: draft for the owner's approval. No code until this is approved.
+Status: **approved by the owner, 2026-12-01.** The design and the recommendations of questions 1-12 are
+accepted. Decisions on the two open questions: question 13 yes (an incomplete draft makes
+`--validate` exit 0 and print "incomplete" with the blanks; invalid exits non-zero);
+question 14 exact equality (no tolerance). Implementation is its own pull request, and the
+merge waits for the owner.
 Rule source: owner statements of 2026-11-30 (two rounds, all recommendations accepted).
 Inventories: `.superpowers/sdd/config-instrument-settings/inventory-time.md` and
 `inventory-q-gap.md`, read at commit 78d7c63 and not re-verified. Line numbers in them
@@ -281,16 +285,14 @@ Wavevector and gap
     currently passes `0.0` and should pass `None`.
 12. **Writing the gap to outputs in non-`laminar_flow` modes.** Recommend omitting the key
     and making the readers tolerate its absence (see "The gap outside `laminar_flow`").
-13. **Exit status of `--validate` for an incomplete but savable draft.** Scripts see only
+13. **Exit status of `--validate` for an incomplete but savable draft. Decided: yes.** Scripts see only
     success or failure today. Recommend exit 0 with the word "incomplete" and the list of
     blanks on stdout, and a separate non-zero status for invalid. Note this changes what
     "success" means for scripts that use `--validate` as a gate.
-14. **Tolerance for comparing `dt`. Needs your approval: it relaxes the literal wording of
-    rule 2.** The cache uses an absolute `1e-12`; this document
-    first proposed a relative `1e-9`. Recommend one rule for both, relative `1e-12`
-    (the stricter of the two in magnitude for a 0.1 s frame), because the two values must
-    describe the same instrument setting. Not approved. Until you decide, rule 2's equality applies for
-    configuration-versus-data comparisons, and the cache keeps its current absolute `1e-12`.
+14. **Tolerance for comparing `dt`. Decided: exact equality.** A configuration value and a
+    data value are equal only when the float64 values are identical. No tolerance applies, and
+    the cache comparison, which used an absolute `1e-12`, follows the same rule: a cache stores
+    the configuration's own value, so it round-trips exactly.
 
 ## Tests
 
