@@ -24,7 +24,9 @@ the rendered documentation.
   data), and the stratified least-squares route raises `NLSQTimeAxisError` when `t1`
   and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
   into a result. Rows of both triangles on the stratified route, and every gridded fit,
-  are unchanged. The package never builds such rows for these routes itself.
+  are unchanged, as is a gridded `g2` that carries a flat `phi_flat` cache; rows are flat
+  observations with a `phi_flat` of the same length. The two time axes are compared to
+  round-off, as in #108. The package never builds such rows for these routes itself.
 - **`laminar_flow` and static fits reject a `t1`/`t2` pair they cannot read** (#108).
   Gridded input whose `t1` and `t2` hold different times, or a 2-D time grid that is
   not `indexing="ij"` (`numpy.meshgrid`'s default is `"xy"`), used to fit without an

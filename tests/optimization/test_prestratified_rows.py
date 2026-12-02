@@ -111,11 +111,18 @@ def _ooc_fit(monkeypatch, data):
     )
 
 
-@pytest.mark.parametrize("unset_row_field", [False, True], ids=["plain_grid", "phi_flat_unset"])
-def test_out_of_core_still_fits_a_grid(monkeypatch, unset_row_field):
-    data, _ = _grid()
-    if unset_row_field:  # a data class that declares the row field and leaves it None
+@pytest.mark.parametrize(
+    "row_fields",
+    ["none", "unset", "populated_cache"],
+    ids=["plain_grid", "phi_flat_unset", "cache"],
+)
+def test_out_of_core_still_fits_a_grid(monkeypatch, row_fields):
+    data, t = _grid()
+    if row_fields == "unset":  # a data class that declares the row field and leaves it None
         data.phi_flat = None
+    elif row_fields == "populated_cache":  # flat metadata a grid carries for another route
+        rows = _rows(data, t, shuffle_seed=5)
+        data.phi_flat, data.t1_flat, data.t2_flat = rows.phi_flat, rows.t1_flat, rows.t2_flat
     result = _ooc_fit(monkeypatch, data)
     assert result.convergence_status != "failed"
     assert np.isfinite(result.chi_squared)
@@ -159,6 +166,15 @@ def test_stratified_ls_fits_rows_of_both_triangles():
     assert result is not None
     d0 = result.parameters[2 * _N_PHI]
     assert d0 == pytest.approx(base.TRUE_PHYSICAL_STATIC["D0"], rel=0.05)
+
+
+def test_stratified_ls_accepts_axes_equal_to_round_off():
+    # The same shared-axis rule as #108's gate: t2 one ULP off t1 is still one axis.
+    data, t = _grid()
+    rows = _rows(data, t, shuffle_seed=3)
+    rows.t2_flat = np.nextafter(rows.t2_flat, np.inf)
+    assert not np.array_equal(np.unique(rows.t1_flat), np.unique(rows.t2_flat))
+    assert _stratified_ls(rows, data) is not None
 
 
 def test_stratified_ls_refuses_upper_triangle_rows_by_name():
