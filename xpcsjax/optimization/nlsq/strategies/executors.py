@@ -30,6 +30,8 @@ SLOW_OPERATION_THRESHOLD_S = 10.0
 # Import NLSQ functions
 from nlsq import curve_fit, curve_fit_large  # noqa: E402
 
+from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks  # noqa: E402
+
 # Try importing AdaptiveHybridStreamingOptimizer (available in recent NLSQ)
 # The old StreamingOptimizer was removed in a recent NLSQ release
 try:
@@ -262,22 +264,23 @@ class LargeDatasetExecutor(OptimizationExecutor):
             bounds_for_nlsq = (-np.inf, np.inf)
 
         try:
-            result = curve_fit_large(
-                residual_fn,
-                xdata,
-                ydata,
-                p0=initial_params.tolist(),
-                bounds=bounds_for_nlsq,
-                loss=loss_name,
-                x_scale=x_scale,
-                gtol=1e-6,
-                ftol=1e-6,
-                max_nfev=5000,
-                verbose=0,
-                show_progress=True,
-                stability="auto",  # Enable memory management and stability
-                tr_solver="exact",  # Model uses closure data, not xdata
-            )
+            with capture_dropped_chunks() as dropped_chunks:
+                result = curve_fit_large(
+                    residual_fn,
+                    xdata,
+                    ydata,
+                    p0=initial_params.tolist(),
+                    bounds=bounds_for_nlsq,
+                    loss=loss_name,
+                    x_scale=x_scale,
+                    gtol=1e-6,
+                    ftol=1e-6,
+                    max_nfev=5000,
+                    verbose=0,
+                    show_progress=True,
+                    stability="auto",  # Enable memory management and stability
+                    tr_solver="exact",  # Model uses closure data, not xdata
+                )
 
             # Handle different return formats from curve_fit_large
             if isinstance(result, tuple):
@@ -311,6 +314,10 @@ class LargeDatasetExecutor(OptimizationExecutor):
             # explicit success flag means the solve completed — infer success.
             info.setdefault("success", True)
             info["strategy"] = "large"
+            if dropped_chunks:
+                # Chunks left out of the fit: not converged, as in recovery.py.
+                info["dropped_chunks"] = list(dropped_chunks)
+                info["success"] = False
 
             return ExecutionResult(
                 popt=np.asarray(popt),
