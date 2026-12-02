@@ -472,8 +472,8 @@ class HeterodyneParameterManager:
             if moved:
                 logger.warning(
                     "reseed_initial_values: %s have equal min/max bounds, which hold them; "
-                    "keeping the held values.",
-                    moved,
+                    "keeping the held values (ignored new value).",
+                    {n: f"kept {self.space.values[n]:g}, ignored {values[n]:g}" for n in moved},
                 )
             params = {k: v for k, v in values.items() if k not in held}
         self.update_values(params)

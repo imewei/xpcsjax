@@ -433,3 +433,42 @@ def test_homodyne_cmaes_holds_the_scaling_value(per_angle_mode, which):
     held, held_unc = (contrast, contrast_unc) if which == "contrast" else (offset, offset_unc)
     assert np.all(held == _HELD[which])
     assert np.all(held_unc == 0.0)
+
+
+def test_two_component_held_fit_matches_an_independent_chi_squared():
+    """Recompute the fit statistic from the returned parameters with the public kernel."""
+    import jax.numpy as jnp
+
+    from xpcsjax.core.heterodyne_jax_backend import compute_residuals
+
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    space = raw.setdefault("parameter_space", {})
+    space["bounds"] = [*space.get("bounds", []), {"name": "contrast", "min": 0.25, "max": 0.25}]
+    raw.setdefault("optimization", {}).setdefault("nlsq", {}).setdefault("anti_degeneracy", {})[
+        "per_angle_mode"
+    ] = "individual"
+    config = ConfigManager(config_override=raw)
+    result = fit_nlsq(data, config)
+
+    from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
+
+    model = HeterodyneModel.from_config(raw)
+    p = np.asarray(result.parameters)
+    contrast, offset, physics = p[:3], p[3:6], p[6:]
+    assert np.all(contrast == 0.25)
+    ssr = 0.0
+    for i, phi in enumerate(np.asarray(data["phi_angles_list"])):
+        r = compute_residuals(
+            jnp.asarray(physics, dtype=jnp.float64),
+            model.t,
+            model.q,
+            model.dt,
+            float(phi),
+            jnp.asarray(data["c2_exp"][i], dtype=jnp.float64),
+            None,
+            float(contrast[i]),
+            float(offset[i]),
+        )
+        ssr += float(np.sum(np.asarray(r) ** 2))
+    np.testing.assert_allclose(ssr, result.chi_squared, rtol=1e-6)

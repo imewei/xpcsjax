@@ -142,7 +142,10 @@ def test_reseed_keeps_a_parameter_held_by_equal_bounds(caplog):
 
     assert pm.get_parameter_dict()["D0_ref"] == _HELD_D0
     assert pm.get_full_values()[ALL_PARAM_NAMES.index("D0_ref")] == _HELD_D0
-    assert any("D0_ref" in message for message in caplog.messages)
+    # The warning names the parameter, the value it keeps and the value it ignored.
+    assert any("D0_ref" in m and f"{_HELD_D0:g}" in m and "1234" in m for m in caplog.messages), (
+        caplog.messages
+    )
     # The other parameters still take the new starting point.
     pm.reseed_initial_values({"D0_sample": 4321.0})
     assert pm.get_parameter_dict()["D0_sample"] == 4321.0
@@ -303,3 +306,38 @@ def test_bounds_none_uses_the_configured_equal_bounds(route, monkeypatch):
     contrast = np.asarray(result.parameters)[:2]
     assert np.all(contrast == _HELD_CONTRAST)
     assert np.all(np.asarray(result.uncertainties)[:2] == 0.0)
+
+
+# --- the direct-call behaviour change, pinned on purpose ----------------------------
+
+
+def _direct_wrapper_call(**config_kwargs):
+    config = ConfigManager(
+        config_override=base._config(
+            _MODE, extra_top={"optimization": {"max_iterations": 3}}, **config_kwargs
+        )
+    )
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=2)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    x0 = np.array([initial[name] for name in _get_param_names(_MODE)])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    return NLSQWrapper(enable_recovery=False).fit(
+        obj, config, x0, (lower, upper), analysis_mode=_MODE, per_angle_scaling_initial=scaling
+    )
+
+
+def test_direct_call_now_honours_active_parameters():
+    # Before #105 a direct caller fitted every parameter whatever the config listed.
+    result = _direct_wrapper_call(active_parameters=["D0", "alpha"])
+
+    d_offset = len(result.parameters) - _N_PHYSICAL + 2
+    assert result.parameters[d_offset] == 50.0  # the initial value, not fitted
+    assert result.uncertainties[d_offset] == 0.0
+
+
+def test_direct_call_now_validates_the_fixed_parameter_names():
+    # #100's validation runs on a direct call too: a typo no longer passes silently.
+    with pytest.raises(ValueError, match="D0_typo"):
+        _direct_wrapper_call(fixed_parameters={"D0_typo": 1.0})
