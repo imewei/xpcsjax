@@ -13,6 +13,15 @@ the rendered documentation.
 
 ### Fixed
 
+- **`NLSQWrapper.fit` (standard direct route) takes a dense per-angle seed as given**
+  (#122). A seed `[contrast x n_phi | offset x n_phi | *physical]` with its bounds was
+  read as compact (the second contrast became the offset, the offsets joined the physical
+  tail). The vector and bounds now reach the solver unchanged, and held slots (equal
+  bounds, `fixed_parameters`, `active_parameters`) are stripped from the dense layout like
+  from a compact one. The `ValueError` that #119 added for a dense seed with a hold is
+  gone. Compact seeds, which `fit_nlsq` and `fit_nlsq_jax` build, are unchanged. The one
+  refusal left: a held contrast/offset slot on a dense seed in `averaged` per-angle mode
+  (laminar flow at >= 3 angles), where the angles share one pair.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
