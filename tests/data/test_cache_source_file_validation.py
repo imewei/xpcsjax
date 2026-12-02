@@ -22,12 +22,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tests._instrument import loader_settings
 from xpcsjax.data.xpcs_loader import CacheStaleError, XPCSDataFormatError, XPCSDataLoader
 
 
 def _loader(tmp_path, data_file: str) -> XPCSDataLoader:
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {"scattering": {"wavevector_q": 0.05}}
+    loader.settings = loader_settings(q=0.05, dt=0.1, start_frame=1, end_frame=4)
     loader.config = {}
     loader.exp_config = {
         "data_folder_path": str(tmp_path),
@@ -43,6 +44,9 @@ def _base_metadata(loader: XPCSDataLoader) -> dict:
     return {
         "config_wavevector_q": 0.05,
         "selective_q_caching": True,
+        "dt": 0.1,
+        "requested_start_frame": 1,
+        "requested_end_frame": 4,
         "source_file": name,
         "source_size": size,
         "source_mtime_ns": mtime_ns,
@@ -168,7 +172,10 @@ def test_missing_source_metadata_warns_not_raises(tmp_path, caplog: pytest.LogCa
     loader = _loader(tmp_path, "run.h5")
 
     with caplog.at_level("WARNING"):
-        loader._validate_cache_q_vector({"config_wavevector_q": 0.05, "selective_q_caching": True})
+        metadata = _base_metadata(loader)
+        for key in ("source_file", "source_size", "source_mtime_ns"):
+            del metadata[key]
+        loader._validate_cache_q_vector(metadata)
     assert "predates source-file fingerprinting" in caplog.text
 
 
@@ -179,8 +186,8 @@ def _synthetic_data(value: float) -> dict:
     n_t = 4
     return {
         "c2_exp": np.ones((1, n_t, n_t), dtype=np.float64) * value,
-        "t1": np.arange(n_t, dtype=np.float64),
-        "t2": np.arange(n_t, dtype=np.float64),
+        "t1": np.linspace(0, 0.1 * (n_t - 1), n_t),
+        "t2": np.linspace(0, 0.1 * (n_t - 1), n_t),
         "wavevector_q_list": np.array([0.05], dtype=np.float64),
         "phi_angles_list": np.array([0.0], dtype=np.float64),
     }

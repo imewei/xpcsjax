@@ -166,3 +166,16 @@ test `tests/config/test_instrument_settings.py`.
 - `dt` that differs in the last bit between config and data (exact equality).
 - A non-laminar fit with no gap through every route (adapter, wrapper, out-of-core, plots, persistence).
 - The heterodyne model on a loader-zero-origin grid (the normal input must pass `sync_time_axis`).
+
+
+## PR split (decided during execution)
+
+This is a breaking change, so it ships as two PRs.
+
+- **PR 1 (this branch):** Task 1 (checker), Task 2 (config, templates, validate, generator,
+  model/physics-factor/plot entry points, pulled forward so the suite stays green) and
+  Task 3 (loader, cache, q selection).
+- **PR 2 (not started):** Task 4 leftovers (`service/fit_quality.py`, `service/plots.py`,
+  `cli/plot_families/simulated.py`, GUI `config_dialogs.py`), Task 5 (`sync_time_axis`,
+  fit entry points and dispatch ahead of solver choice), Task 6 (provenance: requested q,
+  selected q, applied frames) and the remaining docs.

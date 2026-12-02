@@ -130,7 +130,7 @@ def test_r2_a10_npz_has_one_phi_per_surface():
     np.savez(buf, **data)
     buf.seek(0)
     with pytest.raises(XPCSDataFormatError):
-        load_from_cache(_bare_loader(), buf)
+        load_from_cache(_bare_loader(), buf, managed=False)
 
 
 def _preview_call(cfg):
@@ -220,12 +220,19 @@ def test_r2_c4_cache_replay_does_not_accumulate():
     import io
     import json
 
-    from tests.review_r1.test_codex_data import _bare_loader, _qc_data
+    from tests.review_r1.test_codex_data import Q, _bare_loader, _qc_data
     from xpcsjax.data.npz_cache import load_from_cache
 
     loader = _bare_loader()
     buf = io.BytesIO()
-    np.savez(buf, **_qc_data(), cache_metadata_json=json.dumps({"load_degradations": ["fallback"]}))
+    metadata = {
+        "load_degradations": ["fallback"],
+        "config_wavevector_q": Q,
+        "dt": 1.0,
+        "requested_start_frame": 1,
+        "requested_end_frame": 4,
+    }
+    np.savez(buf, **_qc_data(), cache_metadata_json=json.dumps(metadata))
     raw = buf.getvalue()
     for _ in range(2):
         load_from_cache(loader, io.BytesIO(raw))
@@ -456,7 +463,7 @@ def test_r4_a2_phi_column_is_flattened_at_the_boundary():
     buf = io.BytesIO()
     np.savez(buf, **data)
     buf.seek(0)
-    loaded = load_from_cache(_bare_loader(), buf)
+    loaded = load_from_cache(_bare_loader(), buf, managed=False)
     np.testing.assert_array_equal(loaded["phi_angles_list"], [0.0, 45.0])
 
 

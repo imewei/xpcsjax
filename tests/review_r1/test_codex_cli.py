@@ -25,7 +25,17 @@ def test_cli_b1(tmp_path):
     from xpcsjax.data.xpcs_loader import XPCSDataLoader
 
     requested = tmp_path / "experiment.h5"
-    path = generate_config("static_anisotropic", tmp_path / "cfg.yaml", data_path=str(requested))
+    path = generate_config(
+        "static_anisotropic",
+        tmp_path / "cfg.yaml",
+        data_path=str(requested),
+        q=0.0237,
+        dt=0.1,
+        start_frame=1,
+        time_length=10,
+        frame_step=1,
+        time_unit="seconds",
+    )
     cfg = ConfigManager(str(path)).config
     # The loader must open the requested file, not the template's ./data/sample.hdf...
     exp = XPCSDataLoader(config_dict=cfg).exp_config

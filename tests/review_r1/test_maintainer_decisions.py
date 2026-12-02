@@ -81,29 +81,16 @@ def test_opthet_b11_engine_only_drops_weights_when_that_is_exact(
             fit_two_component_via_engine(model, c2, phi, cfg, weights=weights)
 
 
-def test_core_b1_loader_reports_frames_clamped_at_end():
-    from xpcsjax.data.xpcs_loader import XPCSDataLoader
+def test_core_b1_end_frame_beyond_the_data_is_an_error_not_a_clamp():
+    from tests._instrument import loader_settings
+    from xpcsjax.data.xpcs_loader import XPCSDataFormatError, XPCSDataLoader
 
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {
-        "dt": 0.1,
-        "start_frame": 1,
-        "end_frame": 100,
-        "frame_step": 1,
-        "time_unit": "seconds",
-    }
-    c2 = loader._apply_frame_slicing_to_selected_q(np.ones((1, 80, 80)))
-    assert c2.shape == (1, 80, 80)
-    assert loader._frames_clamped_at_end() == 20
-    loader.analyzer_config = {
-        "dt": 0.1,
-        "start_frame": 1,
-        "end_frame": 80,
-        "frame_step": 1,
-        "time_unit": "seconds",
-    }
-    loader._apply_frame_slicing_to_selected_q(np.ones((1, 80, 80)))
-    assert loader._frames_clamped_at_end() == 0
+    loader.settings = loader_settings(start_frame=1, end_frame=100)
+    with pytest.raises(XPCSDataFormatError, match="beyond the data file"):
+        loader._apply_frame_slicing_to_selected_q(np.ones((1, 80, 80)))
+    loader.settings = loader_settings(start_frame=1, end_frame=80)
+    assert loader._apply_frame_slicing_to_selected_q(np.ones((1, 80, 80))).shape == (1, 80, 80)
 
 
 # ------------------------------------------------------------ data-B1 / gui-B2

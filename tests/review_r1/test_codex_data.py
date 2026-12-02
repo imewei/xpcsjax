@@ -6,6 +6,7 @@ import h5py
 import numpy as np
 import pytest
 
+from tests._instrument import loader_settings
 from xpcsjax.data import load_xpcs_data
 from xpcsjax.data.memory_manager import AdvancedMemoryManager
 from xpcsjax.data.phi_filtering import filter_phi_angles
@@ -36,7 +37,7 @@ def _write_aps_u(path, halves, phis):
 
 def _bare_loader(config=None):
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {}
+    loader.settings = loader_settings(q=Q, dt=1.0, start_frame=1, end_frame=4)
     loader.config = config or {}
     loader.load_degradations = []
     return loader
@@ -199,6 +200,7 @@ def test_data_b10(tmp_path):
                 "end_frame": 6,
                 "frame_step": 1,
                 "time_unit": "seconds",
+                "scattering": {"wavevector_q": 0.0237},
             },
         }
     )

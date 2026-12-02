@@ -128,20 +128,18 @@ def test_fully_masked_joint_fit_is_graded_unknown(mode):
 
 
 # ------------------------------------------------ core-B1: cold load and cache hit
-def test_tail_clamp_is_reported_on_the_cold_load_and_on_the_cache_hit(tmp_path):
+def test_end_frame_beyond_the_file_is_an_error_not_a_clamp(tmp_path):
     from tests.review_r1.test_codex_data import _half, _hdf_config, _write_aps_u
     from xpcsjax.data import load_xpcs_data
+    from xpcsjax.data.xpcs_loader import XPCSDataFormatError
 
     _write_aps_u(tmp_path / "clamp.h5", [_half(1.2, n_t=8)], [0.0])
     cfg = _hdf_config(tmp_path, "clamp.h5")
     cfg["analyzer_parameters"]["end_frame"] = 20  # the file has 8 frames
 
-    cold = load_xpcs_data(config_dict=cfg)
-    assert list(tmp_path.glob("*.npz")), "the cold load must have written a cache"
-    warm = load_xpcs_data(config_dict=cfg)
-    for data in (cold, warm):
-        assert np.asarray(data["c2_exp"]).shape[-1] == 8
-        assert data["frames_clamped_at_end"] == 12
+    with pytest.raises(XPCSDataFormatError, match="beyond the data file"):
+        load_xpcs_data(config_dict=cfg)
+    assert not list(tmp_path.glob("*.npz")), "nothing is cached for a rejected window"
 
 
 # ---------------------------------------- Layer 3 off switch: laminar layer builder

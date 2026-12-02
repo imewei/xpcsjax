@@ -67,6 +67,10 @@ import jax.numpy as jnp
 import numpy as np
 import yaml
 
+from xpcsjax.config.instrument_settings import (
+    InstrumentSettingsError,
+    require_instrument_settings,
+)
 from xpcsjax.core.diagonal_correction import (
     _is_jax_array,
     apply_diagonal_correction_batch,
@@ -576,19 +580,10 @@ class XPCSDataLoader:
             "data_file_name": data_file_name,
         }
 
-        # Move analyzer parameters to analyzer_parameters section with defaults
-        analyzer_params = {
-            "dt": 0.1,  # Default time step (seconds)
-            "start_frame": 1,  # Default start frame
-            "end_frame": -1,  # Default end frame (-1 means all frames)
-        }
-        self.config["analyzer_parameters"] = {}
-        for param, default_value in analyzer_params.items():
-            if param in self.config:
-                self.config["analyzer_parameters"][param] = self.config.pop(param)
-            else:
-                # Provide default for backward compatibility
-                self.config["analyzer_parameters"][param] = default_value
+        # Instrument settings are NOT moved or defaulted here: a root-level dt /
+        # start_frame / end_frame is an old key location, and the settings checker
+        # reports it by name (use analyzer_parameters.<key>).
+        self.config.setdefault("analyzer_parameters", {})
 
         # Move output parameters to output section if present
         output_params = ["output_directory"]
@@ -693,7 +688,6 @@ class XPCSDataLoader:
     def _validate_configuration(self) -> None:
         """Validate configuration parameters."""
         required_exp_data = ["data_folder_path", "data_file_name"]
-        required_analyzer = ["dt", "start_frame", "end_frame"]
 
         for key in required_exp_data:
             if key not in self.exp_config:
@@ -701,11 +695,12 @@ class XPCSDataLoader:
                     f"Missing required experimental_data parameter: {key}",
                 )
 
-        for key in required_analyzer:
-            if key not in self.analyzer_config:
-                raise XPCSConfigurationError(
-                    f"Missing required analyzer_parameters parameter: {key}",
-                )
+        # dt, frames, frame_step, time_unit and q come from the configuration only.
+        # The loader never uses the gap, so it is not required here.
+        try:
+            self.settings = require_instrument_settings(self.config, need_gap=False)
+        except InstrumentSettingsError as exc:
+            raise XPCSConfigurationError(str(exc)) from exc
 
         # Validate file existence
         data_file_path = os.path.join(
@@ -827,8 +822,8 @@ class XPCSDataLoader:
             )
 
         # Get frame parameters
-        start_frame = self.analyzer_config.get("start_frame", 1)
-        end_frame = self.analyzer_config.get("end_frame", 8000)
+        start_frame = self.settings.start_frame
+        end_frame = self.settings.end_frame
 
         # Construct cache filename (using string.Template for safety)
         cache_template = _migrate_cache_template(
@@ -839,8 +834,7 @@ class XPCSDataLoader:
         )
 
         # Get wavevector_q for cache filename (selective caching support)
-        scattering_config = self.analyzer_config.get("scattering", {})
-        wavevector_q = scattering_config.get("wavevector_q", 0.0054)
+        wavevector_q = self.settings.q
 
         tmpl = string.Template(cache_template)
         cache_filename = tmpl.safe_substitute(
@@ -876,7 +870,7 @@ class XPCSDataLoader:
         if direct_path.endswith(".npz") and os.path.exists(direct_path):
             logger.info(f"Loading data from NPZ override: {Path(direct_path).name}")
             logger.debug(f"NPZ full path: {direct_path}")
-            data = self._load_from_cache(direct_path)
+            data = self._load_from_cache(direct_path, managed=False)
 
         # Otherwise, try cache then raw HDF
         elif os.path.exists(cache_path) and cache_enabled:
@@ -885,7 +879,7 @@ class XPCSDataLoader:
             logger.info(f"Loading cached data from: {Path(cache_path).name}")
             logger.debug(f"Cache full path: {cache_path}")
             try:
-                data = self._load_from_cache(cache_path)
+                data = self._load_from_cache(cache_path, managed=True)
             except CacheStaleError as exc:
                 # Stale cache (source name/size changed) is a MISS: fall
                 # through and reload from the HDF5, overwriting the cache.
@@ -1052,12 +1046,16 @@ class XPCSDataLoader:
         return req - app if req > app > 0 else 0
 
     @log_performance(threshold=0.2)
-    def _load_from_cache(self, cache_path: str) -> dict[str, Any]:
+    def _load_from_cache(self, cache_path: str, *, managed: bool = True) -> dict[str, Any]:
         """Load data from NPZ cache file with q-vector validation.
+
+        ``managed`` is ``True`` for a cache this loader wrote (metadata required;
+        a file without it is stale) and ``False`` for a plain NPZ named as the data
+        file (its frame count must equal the configured window).
 
         See :func:`xpcsjax.data.npz_cache.load_from_cache` (D6 extraction).
         """
-        return _npz_cache.load_from_cache(self, cache_path)
+        return _npz_cache.load_from_cache(self, cache_path, managed=managed)
 
     @log_performance(threshold=1.0)
     def _load_from_hdf(self, hdf_path: str) -> dict[str, Any]:
@@ -1458,8 +1456,7 @@ class XPCSDataLoader:
             Index of the selected q-vector within ``dqlist``.
         """
         # Get target q-vector from configuration
-        scattering_config = self.analyzer_config.get("scattering", {})
-        config_q = scattering_config.get("wavevector_q", 0.0054)
+        config_q = self.settings.q
 
         logger.debug(f"Target q-vector: {config_q:.6f} A^-1")
 
@@ -1493,34 +1490,16 @@ class XPCSDataLoader:
             Frame-sliced correlation matrices, shape
             ``(n_phi, sliced_frames, sliced_frames)``.
         """
-        raw_start_frame = self.analyzer_config.get("start_frame", 1)
-        if raw_start_frame < 1:
-            logger.warning(f"start_frame={raw_start_frame} < 1, clamping to 1")
-            raw_start_frame = 1
-        start_frame = raw_start_frame - 1  # Convert to 0-based indexing
-        end_frame = self.analyzer_config.get("end_frame", -1)
-        if end_frame < 0:
-            end_frame = c2_matrices.shape[-1]
-
-        # Validate frame parameters
+        # The window is exactly the configured one (the checker already ensured
+        # 1 <= start_frame < end_frame). The file's extent is checked here, where
+        # it is known: a window beyond the data is an error, never clamped.
+        start_frame = self.settings.start_frame - 1  # 1-based -> 0-based
+        end_frame = self.settings.end_frame
         max_frames = c2_matrices.shape[-1]
-        if start_frame < 0:
-            logger.warning(f"start_frame adjusted to 0 (was {start_frame + 1})")
-            start_frame = 0
         if end_frame > max_frames:
-            original_end_frame = end_frame
-            end_frame = max_frames
-            logger.warning(f"end_frame adjusted to {max_frames} (was {original_end_frame})")
-
-        # Fail loudly on an empty frame window rather than silently returning a
-        # degenerate (n_phi, 0, 0) stack. A start_frame at/after the last
-        # available frame slips past both bounds checks above (the default
-        # end_frame=-1 resolves to max_frames), so guard the window explicitly.
-        if start_frame >= end_frame:
             raise XPCSDataFormatError(
-                f"start_frame ({start_frame + 1}) is at or after the last available "
-                f"frame ({max_frames}); the resulting correlation window is empty. "
-                f"Choose start_frame < {max_frames}.",
+                f"analyzer_parameters.end_frame={end_frame} is beyond the data file, "
+                f"which has {max_frames} frames. Set end_frame <= {max_frames}.",
             )
 
         # Apply frame slicing if needed
@@ -1565,7 +1544,7 @@ class XPCSDataLoader:
         numpy.ndarray
             1D time array ``[0, dt, 2*dt, ..., (N-1)*dt]``.
         """
-        dt = self.analyzer_config.get("dt", 1.0)
+        dt = self.settings.dt
 
         # Create 1D time array starting from 0
         # Last point at index (N-1), not N
@@ -1684,7 +1663,7 @@ class XPCSDataLoader:
             )
 
         # Validate time parameters
-        dt = self.analyzer_config.get("dt", 1.0)
+        dt = self.settings.dt
         if dt < PhysicsConstants.TIME_MIN_XPCS:
             logger.warning(
                 f"Time step dt={dt}s below typical XPCS minimum: {PhysicsConstants.TIME_MIN_XPCS}s",

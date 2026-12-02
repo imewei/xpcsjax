@@ -102,12 +102,13 @@ def test_final_qc_gate_failure_sets_degraded(monkeypatch, tmp_path) -> None:
                 "end_frame": 4,
                 "frame_step": 1,
                 "time_unit": "seconds",
+                "scattering": {"wavevector_q": 0.01},
             },
             "quality_control": {"enabled": True},
         },
         generate_quality_reports=False,
     )
-    monkeypatch.setattr(loader, "_load_from_cache", lambda _path: _synthetic_data())
+    monkeypatch.setattr(loader, "_load_from_cache", lambda _path, **_kw: _synthetic_data())
     monkeypatch.setattr(loader, "_initialize_quality_control", _StubQualityController)
 
     data = loader.load_experimental_data()

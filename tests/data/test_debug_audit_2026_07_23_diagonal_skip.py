@@ -136,6 +136,7 @@ def test_loader_applies_configured_diagonal_correction_end_to_end(tmp_path, monk
             "end_frame": 6,
             "frame_step": 1,
             "time_unit": "seconds",
+            "scattering": {"wavevector_q": 0.01},
         },
         "v2_features": {"cache_strategy": "none"},
         "preprocessing": {

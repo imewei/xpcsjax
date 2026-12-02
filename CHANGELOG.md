@@ -13,6 +13,36 @@ the rendered documentation.
 
 ### Changed
 
+- **BREAKING for configurations: instrument settings come from the configuration only.**
+  `analyzer_parameters.dt`, `start_frame`, `end_frame`, `frame_step`, `time_unit`,
+  `analyzer_parameters.scattering.wavevector_q` and (`laminar_flow` only)
+  `analyzer_parameters.geometry.stator_rotor_gap` have no built-in values. Every
+  template ships them as `null`; a missing, blank or invalid value is an error that
+  names the key. Key moves:
+  - `end_frame: -1` ("all frames") is rejected; give the last frame. An `end_frame`
+    beyond the data file is an error, no longer clamped. `frame_step` must be 1 and
+    `time_unit` must be `"seconds"`.
+  - Old key locations are errors that name the new key: root `dt`, `experimental_data.dt`,
+    `temporal.*`, `analyzer_parameters.temporal.*`, root `scattering.wavevector_q`,
+    `analyzer_parameters.wavevector_q`, and `geometry.stator_rotor_gap` outside
+    `analyzer_parameters`.
+  - Static and `two_component` templates no longer carry a `geometry` block; a gap
+    given outside `laminar_flow` is ignored. The shared check is
+    `xpcsjax.config.require_instrument_settings`, and it runs for dict and JSON
+    configurations too. `XPCSJAX_VALIDATE_CONFIG=false` does not skip it.
+  - `xpcsjax-config --validate` prints `VALID`, `INCOMPLETE` (blank keys listed, exit 0, for
+    a draft made from a template) or `INVALID` (exit 1). `generate_config`/the CLI take
+    `--start-frame`, `--frame-step`, `--time-unit` and `--gap`; the interactive builder asks
+    for every setting.
+  - Caches: `dt` and `wavevector_q` in cache metadata compare exactly; a cache without
+    `dt`, `config_wavevector_q`, the frame window, or any metadata is stale and rebuilt
+    from the HDF5 file. A plain NPZ named as the data file must hold exactly the
+    configured number of frames, with `t1`/`t2` consistent with `dt`.
+  - The closest `wavevector_q` in the file is selected with no distance limit (first on a
+    tie) and the difference is logged.
+  Not in this release: fit entry points checking the settings before solver choice, the
+  `sync_time_axis` origin rule, and removal of remaining `dt=0.001`/`0.01` defaults in
+  `service` and `cli/plot_families/simulated.py`; those follow in a second PR.
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.
   Every pip install now downloads Qt, and installing fails on a platform without
   PySide6 wheels. The `gui` extra is empty and kept so that older install

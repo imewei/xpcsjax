@@ -114,7 +114,9 @@ def source_hdf_stat(loader: XPCSDataLoader) -> tuple[str, int, int] | None:
 
 
 @log_performance(threshold=0.2)
-def load_from_cache(loader: XPCSDataLoader, cache_path: str) -> dict[str, Any]:
+def load_from_cache(
+    loader: XPCSDataLoader, cache_path: str, *, managed: bool = True
+) -> dict[str, Any]:
     """Load data from NPZ cache file with q-vector validation.
 
     Returns 1D time arrays for NLSQ (meshgrids generated on demand).
@@ -132,8 +134,10 @@ def load_from_cache(loader: XPCSDataLoader, cache_path: str) -> dict[str, Any]:
         _validate_loaded_arrays,
     )
 
+    metadata_present = False
     with np.load(cache_path, allow_pickle=False, mmap_mode="r") as data:
         if "cache_metadata_json" in data:
+            metadata_present = True
             metadata_text = str(np.asarray(data["cache_metadata_json"]).item())
             try:
                 metadata = json.loads(metadata_text)
@@ -171,12 +175,16 @@ def load_from_cache(loader: XPCSDataLoader, cache_path: str) -> dict[str, Any]:
                 "format stores metadata as JSON under "
                 "'cache_metadata_json'."
             )
-        # No metadata key at all: this is a plain source NPZ (e.g. a
-        # user-provided data file via ``data_file_name``), NOT a q-selective
-        # cache. Its q lives in ``wavevector_q_list`` inside the file, so there
-        # is no cross-q reuse to guard against — load it directly. Only
-        # SELECTIVE caches (always carrying ``cache_metadata_json``) need the
-        # q-vector validation above.
+        elif managed:
+            # A cache this loader wrote always carries metadata; one without it
+            # cannot be checked against the configuration, so it is stale (the
+            # caller rebuilds it from the HDF5 file, or fails if there is none).
+            from xpcsjax.data.xpcs_loader import CacheStaleError
+
+            raise CacheStaleError(f"Cache {cache_path} has no metadata and cannot be verified.")
+        # No metadata and ``managed=False``: a plain source NPZ named as the data
+        # file. Its q lives in ``wavevector_q_list``; its frame count is checked
+        # against the configured window below.
 
         # Extract correlation data — np.array() copies from mmap before
         # the context manager closes the file (prevents dangling mmap views).
@@ -240,15 +248,31 @@ def load_from_cache(loader: XPCSDataLoader, cache_path: str) -> dict[str, Any]:
         # this run's plots/fit and every other cache-free or in-repo run. This
         # guarantees ALL analysis modes and both cached and freshly-loaded data
         # share one time-axis convention.
+        if not metadata_present:
+            from xpcsjax.data.xpcs_loader import XPCSDataFormatError
+
+            expected = loader.settings.n_frames
+            if c2_exp.shape[-1] != expected:
+                raise XPCSDataFormatError(
+                    f"{cache_path}: the file holds {c2_exp.shape[-1]} frames but the configuration "
+                    f"asks for start_frame={loader.settings.start_frame}..end_frame="
+                    f"{loader.settings.end_frame} ({expected} frames).",
+                )
         t1 = loader._calculate_time_arrays(c2_exp.shape[-1])
         t2 = t1
-        if cached_t1.shape == t1.shape and not np.allclose(cached_t1, t1, atol=1e-9):
-            logger.warning(
-                f"Cache {cache_path}: stored t1/t2 time axis does not match "
-                f"the current dt={loader.analyzer_config.get('dt')}s convention "
-                "(expected [0, dt, 2*dt, ...]). Ignoring the cached axis and "
-                "recomputing it — delete and regenerate this cache to silence "
-                "this warning.",
+        # The axes are produced by arbitrary tools (arange*dt vs linspace differ in the last
+        # bit), so this consistency check allows rounding; the dt comparison above is exact.
+        tol = 1e-12 * loader.settings.dt
+        if cached_t1.shape != t1.shape or not (
+            np.allclose(cached_t1, t1, rtol=1e-12, atol=tol)
+            and np.allclose(cached_t2, t2, rtol=1e-12, atol=tol)
+        ):
+            from xpcsjax.data.xpcs_loader import XPCSDataFormatError
+
+            raise XPCSDataFormatError(
+                f"Cache {cache_path}: its t1/t2 axes are not [0, dt, 2*dt, ...] for "
+                f"analyzer_parameters.dt={loader.settings.dt}. The configured dt and the file "
+                "disagree; correct dt or regenerate the file.",
             )
 
         result = {
@@ -286,8 +310,7 @@ def save_to_cache(loader: XPCSDataLoader, data: dict[str, Any], cache_path: str)
             cache_data[key] = value
 
     # Add cache metadata for q-vector validation
-    scattering_config = loader.analyzer_config.get("scattering", {})
-    config_q = scattering_config.get("wavevector_q", 0.0054)
+    config_q = loader.settings.q
 
     # Calculate actual q-vector stats from cached data
     q_values = cache_data["wavevector_q_list"]
@@ -303,24 +326,23 @@ def save_to_cache(loader: XPCSDataLoader, data: dict[str, Any], cache_path: str)
         # dt drives the cached t1/t2 time axes (_calculate_time_arrays); a
         # config edit to dt with an otherwise-matching q/frame window must
         # not silently reuse a cache built for the old time axis.
-        "dt": float(loader.analyzer_config.get("dt", 1.0)),
+        "dt": float(loader.settings.dt),
         # Report the actually-applied (clamped) frame window recorded by
         # _apply_frame_slicing_to_selected_q. Fall back to the raw config /
         # sliced width only if slicing was never run on this instance.
         # ``None`` (set at the start of each load) counts as "never run" too.
         "start_frame": (
-            getattr(loader, "_applied_start_frame", None)
-            or loader.analyzer_config.get("start_frame", 1)
+            getattr(loader, "_applied_start_frame", None) or loader.settings.start_frame
         ),
         "end_frame": (
             getattr(loader, "_applied_end_frame", None)
-            or cache_data["c2_exp"].shape[-1] + loader.analyzer_config.get("start_frame", 1) - 1
+            or cache_data["c2_exp"].shape[-1] + loader.settings.start_frame - 1
         ),
         # The frame window as REQUESTED (pre-clamp), so validation can tell a
         # cache built for another window apart from one whose window was merely
         # clamped to the data extent (e.g. end_frame=8000 on a 100-frame file).
-        "requested_start_frame": loader.analyzer_config.get("start_frame", 1),
-        "requested_end_frame": loader.analyzer_config.get("end_frame", -1),
+        "requested_start_frame": loader.settings.start_frame,
+        "requested_end_frame": loader.settings.end_frame,
         "phi_count": len(cache_data["phi_angles_list"]),
         # DATA-1 fallbacks that shaped these rows (e.g. filter fell back to all
         # data); replayed on a cache hit so a warm load is not silently "clean".
@@ -392,11 +414,6 @@ def save_to_cache(loader: XPCSDataLoader, data: dict[str, Any], cache_path: str)
     logger.debug(f"Q-vector: {actual_q:.6f} +/- {q_variance:.6f} A^-1")
 
 
-def _is_raw_source(path: str) -> bool:
-    """Return True if *path* is an existing raw data file the cache can be rebuilt from."""
-    return os.path.isfile(path) and not path.lower().endswith(".npz")
-
-
 def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, Any]) -> None:
     """Validate that cached q-vector is compatible with current configuration."""
     from xpcsjax.data.xpcs_loader import CacheStaleError, XPCSDataFormatError
@@ -442,9 +459,13 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
                 "the content actually changed).",
             )
 
-    scattering_config = loader.analyzer_config.get("scattering", {})
-    current_config_q = scattering_config.get("wavevector_q", 0.0054)
-    cached_config_q = cache_metadata.get("config_wavevector_q", current_config_q)
+    current_config_q = loader.settings.q
+    cached_config_q = cache_metadata.get("config_wavevector_q")
+    if cached_config_q is None:
+        raise CacheStaleError(
+            "Cache metadata has no config_wavevector_q; it cannot be checked against the "
+            "configured wavevector_q and is rebuilt from the data file."
+        )
 
     # Check if configuration q-vectors match (within floating point precision).
     # The cache is q-keyed (selective_q_caching stores q-selected c2_exp /
@@ -452,7 +473,7 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
     # return another q's correlation data. Refuse it — mirrors the existing
     # legacy-cache refusal; the user must regenerate or point at a q-specific
     # cache (audit C1).
-    if abs(current_config_q - cached_config_q) > 1e-8:
+    if float(current_config_q) != float(cached_config_q):
         raise XPCSDataFormatError(
             f"Cache q-vector mismatch: configured wavevector_q="
             f"{current_config_q:.6f} AA^-1 but cache was built for "
@@ -510,58 +531,31 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
     # window is a cache MISS: the loader reloads the HDF5 and rewrites the cache.
     cached_start = cache_metadata.get("requested_start_frame")
     cached_end = cache_metadata.get("requested_end_frame")
+    req_start = loader.settings.start_frame
+    req_end = loader.settings.end_frame
     if cached_start is None or cached_end is None:
-        # Older cache: only the APPLIED (clamped) window is recorded. A different
-        # start, or fewer requested frames than cached, is certainly stale. More
-        # requested frames than cached is either a clamp or another window; that
-        # cannot be told apart here, so regenerate when the HDF5 source exists.
-        applied_start = cache_metadata.get("start_frame")
-        applied_end = cache_metadata.get("end_frame")
-        req_start = loader.analyzer_config.get("start_frame", 1)
-        req_end = loader.analyzer_config.get("end_frame", -1)
-        exp_cfg = getattr(loader, "exp_config", None) or {}
-        source = os.path.join(
-            str(exp_cfg.get("data_folder_path") or ""), str(exp_cfg.get("data_file_name") or "")
+        raise CacheStaleError(
+            "Cache metadata has no requested frame window; it cannot be checked against "
+            f"start_frame={req_start}, end_frame={req_end} and is rebuilt from the data file."
         )
-        comparable = all(
-            isinstance(v, int) for v in (applied_start, applied_end, req_start, req_end)
+    if (cached_start, cached_end) != (req_start, req_end):
+        raise CacheStaleError(
+            f"Cache frame-window mismatch: configured start_frame={req_start}, "
+            f"end_frame={req_end} but the cache was built for "
+            f"start_frame={cached_start}, end_frame={cached_end}.",
         )
-        if comparable and (
-            applied_start != req_start
-            or 0 < req_end < applied_end
-            or ((req_end > applied_end or req_end == -1) and _is_raw_source(source))
-        ):
-            raise CacheStaleError(
-                f"Cache frame-window mismatch: configured start_frame={req_start}, "
-                f"end_frame={req_end} but the (pre-fingerprint) cache holds frames "
-                f"{applied_start}-{applied_end}.",
-            )
-        logger.warning(
-            "Cache metadata predates frame-window fingerprinting; cannot fully "
-            "verify the cached start_frame/end_frame match the current config.",
-        )
-    else:
-        # Compared as stored (no int()): a null frame bound in YAML must not crash.
-        req_start = loader.analyzer_config.get("start_frame", 1)
-        req_end = loader.analyzer_config.get("end_frame", -1)
-        if (cached_start, cached_end) != (req_start, req_end):
-            raise CacheStaleError(
-                f"Cache frame-window mismatch: configured start_frame={req_start}, "
-                f"end_frame={req_end} but the cache was built for "
-                f"start_frame={cached_start}, end_frame={cached_end}.",
-            )
 
     # Check if the time step (t1/t2 axis generator) matches. dt is not
     # folded into filter_config_hash, so a dt-only edit with an otherwise
     # matching q/frame window would silently reuse the old time axis.
-    current_dt = float(loader.analyzer_config.get("dt", 1.0))
+    current_dt = float(loader.settings.dt)
     cached_dt = cache_metadata.get("dt")
     if cached_dt is None:
-        logger.warning(
-            "Cache metadata predates dt fingerprinting; cannot verify the "
-            "cached time axis matches the current dt.",
+        raise CacheStaleError(
+            "Cache metadata has no dt; it cannot be checked against analyzer_parameters.dt "
+            "and is rebuilt from the data file."
         )
-    elif abs(current_dt - float(cached_dt)) > 1e-12:
+    if current_dt != float(cached_dt):  # exact: the dt in the file is the dt in the cache
         raise XPCSDataFormatError(
             f"Cache dt mismatch: configured dt={current_dt:.6g}s but cache "
             f"was built for dt={float(cached_dt):.6g}s. The cache's t1/t2 "
