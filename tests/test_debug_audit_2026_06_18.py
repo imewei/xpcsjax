@@ -164,7 +164,12 @@ def test_frame_slicing_rejects_empty_window() -> None:
     from xpcsjax.data.xpcs_loader import XPCSDataFormatError, XPCSDataLoader
 
     loader = XPCSDataLoader.__new__(XPCSDataLoader)  # bypass __init__
-    loader.analyzer_config = {"start_frame": 5, "end_frame": -1}
+    loader.analyzer_config = {
+        "start_frame": 5,
+        "end_frame": -1,
+        "frame_step": 1,
+        "time_unit": "seconds",
+    }
     c2 = np.ones((2, 4, 4))  # 4 frames; start_frame=5 -> empty window
     with pytest.raises(XPCSDataFormatError, match="empty"):
         loader._apply_frame_slicing_to_selected_q(c2)
@@ -174,7 +179,12 @@ def test_frame_slicing_valid_window_ok() -> None:
     from xpcsjax.data.xpcs_loader import XPCSDataLoader
 
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {"start_frame": 2, "end_frame": -1}
+    loader.analyzer_config = {
+        "start_frame": 2,
+        "end_frame": -1,
+        "frame_step": 1,
+        "time_unit": "seconds",
+    }
     c2 = np.ones((2, 4, 4))
     out = loader._apply_frame_slicing_to_selected_q(c2)
     assert out.shape == (2, 3, 3)  # frames [1:4]

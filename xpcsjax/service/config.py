@@ -16,6 +16,7 @@ from pathlib import Path
 
 import yaml
 
+from xpcsjax.config.instrument_settings import instrument_problems
 from xpcsjax.config.manager import ConfigManager
 from xpcsjax.config.parameter_registry import ParameterRegistry
 from xpcsjax.config.types import AnalysisMode
@@ -101,11 +102,22 @@ class ValidationReport:
         Hard validation failures (unknown mode, out-of-bounds value, length mismatch).
     warnings : list of str
         Soft issues (parameter name not used by the selected mode).
+    incomplete : list of str
+        Instrument-setting keys that are blank or absent. A draft with blanks is
+        not an error (``ok`` stays ``True``); a fit on it fails naming them.
     """
 
     ok: bool
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        """``"invalid"`` (errors), ``"incomplete"`` (blanks only) or ``"valid"``."""
+        if self.errors or not self.ok:
+            return "invalid"
+        return "incomplete" if self.incomplete else "valid"
 
 
 def available_modes() -> list[str]:
@@ -177,6 +189,10 @@ def validate_config(config: dict) -> ValidationReport:
             ],
         )
 
+    missing, invalid, structural = instrument_problems(config, mode_enum.value)
+    errors.extend(invalid)
+    errors.extend(structural)
+
     registry = ParameterRegistry()
     expected = set(registry.get_all_param_names(mode_enum, include_scaling=False))
 
@@ -213,4 +229,6 @@ def validate_config(config: dict) -> ValidationReport:
     elif values is not None:
         errors.append("initial_parameters.values must be a list (got a scalar)")
 
-    return ValidationReport(ok=not errors, errors=errors, warnings=warnings)
+    return ValidationReport(
+        ok=not errors, errors=errors, warnings=warnings, incomplete=list(missing)
+    )

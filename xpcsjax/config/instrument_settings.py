@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
+    "NO_GAP_KERNEL_ARG",
     "InstrumentSettings",
     "InstrumentSettingsError",
     "instrument_problems",
@@ -57,6 +58,11 @@ _OLD_LOCATIONS: tuple[tuple[str, str], ...] = (
 )
 
 _ABSENT: Any = object()
+
+#: Kernel argument for ``L`` in modes without a shear term (static, two_component).
+#: The kernels take a float ``L`` but only the shear term reads it; this is not an
+#: instrument value and is never used for ``laminar_flow``.
+NO_GAP_KERNEL_ARG = 0.0
 
 
 @dataclass(frozen=True)
@@ -144,13 +150,17 @@ def _resolve_mode(cfg: Mapping[str, Any], analysis_mode: str | None) -> str | No
 
 
 def instrument_problems(
-    config: Any, analysis_mode: str | None = None
+    config: Any, analysis_mode: str | None = None, *, need_gap: bool | None = None
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """Return ``(missing, invalid, structural)`` without raising.
 
     An empty triple means the settings are complete and valid. ``(missing, (), ())``
     with nothing else is an *incomplete draft*; anything in ``invalid`` or
     ``structural`` is an invalid configuration.
+
+    ``need_gap`` overrides the mode rule (gap required for ``laminar_flow`` only);
+    a caller that never uses the gap (the data loader) passes ``False``, which
+    also makes the analysis mode optional.
     """
     cfg = _as_mapping(config)
     missing: list[str] = []
@@ -162,7 +172,7 @@ def instrument_problems(
             structural.append(f"'{old}' is no longer read; use '{new}'")
 
     mode = _resolve_mode(cfg, analysis_mode)
-    if mode is None:
+    if mode is None and need_gap is None:
         raw = analysis_mode if analysis_mode is not None else cfg.get(KEY_MODE)
         if _blank(raw):
             missing.append(KEY_MODE)
@@ -197,7 +207,9 @@ def instrument_problems(
         start = None
     if end is not None:
         if end <= 0:
-            invalid.append(f"{KEY_END}={end} must be a positive frame number (-1 is not accepted)")
+            invalid.append(
+                f"{KEY_END}={end} must be a positive frame number (the -1 'all frames' sentinel is not accepted)"
+            )
         elif start is not None and end <= start:
             invalid.append(f"{KEY_END}={end} must be greater than {KEY_START}={start}")
 
@@ -211,14 +223,14 @@ def instrument_problems(
         invalid.append(f"{KEY_UNIT}={unit!r} must be 'seconds'")
 
     number(KEY_Q)
-    if mode == "laminar_flow":
+    if need_gap if need_gap is not None else mode == "laminar_flow":
         number(KEY_GAP)
 
     return tuple(missing), tuple(invalid), tuple(structural)
 
 
 def require_instrument_settings(
-    config: Any, analysis_mode: str | None = None
+    config: Any, analysis_mode: str | None = None, *, need_gap: bool | None = None
 ) -> InstrumentSettings:
     """Return the validated settings or raise :class:`InstrumentSettingsError`.
 
@@ -226,17 +238,18 @@ def require_instrument_settings(
     ``laminar_flow`` only; outside it, ``gap`` is ``None`` and any configured gap
     is ignored.
     """
-    missing, invalid, structural = instrument_problems(config, analysis_mode)
+    missing, invalid, structural = instrument_problems(config, analysis_mode, need_gap=need_gap)
     if missing or invalid or structural:
         raise InstrumentSettingsError(missing, invalid, structural)
     cfg = _as_mapping(config)
     mode = _resolve_mode(cfg, analysis_mode)
+    gap_used = need_gap if need_gap is not None else mode == "laminar_flow"
     return InstrumentSettings(
         dt=float(_lookup(cfg, KEY_DT)),
         start_frame=int(_lookup(cfg, KEY_START)),
         end_frame=int(_lookup(cfg, KEY_END)),
         q=float(_lookup(cfg, KEY_Q)),
-        gap=float(_lookup(cfg, KEY_GAP)) if mode == "laminar_flow" else None,
+        gap=float(_lookup(cfg, KEY_GAP)) if gap_used else None,
         frame_step=int(_lookup(cfg, KEY_STEP)),
         time_unit=str(_lookup(cfg, KEY_UNIT)),
     )

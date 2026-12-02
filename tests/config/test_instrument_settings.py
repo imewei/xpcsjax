@@ -253,3 +253,17 @@ def test_error_is_a_value_error_with_grouped_lists():
     assert isinstance(err, InstrumentSettingsError)
     assert err.missing == ("analyzer_parameters.dt",)
     assert any("end_frame" in s for s in err.invalid)
+
+
+def test_need_gap_false_makes_mode_optional_and_gap_none():
+    cfg = _cfg()
+    del cfg["analysis_mode"]
+    del cfg["analyzer_parameters"]["geometry"]
+    assert require_instrument_settings(cfg, need_gap=False).gap is None
+
+
+def test_need_gap_true_requires_gap_in_any_mode():
+    cfg = _cfg("static_isotropic")
+    del cfg["analyzer_parameters"]["geometry"]
+    with pytest.raises(InstrumentSettingsError, match="stator_rotor_gap"):
+        require_instrument_settings(cfg, need_gap=True)

@@ -120,7 +120,7 @@ _xpcsjax_config() {
     local cur prev words cword
     _init_completion -s || return
 
-    local opts="-h --help --mode --output -o --data -d --q --dt --time-length --overwrite --show-template --validate -V --interactive -i"
+    local opts="-h --help --mode --output -o --data -d --q --dt --time-length --start-frame --frame-step --time-unit --gap --overwrite --show-template --validate -V --interactive -i"
 
     case "$prev" in
         --mode)

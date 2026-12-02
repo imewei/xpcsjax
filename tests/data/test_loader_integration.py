@@ -53,6 +53,8 @@ def test_load_synthetic_npz_cache_roundtrip(tmp_path):
             "dt": 0.5,
             "start_frame": 1,
             "end_frame": n_t,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0237},
         },
     }

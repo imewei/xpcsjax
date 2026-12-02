@@ -441,11 +441,9 @@ class ConfigManager:
                 "description": "Default minimal configuration",
             },
             "analysis_mode": "static_anisotropic",
-            "analyzer_parameters": {
-                "dt": 0.1,
-                "start_frame": 1,
-                "end_frame": -1,
-            },
+            # Instrument settings (dt, frames, q, gap) have no built-in values:
+            # they come from the user's configuration only.
+            "analyzer_parameters": {},
             "experimental_data": {
                 "file_path": None,
                 "use_caching": True,

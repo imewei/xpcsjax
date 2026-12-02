@@ -113,8 +113,14 @@ def test_cli_b4(tmp_path, monkeypatch):
         monkeypatch,
         {
             "analysis_mode": "two_component",
-            "temporal": {"dt": 0.1, "time_length": 3},
-            "scattering": {"wavevector_q": 0.0237},
+            "analyzer_parameters": {
+                "dt": 0.1,
+                "start_frame": 1,
+                "end_frame": 3,
+                "frame_step": 1,
+                "time_unit": "seconds",
+                "scattering": {"wavevector_q": 0.0237},
+            },
         },
     )
     assert seen, "model was never evaluated"
@@ -128,7 +134,13 @@ def test_cli_b5(tmp_path, monkeypatch, caplog):
             monkeypatch,
             {
                 "analysis_mode": "static_isotropic",
-                "analyzer_parameters": {"dt": 0.1, "start_frame": 1, "end_frame": 3},
+                "analyzer_parameters": {
+                    "dt": 0.1,
+                    "start_frame": 1,
+                    "end_frame": 3,
+                    "frame_step": 1,
+                    "time_unit": "seconds",
+                },
                 "initial_parameters": {
                     "parameter_names": ["D0", "alpha", "D_offset"],
                     "values": [1000.0, 1.0, 0.0],

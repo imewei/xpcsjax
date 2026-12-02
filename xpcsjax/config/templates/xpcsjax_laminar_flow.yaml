@@ -46,25 +46,27 @@ analysis_mode: "laminar_flow"
 # geometry.stator_rotor_gap is the physical Couette gap and IS used in
 # laminar flow — the loader passes it through to NLSQ for path-length
 # normalization. Set it to the actual gap of your rheometer cell.
+# Every value below is required and comes only from this file; a blank value makes
+# a fit fail and name the key.
 analyzer_parameters:
-  dt: 0.1                         # Time step [seconds]. MUST be > 0.
+  dt: null                        # Time step [seconds]. MUST be > 0.
                                   # For rheo-XPCS, dt is often shorter than
                                   # static (10⁻³–10⁻¹ s) to resolve shear-induced
                                   # oscillations. Wrong dt → wrong γ̇₀ AND D0.
-  start_frame: 1                  # First frame, 1-INDEXED. MUST be >= 1.
+  start_frame: null               # First frame, 1-INDEXED. MUST be >= 1.
                                   # Skip the shear-startup transient (typically
                                   # first 50-200 frames in Couette experiments).
-  end_frame: 1000                 # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
+  end_frame: null                 # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
                                   # ⚠ -1 sentinel REJECTED — resolve absolute first.
-  frame_step: 1                   # 1 = use all (RECOMMENDED). >1 = subsample.
-  time_unit: "seconds"            # "seconds" — internal math assumes SI seconds.
+  frame_step: null                # Stride between frames. MUST be 1 (every frame).
+  time_unit: null                 # MUST be "seconds" — internal math assumes SI seconds.
 
   scattering:
-    wavevector_q: 0.0237          # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
+    wavevector_q: null            # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
                                   # q = 4π/λ · sin(θ/2). Wrong q → wrong D0 AND γ̇₀.
 
   geometry:
-    stator_rotor_gap: 2000000     # Couette gap [Å] — 200 μm = 2×10⁶ Å typical.
+    stator_rotor_gap: null        # Couette gap [Å] — 200 μm = 2×10⁶ Å typical.
                                   # ⚠ MUST be physically accurate for laminar_flow.
                                   # The loader passes this to NLSQ for path-length
                                   # normalization in the shear coupling term.

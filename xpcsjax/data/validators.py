@@ -67,8 +67,8 @@ def validate_frame_range(
     start_frame
         Starting frame index.
     end_frame
-        Ending frame index. The sentinel ``-1`` disables the
-        ``start < end`` ordering check.
+        Ending frame index (inclusive). The ``-1`` "all frames" sentinel is
+        rejected: the end frame must be a positive frame number.
     min_frame
         Minimum allowed frame value.
 
@@ -84,9 +84,12 @@ def validate_frame_range(
     if start_frame is not None and start_frame < min_frame:
         errors.append(f"start_frame ({start_frame}) must be >= {min_frame}")
 
-    if start_frame is not None and end_frame is not None:
-        if end_frame != -1 and start_frame >= end_frame:
-            errors.append(f"start_frame ({start_frame}) must be less than end_frame ({end_frame})")
+    if end_frame is not None and end_frame <= 0:
+        errors.append(
+            f"end_frame ({end_frame}) must be a positive frame number (-1 is not accepted)"
+        )
+    elif start_frame is not None and end_frame is not None and start_frame >= end_frame:
+        errors.append(f"start_frame ({start_frame}) must be less than end_frame ({end_frame})")
 
     return errors
 

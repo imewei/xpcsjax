@@ -1,19 +1,24 @@
 """Red tests for Codex review round 1, shard core (claims core-B1..B10)."""
 
-from pathlib import Path
-
 import jax.numpy as jnp
 import numpy as np
 import pytest
-import yaml
 
-import xpcsjax
 from xpcsjax import HeterodyneModel, HomodyneModel
 
 
 def _het_model(n=4):
     return HeterodyneModel.from_config(
-        {"temporal": {"dt": 0.1, "time_length": n}, "scattering": {"wavevector_q": 0.01}}
+        {
+            "analyzer_parameters": {
+                "dt": 0.1,
+                "start_frame": 1,
+                "end_frame": n,
+                "frame_step": 1,
+                "time_unit": "seconds",
+                "scattering": {"wavevector_q": 0.01},
+            }
+        }
     )
 
 
@@ -52,8 +57,9 @@ def test_core_b5():
 
 
 def test_core_b6():
-    path = Path(xpcsjax.__file__).parent / "config/templates/xpcsjax_static_isotropic.yaml"
-    model = HomodyneModel(yaml.safe_load(path.read_text(encoding="utf-8")))
+    from tests._instrument import template_config
+
+    model = HomodyneModel(template_config("static_isotropic"))
     assert (model.analysis_mode, model.model.n_params) == ("static_isotropic", 3)
 
 

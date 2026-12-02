@@ -46,6 +46,8 @@ def _config_dict(n_phi: int, n_t: int, stratification: dict | None = None) -> di
             "dt": _DT,
             "start_frame": 1,
             "end_frame": n_t,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _Q},
         },
         "scaling": {

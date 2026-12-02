@@ -53,6 +53,8 @@ def _hdf_config(tmp_path, name, **extra):
             "dt": 1.0,
             "start_frame": 1,
             "end_frame": 4,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": Q},
         },
         "quality_control": {"enabled": False},
@@ -191,7 +193,13 @@ def test_data_b10(tmp_path):
     data = load_xpcs_data(
         {
             "experimental_data": {"file_path": str(p)},
-            "analyzer_parameters": {"dt": 1.0, "start_frame": 1, "end_frame": 6},
+            "analyzer_parameters": {
+                "dt": 1.0,
+                "start_frame": 1,
+                "end_frame": 6,
+                "frame_step": 1,
+                "time_unit": "seconds",
+            },
         }
     )
     assert data.c2.shape == (3, 6, 6)

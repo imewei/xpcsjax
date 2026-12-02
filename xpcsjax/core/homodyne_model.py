@@ -154,7 +154,7 @@ class HomodyneModel:
         self._extract_config(config)
 
         # Pre-compute physics factors ONCE
-        self.physics_factors = create_physics_factors_from_config_dict(config)
+        self.physics_factors = create_physics_factors_from_config_dict(config, self.analysis_mode)
         logger.info(f"Pre-computed physics factors: {self.physics_factors}")
 
         # Resolve end_frame sentinel (-1 means "use all frames")
@@ -309,42 +309,21 @@ class HomodyneModel:
         return result
 
     def _extract_config(self, config: dict) -> None:
-        """Extract and validate configuration parameters."""
-        try:
-            analyzer_params = config["analyzer_parameters"]
-            # Canonical shipped templates (xpcsjax/config/templates/*.yaml) put
-            # dt/start_frame/end_frame FLAT under analyzer_parameters; a legacy
-            # nested analyzer_parameters.temporal.{dt,start_frame,end_frame}
-            # form is also accepted for backward compatibility. Flat takes
-            # precedence — mirrors HeterodyneModel.from_config's ap.get(...)
-            # pattern in heterodyne_model_stateful.py.
-            temporal = analyzer_params.get("temporal", {})
+        """Extract and validate configuration parameters.
 
-            # Temporal parameters
-            self.dt = analyzer_params["dt"] if "dt" in analyzer_params else temporal["dt"]
-            self.start_frame = (
-                analyzer_params["start_frame"]
-                if "start_frame" in analyzer_params
-                else temporal["start_frame"]
-            )
-            self.end_frame = (
-                analyzer_params["end_frame"]
-                if "end_frame" in analyzer_params
-                else temporal["end_frame"]
-            )
+        The settings come from ``analyzer_parameters`` only (see
+        :func:`~xpcsjax.config.instrument_settings.require_instrument_settings`).
+        """
+        from xpcsjax.config.instrument_settings import require_instrument_settings
 
-            # Physical parameters
-            self.wavevector_q = analyzer_params["scattering"]["wavevector_q"]
-            self.stator_rotor_gap = analyzer_params["geometry"]["stator_rotor_gap"]
-
-            # Analysis mode
-            self.analysis_mode = self._determine_analysis_mode(config)
-
-        except KeyError as e:
-            raise KeyError(
-                f"Missing required configuration key: {e}. "
-                f"Expected structure: config['analyzer_parameters'][...]",
-            ) from e
+        # Analysis mode first: it decides whether the gap is required.
+        self.analysis_mode = self._determine_analysis_mode(config)
+        s = require_instrument_settings(config, self.analysis_mode)
+        self.dt = s.dt
+        self.start_frame = s.start_frame
+        self.end_frame = s.end_frame
+        self.wavevector_q = s.q
+        self.stator_rotor_gap = s.gap
 
     def _determine_analysis_mode(self, config: dict) -> str:
         """Determine analysis mode from configuration."""

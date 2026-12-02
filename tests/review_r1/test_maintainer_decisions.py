@@ -17,7 +17,14 @@ pytestmark = [pytest.mark.filterwarnings("ignore:Ill-conditioned Jacobian:UserWa
 
 # ---------------------------------------------------------------------- core-B1
 def _model(n_frames: int = 100, dt: float = 0.1) -> HeterodyneModel:
-    ap = {"dt": dt, "start_frame": 1, "end_frame": n_frames, "scattering": {"wavevector_q": 0.01}}
+    ap = {
+        "dt": dt,
+        "start_frame": 1,
+        "end_frame": n_frames,
+        "frame_step": 1,
+        "time_unit": "seconds",
+        "scattering": {"wavevector_q": 0.01},
+    }
     return HeterodyneModel.from_config({"analyzer_parameters": ap})
 
 
@@ -78,11 +85,23 @@ def test_core_b1_loader_reports_frames_clamped_at_end():
     from xpcsjax.data.xpcs_loader import XPCSDataLoader
 
     loader = XPCSDataLoader.__new__(XPCSDataLoader)
-    loader.analyzer_config = {"dt": 0.1, "start_frame": 1, "end_frame": 100}
+    loader.analyzer_config = {
+        "dt": 0.1,
+        "start_frame": 1,
+        "end_frame": 100,
+        "frame_step": 1,
+        "time_unit": "seconds",
+    }
     c2 = loader._apply_frame_slicing_to_selected_q(np.ones((1, 80, 80)))
     assert c2.shape == (1, 80, 80)
     assert loader._frames_clamped_at_end() == 20
-    loader.analyzer_config = {"dt": 0.1, "start_frame": 1, "end_frame": 80}
+    loader.analyzer_config = {
+        "dt": 0.1,
+        "start_frame": 1,
+        "end_frame": 80,
+        "frame_step": 1,
+        "time_unit": "seconds",
+    }
     loader._apply_frame_slicing_to_selected_q(np.ones((1, 80, 80)))
     assert loader._frames_clamped_at_end() == 0
 

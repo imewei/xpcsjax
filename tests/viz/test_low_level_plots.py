@@ -61,7 +61,15 @@ def test_unpack_heterodyne_per_angle_layout(
     converged_heterodyne_result,
 ) -> None:
     """Per-angle layout: [c_0..N-1, o_0..N-1, 14 physical]."""
-    config = {"analyzer_parameters": {"dt": 0.1}}
+    config = {
+        "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
+        }
+    }
     contrast, offset, physical_params, names = _unpack_result_params(
         heterodyne_model, converged_heterodyne_result, config
     )
@@ -163,7 +171,15 @@ def test_unpack_heterodyne_size_mismatch_raises(heterodyne_model) -> None:
         execution_time=0.1,
         device_info={},
     )
-    config = {"analyzer_parameters": {"dt": 0.1}}
+    config = {
+        "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
+        }
+    }
     with pytest.raises(ValueError, match=r"per-angle layout"):
         _unpack_result_params(heterodyne_model, bad, config)
 
@@ -196,6 +212,10 @@ def test_evaluate_heterodyne_returns_2d_finite(
     config = {
         "analyzer_parameters": {
             "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },
@@ -266,6 +286,10 @@ def test_evaluate_heterodyne_duplicate_phi_uses_own_scaling(
         "t1": t,
         "t2": t,
         "dt": 0.1,
+        "start_frame": 1,
+        "end_frame": 64,
+        "frame_step": 1,
+        "time_unit": "seconds",
     }
     het = HeterodynePhysicsAdapter()
     physical = np.asarray(het.get_default_parameters(), dtype=float)
@@ -286,6 +310,10 @@ def test_evaluate_heterodyne_duplicate_phi_uses_own_scaling(
     config = {
         "analyzer_parameters": {
             "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },
@@ -322,6 +350,10 @@ def test_evaluate_null_scattering_section_raises_valueerror(
     config = {
         "analyzer_parameters": {
             "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": None,
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },

@@ -60,9 +60,13 @@ def _make_heterodyne_data(n_phi=3, n_t=16):
 def _make_heterodyne_config():
     return {
         "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.005},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
-            "dt": 0.1,
         },
         "analysis_mode": "two_component",
     }
@@ -154,9 +158,13 @@ def test_generate_plots_missing_analysis_mode_falls_back_to_laminar_flow(tmp_pat
     data = _make_heterodyne_data(n_phi=3)
     config = {
         "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.005},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
-            "dt": 0.1,
         }
         # no "analysis_mode" key -- must fall back to "laminar_flow", not raise.
     }
@@ -445,7 +453,11 @@ def test_orchestrator_filenames_disambiguate_close_angles(tmp_path):
 
     config = {
         "analyzer_parameters": {
-            "temporal": {"dt": 0.1, "start_frame": 1, "end_frame": 16},
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 16,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.005},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },
@@ -511,7 +523,11 @@ def test_datashader_path_produces_comparison_pngs(tmp_path):
 
     config = {
         "analyzer_parameters": {
-            "temporal": {"dt": 0.1, "start_frame": 1, "end_frame": 32},
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 32,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.005},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },
@@ -568,7 +584,11 @@ def test_datashader_path_parallel_dispatches_via_pool(tmp_path):
 
     config = {
         "analyzer_parameters": {
-            "temporal": {"dt": 0.1, "start_frame": 1, "end_frame": 16},
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 16,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.005},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },

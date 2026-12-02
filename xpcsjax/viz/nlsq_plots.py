@@ -556,8 +556,9 @@ def _stateful_model_at_fit_q(model: Any, data: dict[str, Any]) -> Any:
 
     twin = copy.copy(model)
     twin.wavevector_q = fit_q
+    gap = model.stator_rotor_gap
     twin.physics_factors = PhysicsFactors.from_config(
-        float(fit_q), float(model.stator_rotor_gap), float(model.dt)
+        float(fit_q), None if gap is None else float(gap), float(model.dt)
     )
     return twin
 
@@ -618,19 +619,17 @@ def _evaluate_c2_per_angle(
             model = _stateful_model_at_fit_q(model, data)
             c2 = model.compute_c2_single_angle(physical_params, phi_deg, contrast, offset)
             return np.asarray(c2)
-        ap = config.get("analyzer_parameters") or {}
-        q_raw = _fit_q(data, (ap.get("scattering") or {}).get("wavevector_q"))
-        if q_raw is None:
-            raise ValueError("Missing analyzer_parameters.scattering.wavevector_q")
-        L_raw = (ap.get("geometry") or {}).get("stator_rotor_gap")
-        if L_raw is None:
-            raise ValueError("Missing analyzer_parameters.geometry.stator_rotor_gap")
-        # Explicit None-check so dt=0 is not treated as falsy.
-        dt_raw = ap.get("dt")
-        if dt_raw is None:
-            dt_raw = (ap.get("temporal") or {}).get("dt")
-        if dt_raw is None:
-            raise ValueError("Missing analyzer_parameters: 'dt' or 'temporal.dt' is required")
+        from xpcsjax.config.instrument_settings import (
+            NO_GAP_KERNEL_ARG,
+            require_instrument_settings,
+        )
+
+        settings = require_instrument_settings(
+            config, str(config.get("analysis_mode") or "laminar_flow")
+        )
+        q_raw = _fit_q(data, settings.q)
+        L_raw = NO_GAP_KERNEL_ARG if settings.gap is None else settings.gap
+        dt_raw = settings.dt
         t1 = jnp.asarray(data["t1"], dtype=jnp.float64)
         t2 = jnp.asarray(data["t2"], dtype=jnp.float64)
         g2 = model.compute_g2(
@@ -661,11 +660,9 @@ def _evaluate_c2_per_angle(
         # Validate the config sections the fit-time model reads, raising the
         # same clear ValueErrors as before (HeterodyneModel.from_config only
         # WARNS and defaults on a missing wavevector_q / dt).
-        ap = config.get("analyzer_parameters") or {}
-        if (ap.get("scattering") or {}).get("wavevector_q") is None:
-            raise ValueError("Missing analyzer_parameters.scattering.wavevector_q")
-        if ap.get("dt") is None and (ap.get("temporal") or {}).get("dt") is None:
-            raise ValueError("Missing analyzer_parameters: 'dt' or 'temporal.dt' is required")
+        from xpcsjax.config.instrument_settings import require_instrument_settings
+
+        require_instrument_settings(config, "two_component")
 
         # Evaluate on the FIT-TIME model. The heterodyne fit runs the stateful
         # HeterodyneModel (optimization/nlsq/__init__.py), whose time axis is
@@ -1259,7 +1256,7 @@ def _save_fit_artifacts(
     t1: np.ndarray,
     t2: np.ndarray,
     q: float,
-    L: float,
+    L: float | None,
     dt: float,
     params: np.ndarray,
     uncertainties: np.ndarray,
@@ -1330,7 +1327,8 @@ def _save_fit_artifacts(
         },
         "physics": {
             "q_value_angstrom_inv": float(q),
-            "stator_rotor_gap_angstrom": float(L),
+            # Absent outside laminar_flow (no gap exists there); readers tolerate it.
+            **({} if L is None else {"stator_rotor_gap_angstrom": float(L)}),
             "dt": float(dt),
             "analysis_mode": str(analysis_mode),
         },
@@ -1736,20 +1734,16 @@ def generate_nlsq_plots(
             f"c2_exp.shape {c2_exp.shape} does not match (n_phi, n_t1, n_t2) {expected_shape}"
         )
 
-    ap = config_dict.get("analyzer_parameters") or {}
-    q = (ap.get("scattering") or {}).get("wavevector_q")
+    from xpcsjax.config.instrument_settings import require_instrument_settings
+
+    settings = require_instrument_settings(
+        config_dict, str(config_dict.get("analysis_mode") or "laminar_flow")
+    )
+    q = settings.q
     if _is_homodyne_family(model):
         q = _fit_q(data, q)
-    L = (ap.get("geometry") or {}).get("stator_rotor_gap")
-    dt = ap.get("dt")
-    if dt is None:
-        # Fall back to temporal.dt — homodyne configs nest it there.
-        dt = (ap.get("temporal") or {}).get("dt")
-    if q is None or L is None or dt is None:
-        raise ValueError(
-            "config.analyzer_parameters must contain scattering.wavevector_q, "
-            "geometry.stator_rotor_gap, and dt (or temporal.dt)"
-        )
+    L = settings.gap  # None outside laminar_flow
+    dt = settings.dt
     analysis_mode = AnalysisMode.parse(str(config_dict.get("analysis_mode") or "laminar_flow"))
 
     # Output dirs
@@ -1966,7 +1960,7 @@ def generate_nlsq_plots(
         t1=t1,
         t2=t2,
         q=float(q),
-        L=float(L),
+        L=None if L is None else float(L),
         dt=float(dt),
         params=np.asarray(physical_params, dtype=float),
         uncertainties=phys_unc,

@@ -854,7 +854,11 @@ def _heterodyne_config(fixed_parameters):
     """
     import copy
 
-    base_config = copy.deepcopy(ConfigManager(_TWO_COMPONENT_TEMPLATE_PATH).config)
+    from tests._instrument import template_config
+
+    base_config = copy.deepcopy(
+        ConfigManager(config_override=template_config("two_component")).config
+    )
     base_config["initial_parameters"]["fixed_parameters"] = fixed_parameters
     return base_config
 

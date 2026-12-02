@@ -25,6 +25,8 @@ def _tied_config_dict(phi_angles: np.ndarray, per_angle_mode: str) -> dict:
             "dt": _DT,
             "start_frame": 1,
             "end_frame": _N_TIMES,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": _Q},
         },
         "scaling": {

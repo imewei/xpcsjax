@@ -130,7 +130,13 @@ def test_loader_applies_configured_diagonal_correction_end_to_end(tmp_path, monk
             "data_folder_path": str(tmp_path),
             "data_file_name": "fake.h5",
         },
-        "analyzer_parameters": {"dt": 0.1, "start_frame": 1, "end_frame": 6},
+        "analyzer_parameters": {
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 6,
+            "frame_step": 1,
+            "time_unit": "seconds",
+        },
         "v2_features": {"cache_strategy": "none"},
         "preprocessing": {
             "enabled": True,

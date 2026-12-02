@@ -197,6 +197,8 @@ def _full_loader(tmp_path, data_file_name: str) -> XPCSDataLoader:
                 "dt": 0.1,
                 "start_frame": 1,
                 "end_frame": 4,
+                "frame_step": 1,
+                "time_unit": "seconds",
                 "scattering": {"wavevector_q": 0.05},
             },
         },

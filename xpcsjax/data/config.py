@@ -105,19 +105,17 @@ XPCS_CONFIG_SCHEMA = {
         },
     },
     "analyzer_parameters": {
+        # Instrument settings come from the configuration only: all five are
+        # required and none has a default (see xpcsjax.config.instrument_settings).
         "required": {
             "dt": (int, float),
             "start_frame": int,
             "end_frame": int,
-        },
-        "optional": {
             "frame_step": int,
             "time_unit": str,
         },
-        "defaults": {
-            "frame_step": 1,
-            "time_unit": "seconds",
-        },
+        "optional": {},
+        "defaults": {},
     },
     "v2_features": {
         "required": {},
@@ -463,9 +461,9 @@ def _validate_parameter_warnings(config: dict[str, Any]) -> list[str]:
     analyzer = config.get("analyzer_parameters", {})
 
     # Warn about very large frame ranges
-    start_frame = analyzer.get("start_frame", 1)
-    end_frame = analyzer.get("end_frame", 1000)
-    if end_frame != -1:
+    start_frame = analyzer.get("start_frame")
+    end_frame = analyzer.get("end_frame")
+    if isinstance(start_frame, int) and isinstance(end_frame, int):
         frame_count = end_frame - start_frame + 1
         if frame_count > 10000:
             warnings.append(

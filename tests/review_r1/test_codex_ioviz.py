@@ -29,7 +29,11 @@ def multi_angle_data() -> dict[str, Any]:
 def homodyne_config() -> dict[str, Any]:
     return {
         "analyzer_parameters": {
-            "temporal": {"dt": 0.1, "start_frame": 1, "end_frame": 64},
+            "dt": 0.1,
+            "start_frame": 1,
+            "end_frame": 64,
+            "frame_step": 1,
+            "time_unit": "seconds",
             "scattering": {"wavevector_q": 0.0054},
             "geometry": {"stator_rotor_gap": 2_000_000.0},
         },

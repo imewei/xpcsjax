@@ -41,45 +41,34 @@ analysis_mode: "static_anisotropic"
 # -----------------------------------------------------------------------------
 # ANALYZER PARAMETERS — describe the experimental run
 # -----------------------------------------------------------------------------
-# Required: dt, start_frame, end_frame. Optional: frame_step, time_unit.
-# scattering.wavevector_q and geometry.stator_rotor_gap are read by
-# xpcsjax.optimization.nlsq.core for time-axis construction and length-
-# scale-dependent quantities (q²·D appears in g1).
+# Every value below is required and comes only from this file: no code supplies
+# a default. Fill them in from your experiment; a fit on a blank value fails and
+# names the key. (stator_rotor_gap is needed only for laminar_flow.)
 analyzer_parameters:
-  dt: 0.1                # Time step between frames [seconds]. MUST be > 0.
+  dt: null               # Time step between frames [seconds]. MUST be > 0.
                          # Get this from the detector framing — typically the
                          # inverse of the acquisition rate. Common XPCS values
                          # range 1e-4 to 1.0 seconds. Wrong dt → wrong D0.
 
-  start_frame: 1         # First frame to analyze, 1-INDEXED. MUST be >= 1.
+  start_frame: null      # First frame to analyze, 1-INDEXED. MUST be >= 1.
                          # Use a value > 1 to skip beam-on transients
                          # (typically the first 20-50 frames in synchrotron data).
 
-  end_frame: 1000        # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
+  end_frame: null        # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
                          # ⚠ end_frame: -1 is REJECTED — the sentinel
                          # value is no longer interpreted as "all frames".
                          # Pre-resolve it from the actual frame count.
 
-  frame_step: 1          # Stride between frames. Use 2-10 to subsample for
-                         # exploration; always use 1 for production fits.
-                         # Subsampling is logged when frame_step > 1.
+  frame_step: null       # Stride between frames. MUST be 1 (every frame).
 
-  time_unit: "seconds"   # "seconds" (default) | other strings are informational
-                         # only — internal computations always assume SI seconds.
+  time_unit: null        # MUST be "seconds" — internal math assumes SI seconds.
 
   scattering:
-    wavevector_q: 0.0237 # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
+    wavevector_q: null   # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
                          # Derived from detector geometry as q = 4π/λ · sin(θ/2)
                          # where θ is the scattering angle. Typical XPCS q range:
                          # 1e-4 to 1e-1 Å⁻¹ (probes ~10 nm to ~10 µm length scales).
                          # Wrong q → wrong D0 (q² scaling).
-
-  geometry:
-    stator_rotor_gap: 2000000  # Couette gap [Å]. Not used in static modes,
-                               # but required by the loader for symmetry with
-                               # laminar_flow / two_component configs.
-                               # Set to a physical value (here 200 µm = 2×10⁶ Å)
-                               # even for static — it does not affect the fit.
 
 # -----------------------------------------------------------------------------
 # ANALYSIS SETTINGS
