@@ -1015,11 +1015,6 @@ def _fit_nlsq_heterodyne(
     # through to fit_nlsq_multi_phi rather than be silently intercepted here.
     # Pinned by ``test_flat_multistart_skips_stratified_ls``.
     if not cmaes_on and not multistart_on and use_strat and n_points >= 1_000_000:
-        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
-
-        reject_held_scaling_bounds(
-            model.param_manager, "stratified least-squares route (>= 1M points)"
-        )
         # ``constant``, ``averaged``, and ``individual`` all route to stratified-LS
         # after Phase 3. ``averaged`` / ``individual`` use the JOINT stratified-LS
         # objective, consistent with the in-memory ``_fit_joint_multi_phi`` path

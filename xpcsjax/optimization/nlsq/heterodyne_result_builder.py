@@ -729,6 +729,10 @@ def build_hybrid_streaming_result(
         uncertainties = np.full(n, np.nan)
     else:
         uncertainties = np.sqrt(np.clip(np.diag(pcov), 0.0, None))
+    # A held scaling value is known exactly, even when the rest of the covariance is not.
+    _held_slots = info.get("held_scaling_slots")
+    if _held_slots is not None:
+        uncertainties[: len(_held_slots)][np.asarray(_held_slots, dtype=bool)] = 0.0
 
     # ------------------------------------------------------------------
     # chi2 placeholder — the hybrid-streaming optimizer does not decompose
@@ -880,6 +884,7 @@ def build_hybrid_streaming_result(
             _eff = effective_constrained_dof(_resolved_mode, n_phi=n_phi, n_physical=_n_physics)
             if _eff is not None:
                 _n_params_for_dof = int(_eff)
+    _n_params_for_dof -= int(info.get("n_held_scaling", 0))  # held slots are not parameters
     n_dof = max(1, n_data - _n_params_for_dof)
     # Noise-normalized reduced chi^2 (targets ~1.0 for a good fit), mirroring the
     # in-memory averaged joint paths (heterodyne_core: noise_normalized_

@@ -149,3 +149,75 @@ def test_direct_stratified_ls_averaged_mode_holds_a_slot_held_on_every_angle():
 
     assert np.all(popt[:5] == 0.28) and np.all(pcov[:5, :5] == 0.0)
     assert info["n_params_effective"] == 2 * 5 + 7 - 5
+
+
+# --- two_component, stratified least-squares route (>= 1M points) ---------------------------
+
+_TC_HELD = {"contrast": 0.28, "offset": 1.05}
+
+
+def _two_component_fit(monkeypatch, which, per_angle_mode, *, held=True, big=True, extra=None):
+    import copy
+
+    from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
+    from xpcsjax.optimization import nlsq as nlsq_pkg
+    from xpcsjax.optimization.nlsq import fit_nlsq
+
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    if held:
+        value = _TC_HELD[which]
+        space = raw.setdefault("parameter_space", {})
+        space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
+    nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
+    nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
+    nlsq.update(extra or {})
+    raw["optimization"]["stratification"] = {"enabled": True, "target_chunk_size": 150}
+    monkeypatch.setattr(
+        nlsq_pkg, "_estimate_heterodyne_points", lambda *_a, **_k: 2_000_000 if big else 100
+    )
+    return fit_nlsq(data, ConfigManager(config_override=raw))
+
+
+@pytest.mark.parametrize(
+    ("which", "per_angle_mode"),
+    [
+        ("offset", "individual"),
+        ("contrast", "averaged"),
+        ("offset", "averaged"),
+        ("contrast", "constant"),
+        ("offset", "constant"),
+    ],
+)
+def test_two_component_stratified_ls_holds_the_scaling_value(monkeypatch, which, per_angle_mode):
+    value = _TC_HELD[which]
+    ls = _two_component_fit(monkeypatch, which, per_angle_mode)
+    free = _two_component_fit(monkeypatch, which, per_angle_mode, held=False)
+    mem = _two_component_fit(monkeypatch, which, per_angle_mode, big=False)
+
+    n_blk = {"individual": 3, "averaged": 1, "constant": 0}[per_angle_mode]
+    assert ls.nlsq_diagnostics["per_angle_mode"] == per_angle_mode
+    if per_angle_mode == "constant":
+        assert np.all(np.asarray(ls.nlsq_diagnostics[f"{which}_per_angle_fixed"]) == value)
+    else:
+        # head layout [contrast x n | offset x n | physics]
+        sl = slice(0, n_blk) if which == "contrast" else slice(n_blk, 2 * n_blk)
+        other = slice(n_blk, 2 * n_blk) if which == "contrast" else slice(0, n_blk)
+        p, u = np.asarray(ls.parameters), np.asarray(ls.uncertainties)
+        assert np.all(p[sl] == value)
+        assert np.all(u[sl] == 0.0)
+        assert np.all(np.isfinite(u[other])) and np.all(u[other] > 0.0)
+        # The same fit on the in-memory route: same held value, same degrees of freedom.
+        assert _dof(ls) == pytest.approx(_dof(mem), rel=1e-9)
+        assert ls.reduced_chi_squared == pytest.approx(mem.reduced_chi_squared, rel=1e-2)
+    # A held value can only constrain the solve.
+    assert ls.chi_squared >= free.chi_squared * (1 - 1e-6)
+
+
+def test_two_component_stratified_ls_skips_the_layers_that_need_every_scaling_slot(monkeypatch):
+    extra = {"execute_layers": True, "enable_hierarchical": True}
+    result = _two_component_fit(monkeypatch, "offset", "individual", extra=extra)
+
+    assert result.nlsq_diagnostics["execute_layers_status"] == "skipped_held_scaling"
+    assert result.nlsq_diagnostics["hierarchical_active"] is False
+    assert np.all(np.asarray(result.parameters)[3:6] == _TC_HELD["offset"])
