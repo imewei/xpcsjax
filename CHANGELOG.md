@@ -21,8 +21,10 @@ the rendered documentation.
   `NLSQWrapper.fit`, `NLSQAdapter.fit`, `fit_nlsq_multistart` and `fit_nlsq_cmaes` now
   raise `xpcsjax.optimization.exceptions.NLSQTimeAxisError` (the type the hybrid
   streaming route already raises). It is not a `ValueError`, so no adapter or wrapper
-  fallback turns it into a result. Input read row by row (one `(t1, t2)` per point,
-  or pre-stratified rows) and the loader's and cache's equal axes are unchanged.
+  fallback turns it into a result. Pre-stratified rows, the loader's and cache's equal
+  axes, and, for `NLSQAdapter` only, one `(t1, t2)` per observation (it ravels them
+  with `g2`) are unchanged; core and the wrapper read 1-D times as marginals, so rows
+  without `phi_flat` are checked as a grid there. Axes equal to round-off pass.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
