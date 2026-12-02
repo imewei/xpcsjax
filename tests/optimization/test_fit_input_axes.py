@@ -93,30 +93,46 @@ def test_helper_rejects_a_different_length_axis():
         require_single_time_axis({**data, "t1": t, "t2": t[:-1]})
 
 
-def test_helper_accepts_row_input():
-    # One row per point: every row holds its own (t1, t2), which may differ, and the
-    # entries that take rows read them as they are.
-    data = _data(n_phi=2, n_t=6)
+def _rows(n_phi=2, n_t=6):
+    """Upper-triangle observations, one ``(t1, t2)`` pair each (no single time axis)."""
+    data = _data(n_phi=n_phi, n_t=n_t)
     t = data["t1"][:, 0]
     i, j = np.triu_indices(t.size)
-    rows = types.SimpleNamespace(
-        phi=data["phi"],
-        t1=t[i],
-        t2=t[j],
-        g2=data["g2"][0][i, j],
-    )
-    require_single_time_axis(rows)
+    return data, t, i, j, data["g2"][0][i, j]
+
+
+def test_helper_accepts_row_input_only_where_the_consumer_reads_rows():
+    # Each row holds its own (t1, t2), which may differ. The adapter reads them as they
+    # are; pre-stratified rows (phi_flat) are read by the routes that take them.
+    data, t, i, j, g2 = _rows()
+    rows = types.SimpleNamespace(phi=data["phi"], t1=t[i], t2=t[j], g2=g2)
+    require_single_time_axis(rows, pointwise=True)
     stratified = types.SimpleNamespace(
         phi_flat=np.zeros(i.size),
         t1_flat=t[i],
         t2_flat=t[j],
-        g2_flat=rows.g2,
+        g2_flat=g2,
         phi=data["phi"],
         t1=t[i],
         t2=t[j],
-        g2=rows.g2,
+        g2=g2,
     )
     require_single_time_axis(stratified)
+
+
+def test_core_and_the_wrapper_do_not_read_rows():
+    # The standard evaluator reads 1-D t1/t2 as marginals, so a pair per observation
+    # (here a strict upper triangle) would be paired with the wrong times.
+    data, t, i, j, g2 = _rows()
+    rows = types.SimpleNamespace(phi=data["phi"], t1=t[i], t2=t[j], g2=g2)
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        require_single_time_axis(rows)
+    obj, config, x0, bounds, scaling = _direct_inputs("shifted")
+    obj.t1, obj.t2, obj.g2 = t[i], t[j], g2
+    with pytest.raises(NLSQTimeAxisError, match=_CAUSE):
+        NLSQWrapper().fit(
+            obj, config, x0, bounds, analysis_mode=_MODE, per_angle_scaling_initial=scaling
+        )
 
 
 def test_helper_rejects_flattened_g2_with_marginal_axes():
