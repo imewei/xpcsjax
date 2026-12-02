@@ -326,9 +326,6 @@ def fit_nlsq_jax(
         physical parameters (see
         :func:`~xpcsjax.optimization.nlsq.parameter_utils.resolve_optimized_physical_parameters`).
     """
-    # Before the delegations and the normaliser, which read a grid's axes as t1[:, 0], t2[0, :].
-    require_single_time_axis(data)
-
     # Determine which backend to use
     _use_adapter = use_adapter and HAS_NLSQ_ADAPTER
 
