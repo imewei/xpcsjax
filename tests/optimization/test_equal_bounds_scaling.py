@@ -27,6 +27,7 @@ def _fit(
     held=True,
     use_adapter=False,
     extra=None,
+    n_t=10,
     **nlsq_extra,
 ):
     nlsq = {} if per_angle_mode is None else {"anti_degeneracy": {"per_angle_mode": per_angle_mode}}
@@ -36,7 +37,7 @@ def _fit(
         value = _HELD[which]
         top["parameter_space"] = {"bounds": [{"name": which, "min": value, "max": value}]}
     config = ConfigManager(config_override=base._config(mode, extra_top=top))
-    data = base._synthetic_data(mode, n_t=10, n_phi=n_phi)
+    data = base._synthetic_data(mode, n_t=n_t, n_phi=n_phi)
     return fit_nlsq_jax(data, config, use_adapter=use_adapter)
 
 
@@ -217,14 +218,42 @@ def test_homodyne_stratified_least_squares_names_the_unsupported_route(monkeypat
     from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
 
     _force_route(monkeypatch, NLSQStrategy.STANDARD)
-    monkeypatch.setattr(wrapper_module, "_extract_n_points", lambda _data: 2_000_000)
     _no_data_preparation(monkeypatch)
 
+    # 2 angles x 710 x 710 = 1.008M points: stratified least squares is really selected.
     with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
-        _fit("static_anisotropic", 2, "contrast")
+        _fit("static_anisotropic", 2, "contrast", n_t=710)
 
     assert raised.value.names == ["contrast"]
     assert "stratified" in raised.value.route
+
+
+class _PrecheckPassedError(Exception):
+    """Raised by the stand-in for the first data-preparation step."""
+
+
+@pytest.mark.parametrize(
+    ("n_phi", "n_t", "extra"),
+    [
+        pytest.param(2, 710, {"stratification": {"enabled": False}}, id="stratification-off"),
+        pytest.param(1, 1001, {}, id="single-angle"),
+        pytest.param(2, 710, {"stratification": {"max_imbalance_ratio": 0.5}}, id="imbalance"),
+        pytest.param(2, 710, {"stratification": {"force_sequential_fallback": True}}, id="forced"),
+    ],
+)
+def test_homodyne_precheck_lets_fits_that_do_not_take_stratified_ls_through(
+    monkeypatch, n_phi, n_t, extra
+):
+    # >= 1M points with a held scaling slot, but real routing never picks stratified LS.
+    _force_route(monkeypatch, NLSQStrategy.STANDARD)
+
+    def _reached(*_a, **_k):
+        raise _PrecheckPassedError
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", _reached)
+
+    with pytest.raises(_PrecheckPassedError):
+        _fit("static_anisotropic", n_phi, "contrast", n_t=n_t, extra=extra)
 
 
 def _held_two_component(extra_nlsq=None):

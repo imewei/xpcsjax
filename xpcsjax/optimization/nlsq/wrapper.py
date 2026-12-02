@@ -944,19 +944,18 @@ class NLSQWrapper(NLSQAdapterBase):
 
             if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
                 reject_held_scaling(resolved_physical, "hybrid streaming route")
-            _strat_cfg = (getattr(config, "config", None) or {}).get("optimization", {})
-            _forced_sequential = bool(
-                (_strat_cfg.get("stratification") or {}).get("force_sequential_fallback", False)
-            )
             if (
                 strategy_decision.strategy == NLSQStrategy.STANDARD
                 and per_angle_scaling
-                and n_est_points >= 1_000_000
-                and not _forced_sequential
+                and hasattr(data, "phi")
             ):
-                reject_held_scaling(
-                    resolved_physical, "stratified least-squares route (>= 1M points)"
+                _verdict, _why, _stats, _n_strat = self._stratification_verdict(
+                    data, per_angle_scaling, config
                 )
+                if _verdict == "apply" and _n_strat >= 1_000_000:
+                    reject_held_scaling(
+                        resolved_physical, "stratified least-squares route (>= 1M points)"
+                    )
 
         # Handle HYBRID_STREAMING (extreme scale - index array > 75% RAM)
         if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
@@ -2509,6 +2508,56 @@ class NLSQWrapper(NLSQAdapterBase):
             return None
         return sigma_flat
 
+    @staticmethod
+    def _stratification_verdict(
+        data: Any, per_angle_scaling: bool, config: Any
+    ) -> tuple[str, str, Any, int]:
+        """Decide how the data is routed, without building anything.
+
+        Returns ``(verdict, reason, stats, n_points)``; ``verdict`` is ``"disabled"``,
+        ``"sequential"`` (forced or imbalance), ``"skip"`` or ``"apply"``. The single
+        source of the routing rule: :meth:`_apply_stratification_if_needed` acts on it,
+        and the held-scaling precheck asks it which route a fit will take.
+        """
+        strat_config: dict[str, Any] = {}
+        if config is not None and hasattr(config, "config"):
+            opt_config = config.config.get("optimization") or {}
+            strat_config = opt_config.get("stratification", {})
+        enabled = strat_config.get("enabled", "auto")
+        max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
+        if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
+            return "disabled", "", None, 0
+        if strat_config.get("force_sequential_fallback", False):
+            return "sequential", "force_sequential_fallback=true in configuration", None, 0
+
+        phi = np.asarray(data.phi)
+        t1 = np.asarray(data.t1)
+        t2 = np.asarray(data.t2)
+        n_t1 = 0 if t1.size == 0 else (t1.shape[0] if t1.ndim == 2 else len(t1))
+        n_t2 = 0 if t2.size == 0 else (t2.shape[1] if t2.ndim == 2 else len(t2))
+        n_points = len(phi) * n_t1 * n_t2
+        stats = analyze_angle_distribution(phi)
+        should_stratify_auto, reason = should_use_stratification(
+            n_points=n_points,
+            n_angles=stats.n_angles,
+            per_angle_scaling=per_angle_scaling,
+            imbalance_ratio=stats.imbalance_ratio,
+        )
+        if stats.imbalance_ratio > max_imbalance_ratio:
+            return (
+                "sequential",
+                f"Angle imbalance ratio ({stats.imbalance_ratio:.1f}) exceeds threshold "
+                f"({max_imbalance_ratio:.1f})",
+                stats,
+                n_points,
+            )
+        if enabled == "auto" or (isinstance(enabled, str) and enabled.lower() == "auto"):
+            should_stratify = should_stratify_auto
+        else:
+            should_stratify = True
+            reason = "Stratification forced via configuration (enabled=true)"
+        return ("apply" if should_stratify else "skip"), reason, stats, n_points
+
     def _apply_stratification_if_needed(
         self,
         data: Any,
@@ -2557,29 +2606,29 @@ class NLSQWrapper(NLSQAdapterBase):
             strat_config = opt_config.get("stratification", {})
 
         # Configuration defaults (matching YAML template)
-        enabled = strat_config.get("enabled", "auto")  # "auto", true, false
         target_chunk_size = strat_config.get("target_chunk_size", 100_000)
         max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
-        force_sequential = strat_config.get("force_sequential_fallback", False)
         check_memory = strat_config.get("check_memory_safety", True)
         use_index_based = strat_config.get("use_index_based", False)
         collect_diagnostics = strat_config.get("collect_diagnostics", False)
         log_diagnostics = strat_config.get("log_diagnostics", False)
 
-        # Check if explicitly disabled
-        if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
+        verdict, reason, stats, n_points = self._stratification_verdict(
+            data, per_angle_scaling, config
+        )
+        if verdict == "disabled":
             logger.info("Stratification disabled via configuration")
             return data
+        if verdict == "sequential":
+            if stats is None:
+                logger.info("Sequential per-angle fallback forced via configuration")
+            else:
+                logger.info(
+                    f"Extreme angle imbalance detected ({stats.imbalance_ratio:.1f} > "
+                    f"{max_imbalance_ratio:.1f})"
+                )
+            return UseSequentialOptimization(data=data, reason=reason)
 
-        # Check if we should fallback to sequential
-        if force_sequential:
-            logger.info("Sequential per-angle fallback forced via configuration")
-            return UseSequentialOptimization(
-                data=data, reason="force_sequential_fallback=true in configuration"
-            )
-
-        # Get data dimensions
-        # Note: Per-angle scaling is always enabled (legacy mode removed Nov 2025)
         phi = np.asarray(data.phi)
         t1 = np.asarray(data.t1)
         t2 = np.asarray(data.t2)
@@ -2587,7 +2636,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # CRITICAL FIX (Nov 14, 2025): Extract 1D arrays from 2D meshgrids if needed
         # ROOT CAUSE: After commit e5ac926, cache loader returns 2D meshgrids (600, 600)
-        # but np.meshgrid() at line 2428 expects 1D input arrays (600,)
+        # but np.meshgrid() below expects 1D input arrays (600,)
         # Calling meshgrid on already-meshgridded data produces wrong structure!
         # This was breaking alpha parameter gradient computation.
         if t1.ndim == 2:
@@ -2607,41 +2656,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 t2 = np.array([])
                 logger.debug("Empty 2D t2 array converted to empty 1D array")
 
-        # Calculate total points (meshgrid creates n_phi × n_t1 × n_t2 points)
-        n_points = len(phi) * len(t1) * len(t2)
-
-        # Analyze angle distribution
-        stats = analyze_angle_distribution(phi)
-
-        # Decision logic (use configured max_imbalance_ratio)
-        # Override the imbalance check with configured value
-        should_stratify_auto, reason = should_use_stratification(
-            n_points=n_points,
-            n_angles=stats.n_angles,
-            per_angle_scaling=per_angle_scaling,
-            imbalance_ratio=stats.imbalance_ratio,
-        )
-
-        # Override with configuration if imbalance exceeds configured threshold
-        if stats.imbalance_ratio > max_imbalance_ratio:
-            # Extreme imbalance - use sequential optimization
-            logger.info(
-                f"Extreme angle imbalance detected ({stats.imbalance_ratio:.1f} > {max_imbalance_ratio:.1f})"
-            )
-            return UseSequentialOptimization(
-                data=data,
-                reason=f"Angle imbalance ratio ({stats.imbalance_ratio:.1f}) exceeds threshold ({max_imbalance_ratio:.1f})",
-            )
-
-        # Handle "auto" mode
-        if enabled == "auto" or (isinstance(enabled, str) and enabled.lower() == "auto"):
-            should_stratify = should_stratify_auto
-        else:
-            # enabled is True (force on)
-            should_stratify = True
-            reason = "Stratification forced via configuration (enabled=true)"
-
-        if not should_stratify:
+        if verdict != "apply":
             logger.info(f"Stratification skipped: {reason}")
             return data
 
