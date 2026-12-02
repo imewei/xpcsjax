@@ -342,16 +342,21 @@ def parse_per_angle_scaling_overrides(
 
 
 def held_dense_head(
-    bounds: tuple[np.ndarray, np.ndarray] | None, n_phi: int, n_physical: int
+    bounds: tuple[np.ndarray, np.ndarray] | None,
+    n_phi: int,
+    n_physical: int,
+    resolved_physical: "ResolvedPhysicalParameters | None" = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Scaling slots held by equal bounds in a dense ``[contrast x n | offset x n | physical]`` vector.
 
     Returns ``(held, values)`` over the ``2 * n_phi`` head slots, or ``None`` when nothing is
     held or the bounds are not in that layout. Large-tier routes read the hold from the bounds
     they are given, so a direct strategy call holds exactly as a ``NLSQWrapper.fit`` call does.
+    Without bounds, the resolved scaling head (``resolved_physical``) is the source.
     """
     if bounds is None:
-        return None
+        hold = None if resolved_physical is None else resolved_physical.head_hold(2 * n_phi)
+        return None if hold is None else (~hold[0], np.asarray(hold[1], dtype=np.float64))
     lower, upper = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
     n_head = 2 * n_phi
     if lower.size != n_head + n_physical:
@@ -388,6 +393,28 @@ def shared_head_hold(
             )
         free[k], shared[k] = False, block_values[0]
     return free, shared
+
+
+def zero_held_scaling_slots(result: Any, held: Any) -> None:
+    """Report held scaling slots as exact zeros: uncertainty and covariance row and column.
+
+    A held value is known exactly, also when the rest of the covariance is a NaN placeholder.
+    ``held`` is the strategy's mask over the leading (dense scaling head) slots, or ``None``.
+    """
+    if held is None:
+        return
+    idx = np.flatnonzero(np.asarray(held, dtype=bool))
+    if idx.size == 0:
+        return
+    if result.uncertainties is not None and np.size(result.uncertainties) > idx.max():
+        unc = np.array(result.uncertainties, dtype=float)
+        unc[idx] = 0.0
+        result.uncertainties = unc
+    cov = None if result.covariance is None else np.array(result.covariance, dtype=float)
+    if cov is not None and cov.ndim == 2 and cov.shape[0] > idx.max():
+        cov[idx, :] = 0.0
+        cov[:, idx] = 0.0
+        result.covariance = cov
 
 
 def zero_fixed_uncertainties(

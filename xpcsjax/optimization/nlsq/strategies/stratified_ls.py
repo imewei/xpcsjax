@@ -317,7 +317,9 @@ def fit_with_stratified_least_squares(
     n_physical = len(physical_param_names)
     # Equal contrast/offset bounds hold that scaling slot. Read from the dense bounds as given,
     # before any per-angle-mode transform rewrites them.
-    _dense_head_hold = held_dense_head(bounds, n_phi, n_physical) if per_angle_scaling else None
+    _dense_head_hold = (
+        held_dense_head(bounds, n_phi, n_physical, resolved_physical) if per_angle_scaling else None
+    )
 
     # Initialize anti-degeneracy controller
     ad_controller = None
@@ -791,7 +793,10 @@ def fit_with_stratified_least_squares(
         fun=_solver_residual_fn,
         x0=initial_params,
         jac=None,  # Use JAX autodiff for Jacobian
-        bounds=bounds,  # type: ignore[arg-type]
+        # NLSQ's least_squares has no bounds=None: unbounded is explicit infinities.
+        bounds=bounds
+        if bounds is not None
+        else (np.full(len(initial_params), -np.inf), np.full(len(initial_params), np.inf)),
         method="trf",  # Trust Region Reflective
         ftol=opt_ftol,
         xtol=opt_xtol,
@@ -929,9 +934,9 @@ def fit_with_stratified_least_squares(
             ad_controller.l2_applicable
             and bounds is not None  # HierarchicalOptimizer.fit requires finite bounds
         )
-        if _l2_applicable and _n_stripped_head:
-            # L2 alternates over the full per-angle head; a held slot is not in the vector it
-            # would optimise. Keep the baseline solve and say so.
+        if _n_stripped_head and (_l2_applicable or _l3_active):
+            # L2 alternates over the full per-angle head and L3 penalises it; a held slot is not
+            # in the vector they would address. Keep the baseline solve and say so.
             _l2_applicable = False
             _l3_active = False
             _lam_exec_status = "skipped_held_scaling"
@@ -1339,6 +1344,8 @@ def fit_with_stratified_least_squares(
     }
     if anti_degeneracy_info:
         info["anti_degeneracy"] = anti_degeneracy_info
+    if _dense_head_hold is not None:
+        info["held_scaling_slots"] = _dense_head_hold[0]  # exact zeros in the result
 
     # Check for shear collapse in laminar_flow mode
     is_laminar_flow = "gamma_dot_t0" in physical_param_names

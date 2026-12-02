@@ -37,6 +37,7 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 )
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.utils.logging import get_logger
 
@@ -617,14 +618,12 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         held_contrast=float(_cb[0]) if _hold_c else None,
         held_offset=float(_ob[0]) if _hold_o else None,
     )
-    # Slots of the optimized scaling head that are held (empty head in constant mode).
+    # Slots of the optimized scaling head that are held (empty head in constant mode), and the
+    # value each one holds: the bound itself, never a mean of copies or a caller's start.
     _n_phi_head = meta["n_phi"]
-    if mode_actual == "averaged":
-        _head_held = np.array([_hold_c, _hold_o])
-    elif mode_actual == "individual":
-        _head_held = np.repeat([_hold_c, _hold_o], _n_phi_head)
-    else:
-        _head_held = np.zeros(0, dtype=bool)
+    _n_per_block = {"averaged": 1, "individual": _n_phi_head}.get(mode_actual, 0)
+    _head_held = np.repeat([_hold_c, _hold_o], _n_per_block)
+    _head_pin = np.repeat([float(_cb[0]), float(_ob[0])], _n_per_block)
     _any_head_held = bool(_head_held.any())
     # Layers 2-4 address the full per-angle head; they are skipped while a slot is held.
     if _any_head_held:
@@ -848,6 +847,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                 len(p0_arr),
             )
 
+    # A caller's full-vector start must not move a held value.
+    p0_arr[: len(_head_held)][_head_held] = _head_pin[_head_held]
+
     # ------------------------------------------------------------------
     # Build sigma from meta (already masked with the keep filter, aligned
     # 1:1 with x_data/y_data by build_heterodyne_pointwise_model).
@@ -1054,13 +1056,22 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # no sigma: fit the observed rows, declining uneven weights. The code
         # below keeps the full arrays.
         x_fit, y_fit = x_data, y_data
-        if sigma is not None:
+        fit_fn = solver_fn
+        if sigma is not None and _any_head_held:
+            # The reduced solve replaces layer 2, which carried the weights. The solver takes no
+            # sigma, so divide the data and the model by it here (one weight per row, by row id).
+            x_rows = np.column_stack([x_data, np.arange(len(y_data), dtype=x_data.dtype)])
+            x_fit, y_fit, inv_sigma = whitened.whiten_observations(
+                x_rows, y_data, sigma, chunk_size=int(cfg.chunk_size)
+            )
+            fit_fn = whitened.whiten_model(solver_fn, inv_sigma)
+        elif sigma is not None:
             observed = observed_equal_sigma_rows(sigma)
             if not observed.all():
                 x_fit, y_fit = x_data[observed], y_data[observed]
         result: dict[str, Any] = optimizer.fit(
             data_source=(x_fit, y_fit),
-            func=solver_fn,
+            func=fit_fn,
             p0=p0_arr,
             bounds=bounds_arg,
             callback=l4_callback,
@@ -1220,7 +1231,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         shear_weighting="laminar_flow_inactive",
         gradient_monitor=gm_block,
         per_angle_mode=meta["per_angle_mode"],
-        n_optimized=int(meta["n_scaling"]),
+        n_optimized=int(meta["n_scaling"]) - int(_head_held.sum()),  # the free head slots
         # Thread the L2 branch's real/placeholder covariance flag into the
         # public anti_degeneracy block, mirroring heterodyne_stratified_ls.py's
         # established pattern for the same flag. Read from `info` (not the

@@ -524,8 +524,10 @@ def run_stratified_ls_route(
                 # re-zero for the plain/out-of-core/stratified-LS tiers.
                 from xpcsjax.optimization.nlsq.parameter_utils import (
                     zero_fixed_uncertainties,
+                    zero_held_scaling_slots,
                 )
 
+                zero_held_scaling_slots(result, info.get("held_scaling_slots"))
                 result.uncertainties = zero_fixed_uncertainties(
                     result.uncertainties, resolved_physical
                 )
@@ -679,9 +681,11 @@ def run_stratified_ls_route(
         # re-zero for the plain/out-of-core tiers.
         from xpcsjax.optimization.nlsq.parameter_utils import (
             zero_fixed_uncertainties,
+            zero_held_scaling_slots,
         )
 
         result.uncertainties = zero_fixed_uncertainties(result.uncertainties, resolved_physical)
+        zero_held_scaling_slots(result, info.get("held_scaling_slots"))
 
         # shortcut: if this solve fails too, the standard path below drops the
         # reason; carry it through NLSQWrapper.fit if that double failure matters.

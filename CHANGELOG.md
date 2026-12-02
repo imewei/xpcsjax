@@ -39,7 +39,10 @@ the rendered documentation.
   homodyne and `two_component`) hold it too (#121); they no longer raise
   `NLSQHeldScalingNotSupportedError`, which is removed. Layers 2-4 address the full
   per-angle scaling head, so they are skipped on those routes while a head slot is
-  held.
+  held; hybrid streaming then divides data and model by sigma, so weights still apply.
+  A held slot stays an exact-zero covariance row and column even when the rest of the
+  covariance is a NaN placeholder. A hold given only as `resolved_physical` metadata
+  (no bounds) is honoured on a direct strategy call.
 - **`NLSQAdapter.fit` and `NLSQWrapper.fit` called directly hold equal-bounds
   physical parameters** (#105) as `fit_nlsq_jax` does; an equal pair used to reach
   the solver and fail with "Lower bounds must be less than upper bounds".

@@ -732,7 +732,13 @@ def build_hybrid_streaming_result(
     # A held scaling value is known exactly, even when the rest of the covariance is not.
     _held_slots = info.get("held_scaling_slots")
     if _held_slots is not None:
-        uncertainties[: len(_held_slots)][np.asarray(_held_slots, dtype=bool)] = 0.0
+        _held_idx = np.flatnonzero(np.asarray(_held_slots, dtype=bool))
+        if _held_idx.size:
+            uncertainties = np.array(uncertainties, dtype=np.float64)
+            pcov = np.array(pcov, dtype=np.float64)  # writable copy
+            uncertainties[_held_idx] = 0.0
+            pcov[_held_idx, :] = 0.0  # a held row and column stay exact zeros in a NaN placeholder
+            pcov[:, _held_idx] = 0.0
 
     # ------------------------------------------------------------------
     # chi2 placeholder — the hybrid-streaming optimizer does not decompose

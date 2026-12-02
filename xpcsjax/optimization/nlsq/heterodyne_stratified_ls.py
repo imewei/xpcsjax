@@ -14,6 +14,7 @@ and solves physics-only (n_scaling = 0).
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -869,6 +870,13 @@ def fit_heterodyne_stratified_least_squares(
     _solver_residual: Callable[..., Any] = _reduced_residual if _any_held else residual_fn
     _free_names = [n for n, keep in zip(joint_param_names, vec_free, strict=True) if keep]
     adapter = NLSQAdapter(parameter_names=_free_names if _any_held else joint_param_names)
+    _solve_config = config
+    if _any_held and isinstance(config.x_scale, (np.ndarray, list, tuple)):
+        # A numeric x_scale is per joint slot: cut it like the seed and the bounds.
+        if np.size(config.x_scale) == vec_free.size:
+            _solve_config = dataclasses.replace(
+                config, x_scale=np.asarray(config.x_scale, dtype=np.float64)[vec_free]
+            )
 
     # Gradient sanity check (laminar-parity, pre-solve diagnostic). Mirrors the
     # homodyne/laminar ``fit_with_stratified_least_squares`` block: perturb the
@@ -992,7 +1000,7 @@ def fit_heterodyne_stratified_least_squares(
             residual_fn=_solver_residual,  # type: ignore[arg-type]
             initial_params=p0_full[vec_free],
             bounds=(lower[vec_free], upper[vec_free]),
-            config=config,
+            config=_solve_config,
         )
 
     popt = np.asarray(fit.parameters, dtype=np.float64)

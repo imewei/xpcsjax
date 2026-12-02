@@ -226,7 +226,7 @@ def test_two_component_stratified_ls_skips_the_layers_that_need_every_scaling_sl
 # --- laminar_flow, hybrid streaming route ---------------------------------------------------
 
 
-def _hybrid_fit(monkeypatch, which, per_angle_mode, *, held=True, n_phi=3, spy=None):
+def _hybrid_fit(monkeypatch, which, per_angle_mode, *, held=True, n_phi=3, spy=None, sigma=False):
     """One public laminar_flow fit that really reaches the streaming solver (1.2M tiled rows)."""
     import copy
 
@@ -243,6 +243,19 @@ def _hybrid_fit(monkeypatch, which, per_angle_mode, *, held=True, n_phi=3, spy=N
         space = raw.setdefault("parameter_space", {})
         space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
         config = ConfigManager(config_override=raw)
+    if sigma:  # real, uneven weights on the (n_phi, 10, 10) grid the tiled rows index
+        stratify = wrapper_module.NLSQWrapper._apply_stratification_if_needed
+        grid = 1.0 + 0.5 * np.random.default_rng(3).random((n_phi, 10, 10))
+
+        def with_sigma(self, *args, **kwargs):
+            strat = stratify(self, *args, **kwargs)
+            strat.sigma = grid
+            strat.phi_raw = np.array([0.0, 45.0, 90.0, 135.0, 180.0])[:n_phi]
+            return strat
+
+        monkeypatch.setattr(
+            wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", with_sigma
+        )
     if spy is not None:
         original = AdaptiveHybridStreamingOptimizer.fit
 
@@ -285,7 +298,9 @@ def test_hybrid_streaming_holds_the_scaling_value(monkeypatch, per_angle_mode, w
 # --- two_component, hybrid streaming route ----------------------------------------------------
 
 
-def _tc_hybrid_fit(which, per_angle_mode, *, held=True, spy=None):
+def _tc_hybrid_fit(
+    which, per_angle_mode, *, held=True, spy=None, weights=None, head_start=None, zero_pcov=False
+):
     """Drive the real heterodyne hybrid-streaming strategy on a tiny synthetic dataset."""
     import copy
 
@@ -306,15 +321,25 @@ def _tc_hybrid_fit(which, per_angle_mode, *, held=True, spy=None):
             {"name": which, "min": _TC_HELD[which], "max": _TC_HELD[which]},
         ]
     model = HeterodyneModel.from_config(raw)
-    strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
+    grid = 1.0 + np.random.default_rng(5).random(c2.shape) if weights else None
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=grid)
     lo, hi = model.param_manager.get_bounds()
+    initial = np.asarray(model.param_manager.get_initial_values(), dtype=np.float64)
+    if head_start is not None:  # a full-vector start: [head | physics]
+        initial = np.concatenate(
+            [np.full(2 if per_angle_mode == "averaged" else 6, head_start), initial]
+        )
 
-    if spy is not None:
-        real = hs.AdaptiveHybridStreamingOptimizer.fit
+    real = hs.AdaptiveHybridStreamingOptimizer.fit
+    if spy is not None or zero_pcov:
 
         def recording_fit(self, *args, **kwargs):
-            spy.append(np.asarray(kwargs["p0"]))
-            return real(self, *args, **kwargs)
+            if spy is not None:
+                spy.append(np.asarray(kwargs["p0"]))
+            out = real(self, *args, **kwargs)
+            if zero_pcov:  # a rank-deficient covariance
+                out["pcov"] = np.zeros_like(np.asarray(out["pcov"]))
+            return out
 
         hs.AdaptiveHybridStreamingOptimizer.fit = recording_fit
     try:
@@ -322,7 +347,7 @@ def _tc_hybrid_fit(which, per_angle_mode, *, held=True, spy=None):
             stratified_data=strat,
             model=model,
             physical_param_names=list(model.param_manager.varying_names),
-            initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+            initial_params=initial,
             bounds=(np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)),
             hybrid_config={
                 "warmup_iterations": 10,
@@ -333,8 +358,7 @@ def _tc_hybrid_fit(which, per_angle_mode, *, held=True, spy=None):
             anti_degeneracy_config={"per_angle_mode": per_angle_mode},
         )
     finally:
-        if spy is not None:
-            hs.AdaptiveHybridStreamingOptimizer.fit = real
+        hs.AdaptiveHybridStreamingOptimizer.fit = real
     result = build_hybrid_streaming_result(
         model=model, popt=popt, pcov=pcov, info=info, phi_angles=phi
     )

@@ -780,7 +780,9 @@ def fit_with_stratified_hybrid_streaming(
     _head_free_mask: np.ndarray | None = None  # over the head slots of the solver vector
     _head_values: np.ndarray | None = None
     _n_held_expanded = 0  # parameters of the expanded constrained model that are held
-    _dense_hold = held_dense_head(bounds, n_phi, n_physical) if per_angle_scaling else None
+    _dense_hold = (
+        held_dense_head(bounds, n_phi, n_physical, resolved_physical) if per_angle_scaling else None
+    )
     if _dense_hold is not None:
         _held, _held_values = _dense_hold
         if use_fixed_scaling:
@@ -809,6 +811,9 @@ def fit_with_stratified_hybrid_streaming(
             f"{int((~_head_free_mask).sum())} held scaling slot(s): layers 2-4 are skipped "
             "(they address the full per-angle layout)"
         )
+    # The reduced solve replaces layer 2, which carried sigma; the solver takes none, so divide
+    # data and model by it here, as the whitened route does.
+    _whiten_held = _head_free_mask is not None and not whitened_route
     # ===================================================================== #
     if enable_group_variance_regularization and group_variance_indices_raw is None:
         if is_laminar_flow and per_angle_scaling and n_phi > 3:
@@ -1101,7 +1106,7 @@ def fit_with_stratified_hybrid_streaming(
         y_data = stratified_data.g2_flat
 
     # Equal indices stand for the diagonal below, which needs one distinct time axis.
-    if whitened_route and not np.all(np.diff(t1_unique) > 1e-15):
+    if (whitened_route or _whiten_held) and not np.all(np.diff(t1_unique) > 1e-15):
         raise ValueError("whitened streaming needs one time axis for t1 and t2")
 
     # Convert to indices (vectorized).
@@ -1141,7 +1146,7 @@ def fit_with_stratified_hybrid_streaming(
     x_data = x_data[non_diagonal_mask]
     y_data = y_data[non_diagonal_mask]
     n_diagonal_removed = n_points_before - len(y_data)
-    if len(y_data) == 0 and not whitened_route:  # whiten_observations raises instead
+    if len(y_data) == 0 and not (whitened_route or _whiten_held):  # whiten raises instead
         raise ValueError(
             "fit_with_stratified_hybrid_streaming: all data points lie on the "
             f"diagonal (t1_idx == t2_idx); {n_points_before} point(s) were "
@@ -1163,7 +1168,7 @@ def fit_with_stratified_hybrid_streaming(
     # Set when an angle repeats: one sigma per row (pre-filter order), because a
     # grid indexed by angle cannot tell two measurements at one angle apart.
     sigma_rows = getattr(stratified_data, "sigma_rows", None)
-    if whitened_route:
+    if whitened_route or _whiten_held:
         # sigma stays None: the data are divided here and the model further below.
         n_rows_in = len(y_data)
         if sigma_rows is None:
@@ -1385,6 +1390,8 @@ def fit_with_stratified_hybrid_streaming(
 
         active_model_fn = _solver_model_fn
 
+    if _whiten_held:
+        active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
     used_least_squares_start = False
     start_cost = end_cost = float("nan")
     covariance_unknown_reason: str | None = None
@@ -1902,6 +1909,7 @@ def fit_with_stratified_hybrid_streaming(
         "hybrid_streaming_diagnostics": diagnostics,
         "covariance_is_placeholder": covariance_is_placeholder_final,
         "n_held_scaling": _n_held_expanded,  # held scaling slots are not parameters in the DOF
+        "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
     if whitened_route:
         info["whitened"] = True
