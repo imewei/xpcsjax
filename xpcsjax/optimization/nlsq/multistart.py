@@ -359,6 +359,9 @@ class MultiStartResult:
         if self.resolved_physical is not None:
             mask = self.resolved_physical.free_mask
             free[-mask.size :] = mask
+            hold = self.resolved_physical.head_hold(n_params - mask.size)
+            if hold is not None:
+                free[: n_params - mask.size] = hold[0]
         block = None
         if best.covariance is not None and np.shape(best.covariance) == (n_params, n_params):
             block = np.asarray(best.covariance)[np.ix_(free, free)]

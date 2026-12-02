@@ -190,11 +190,6 @@ def test_sequential_route_holds_the_scaling_value():
     assert np.all(contrast_unc == 0.0)
 
 
-def test_cmaes_route_rejects_a_held_scaling_value():
-    with pytest.raises(ValueError, match=r"contrast.*CMA-ES"):
-        _fit("laminar_flow", 2, "contrast", "individual", cmaes={"enable": True})
-
-
 def test_homodyne_streaming_and_stratified_routes_reject_a_held_scaling_value():
     from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 
@@ -326,3 +321,33 @@ def test_sequential_route_holds_the_value_against_conflicting_per_angle_initials
     assert np.all(contrast == 0.25)
     assert np.all(contrast_unc == 0.0)
     assert np.all(np.isfinite(offset))
+
+
+# --- global searches hold the value too ------------------------------------------
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+def test_homodyne_multistart_holds_the_scaling_value(which):
+    result = _fit("static_anisotropic", 2, which, multi_start={"enable": True, "n_starts": 3})
+
+    contrast, offset, contrast_unc, offset_unc = _head(result, "static_anisotropic")
+    held, held_unc = (contrast, contrast_unc) if which == "contrast" else (offset, offset_unc)
+    assert np.all(held == _HELD[which])
+    assert np.all(held_unc == 0.0)
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize("per_angle_mode", _LAMINAR_MODES)
+def test_homodyne_cmaes_holds_the_scaling_value(per_angle_mode, which):
+    result = _fit(
+        "laminar_flow",
+        2,
+        which,
+        per_angle_mode,
+        cmaes={"enable": True, "max_generations": 2, "population_size": 8},
+    )
+
+    contrast, offset, contrast_unc, offset_unc = _head(result, "laminar_flow")
+    held, held_unc = (contrast, contrast_unc) if which == "contrast" else (offset, offset_unc)
+    assert np.all(held == _HELD[which])
+    assert np.all(held_unc == 0.0)
