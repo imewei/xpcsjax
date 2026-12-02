@@ -16,15 +16,25 @@ parameters; `reseed_initial_values` keeps held values and warns.
 
 ## #103 — scaling
 
-`ResolvedPhysicalParameters` gains `held_contrast` / `held_offset`.
+`ResolvedPhysicalParameters` keeps the scaling bounds as supplied (`head_lower` /
+`head_upper`); a slot with equal bounds is held, compact or dense head alike.
 
-| Route | Treatment |
-|---|---|
-| homodyne standard (`constant`/`averaged`/`individual`, static) | strip held head slots, restore after solve; dof and `n_solver_params` subtract them; `constant` freezes the quantile scaling at the held value |
-| homodyne out-of-core | `free_idx` mask extended to the head; dof `+ n_phi` per held scaling |
-| homodyne sequential | head starts at the held value; bounds already equal, so the solve strips it |
-| two_component in-memory, engine route, constant | `NLSQAdapter` (heterodyne) strips equal-bounds slots generically and restores; `metadata["n_held"]` feeds dof |
-| CMA-ES, multistart, hybrid streaming, >= 1M stratified, homodyne `NLSQAdapter` | cannot hold yet: `ValueError` naming the parameter |
+- **homodyne standard** (`constant` / `averaged` / `individual`, static): strip held head
+  slots, restore after the solve; dof and `n_solver_params` count represented slots
+  (`n_phi` per slot only on the expanded `averaged` basis); `constant` freezes the
+  quantile scaling at the held value.
+- **homodyne out-of-core**: `free_idx` mask extended to the head; held scaling uncertainty
+  is restored on the NaN-covariance branch too.
+- **homodyne sequential**: the strategy restores held values from the bounds, not the
+  seed, so per-angle initial overrides cannot move them.
+- **homodyne adapter, CMA-ES, multistart**: the whole-vector strip / restore of the
+  physical slots now covers the scaling head.
+- **two_component** in-memory, engine route, constant, escapes: the heterodyne
+  `NLSQAdapter` and `NLSQWrapper` strip equal-bounds slots of any parameter;
+  `_fit_with_cmaes_held` does the same for the CMA-ES search; the hold mask comes from
+  the problem's bounds, so a reverted floor keeps it.
+- **cannot hold** (hybrid streaming, >= 1M stratified, homodyne and two_component):
+  `NLSQHeldScalingNotSupportedError`, raised before data preparation.
 
 `fourier` is not a per-angle mode on these paths (homodyne has none; the two_component
 resolver rejects it), so it is untouched.

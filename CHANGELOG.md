@@ -15,21 +15,33 @@ the rendered documentation.
 
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
-  `per_angle_mode: constant` ignore the bound. The held value is in
-  `result.parameters`, its uncertainty is zero and it is not counted in the
-  degrees of freedom, for `laminar_flow`, the static modes and `two_component`
-  in `constant`, `averaged` and `individual` (out-of-core and sequential
-  included). The CMA-ES / multistart searches, hybrid streaming, the >= 1M-point
-  stratified route and `NLSQAdapter` cannot hold a scaling value and now raise
-  `ValueError` naming it (`fit_nlsq_jax` falls back from the adapter to
-  `NLSQWrapper`, which holds it).
+  `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
+  has zero uncertainty and is not counted in the degrees of freedom. This holds
+  for `laminar_flow`, the static modes and `two_component`, in every per-angle
+  mode, on the in-memory, adapter, out-of-core, sequential, CMA-ES and multistart
+  routes (a dense scaling head holds exactly the slots whose bounds are equal).
+  `NLSQAdapter.fit` holds too; the `two_component` heterodyne adapter strips
+  equal-bounds slots of any parameter. Where to look: in `laminar_flow` and the
+  static modes the held value is in `result.parameters`; in `two_component`
+  `constant` mode the frozen scaling is in `nlsq_diagnostics["contrast_per_angle_fixed"]`
+  and `["offset_per_angle_fixed"]`, not in `result.parameters`.
+  **Known limit:** the hybrid streaming route and the stratified least-squares route
+  (>= 1M points, homodyne and `two_component`) cannot strip a scaling slot from
+  their solve. With a held scaling value they raise
+  `xpcsjax.optimization.exceptions.NLSQHeldScalingNotSupportedError` before any data
+  is prepared (no fallback turns it into a failed result). Give the parameter a range
+  for such a dataset.
 - **`NLSQAdapter.fit` and `NLSQWrapper.fit` called directly hold equal-bounds
   physical parameters** (#105) as `fit_nlsq_jax` does; an equal pair used to reach
   the solver and fail with "Lower bounds must be less than upper bounds".
   `fixed_parameters` / `active_parameters` in the config now also apply to these
-  direct calls. In `two_component`, `ParameterManager.set_bounds` with equal
-  bounds now holds the parameter at that value (it kept varying), and
-  `reseed_initial_values` no longer moves a held parameter (it logs a warning).
+  direct calls, and #100's name validation runs on them (a typo raises). Direct
+  `two_component` calls: `fit_nlsq_jax` returns the full physics vector with the
+  held entries at zero uncertainty; `fit_nlsq_multi_phi` with every physics parameter
+  held in `constant` mode raises a `ValueError` naming the cause. In `two_component`,
+  `ParameterManager.set_bounds` with equal bounds now holds the parameter at that value
+  (it kept varying), and `reseed_initial_values` no longer moves a held parameter
+  (it logs a warning with the kept and ignored values).
 
 ### Changed
 

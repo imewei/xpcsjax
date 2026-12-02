@@ -292,14 +292,21 @@ Equal bounds
     ``contrast`` and ``offset`` follow the same rule: equal bounds hold the value
     in every ``per_angle_mode`` (``constant`` freezes the scaling at it), the held
     scaling is not counted as a degree of freedom, and its uncertainty is zero.
-    The CMA-ES and multistart global searches, the hybrid-streaming route, the
-    >= 1M-point stratified least-squares route and ``NLSQAdapter`` cannot hold a
-    scaling value yet: they raise ``ValueError`` naming the parameter. Give it a
-    range for those routes. ``fixed_parameters`` still takes physical parameters
-    only.
+    With one scaling value per angle, each slot whose bounds are equal is held and
+    the others stay free. In ``laminar_flow`` and the static modes the held value
+    is in ``result.parameters``; in ``two_component`` ``constant`` mode the frozen
+    scaling is in ``nlsq_diagnostics["contrast_per_angle_fixed"]`` and
+    ``["offset_per_angle_fixed"]``, not in ``result.parameters``. The in-memory,
+    out-of-core, sequential, CMA-ES and multistart routes hold it, and so does
+    ``NLSQAdapter.fit``. **Known limit:** the hybrid-streaming route and the
+    >= 1M-point stratified least-squares route cannot strip a scaling slot, so they
+    raise ``NLSQHeldScalingNotSupportedError`` (``xpcsjax.optimization.exceptions``)
+    before any data is prepared; give the parameter a range for such a dataset.
+    ``fixed_parameters`` still takes physical parameters only.
 
     Calling ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` directly applies the same
-    rules as ``fit_nlsq_jax`` for the physical parameters.
+    rules as ``fit_nlsq_jax``, including ``fixed_parameters`` / ``active_parameters``
+    and their name validation.
 
 Both keys are **physical-parameter-only** and validated at fit time:
 
