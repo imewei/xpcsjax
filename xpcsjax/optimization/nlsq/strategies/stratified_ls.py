@@ -22,6 +22,7 @@ import numpy as np
 from nlsq import LeastSquares
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.exceptions import NLSQOptimizationError
 from xpcsjax.optimization.nlsq.anti_degeneracy_controller import (
     AntiDegeneracyController,
 )
@@ -236,6 +237,33 @@ def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
                 observed &= observed_sigma_mask(sigma[block])
         count += int(np.count_nonzero(observed))
     return count
+
+
+def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any) -> Any:
+    """Restart once from a status 2, 3 or 4 stop; keep the restart only if it is better.
+
+    Those statuses stop on a small step or cost change, which a collapsed trust radius also
+    produces away from a minimum (#117). The restart is kept only when it succeeded and its
+    cost is lower by more than ``ftol * cost``; otherwise the first result is returned
+    unchanged. An ordinary error in the restart keeps the first result too; typed
+    optimization failures and ``MemoryError`` propagate.
+    """
+    if result.get("status") not in (2, 3, 4):
+        return result
+    try:
+        polish = ls.least_squares(**{**kwargs, "x0": np.asarray(result["x"])})
+    except (NLSQOptimizationError, MemoryError):
+        raise
+    except Exception as exc:
+        log.warning(f"Polish restart failed ({type(exc).__name__}: {exc}); keeping the first solve")
+        return result
+    if polish.get("success") and polish["cost"] < result["cost"] * (1.0 - ftol):
+        log.info(
+            f"Polish restart lowered the cost {result['cost']:.8e} -> {polish['cost']:.8e} "
+            f"(status {result['status']} stop was early)"
+        )
+        return polish
+    return result
 
 
 def fit_with_stratified_least_squares(
@@ -758,17 +786,7 @@ def fit_with_stratified_least_squares(
 
     result = ls.least_squares(**_ls_kwargs)
 
-    # Status 2, 3 and 4 stop on a small step or cost change, which a collapsed trust
-    # radius also produces away from a minimum (#117). One restart from the result resets
-    # the radius: on a converged fit it ends within a few evaluations and is dropped.
-    if result.get("status") in (2, 3, 4):
-        polish = ls.least_squares(**{**_ls_kwargs, "x0": np.asarray(result["x"])})
-        if polish["cost"] < result["cost"] * (1.0 - opt_ftol):
-            log.info(
-                f"Polish restart lowered the cost {result['cost']:.8e} -> {polish['cost']:.8e} "
-                f"(status {result['status']} stop was early)"
-            )
-            result = polish
+    result = _polish_early_stop(ls, _ls_kwargs, result, opt_ftol, log)
 
     optimization_time = time.perf_counter() - optimization_start
     log.info(f"Optimization completed in {optimization_time:.2f}s")
