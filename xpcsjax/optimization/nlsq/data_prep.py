@@ -203,6 +203,92 @@ def full_sigma_grid(
     return grid
 
 
+def same_time_axis(t1: Any, t2: Any, dt: Any = None) -> bool:
+    """Whether two time vectors are one axis to round-off.
+
+    The cache's rule: ``rtol=1e-12``, ``atol=1e-12 * dt`` (the largest ``|t1|`` when
+    ``dt`` is not a positive number). Vectors of different length are different axes.
+    """
+    t1, t2 = np.asarray(t1, dtype=np.float64), np.asarray(t2, dtype=np.float64)
+    if t1.shape != t2.shape:
+        return False
+    scale = float(dt) if isinstance(dt, int | float) and dt > 0 else float(np.max(np.abs(t1)))
+    return bool(np.allclose(t1, t2, rtol=1e-12, atol=1e-12 * scale))
+
+
+def require_single_time_axis(data: Any, *, pointwise: bool = False) -> None:
+    """Reject gridded input whose ``t1`` and ``t2`` are not one time axis.
+
+    ``laminar_flow`` and the static modes model a single time axis. The entries read
+    a grid's axes as ``t1[:, 0]`` and ``t2[0, :]`` and then use one of them for both,
+    so another ``t2`` has no effect and an ``indexing="xy"`` grid (``numpy.meshgrid``'s
+    default) is read as a constant axis. Input is read row by row, one ``(t1, t2)`` per
+    observation, only by ``NLSQAdapter``, which ravels ``t1``, ``t2`` and ``g2`` together:
+    with ``pointwise=True`` and the same number of elements in all three, nothing is
+    checked. Core and the wrapper read 1-D times as marginals and collapse a 2-D grid to
+    its marginals, so for them anything else, including a flattened ``g2`` beside marginal
+    axes or rows without ``phi_flat``, is a grid and is checked. Pre-stratified rows
+    (``phi_flat``) pass. The ``t1_2d``/``t2_2d`` aliases the adapter accepts are read too.
+
+    Axes count as equal to round-off (``rtol=1e-12``, ``atol=1e-12 * dt``, as the cache
+    compares them), so ``arange * dt`` and ``linspace`` axes pass.
+
+    Parameters
+    ----------
+    data : dict or object
+        Fit input with ``t1``, ``t2`` and ``g2`` (or ``c2_exp``); anything else passes.
+    pointwise : bool, optional
+        The consumer ravels 2-D coordinates and observations together.
+
+    Raises
+    ------
+    NLSQTimeAxisError
+        If ``t1`` and ``t2`` hold different times, or a 2-D time grid is not
+        ``indexing="ij"``. Not a ``ValueError``, so no fallback turns it into a result.
+    """
+    from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+
+    def get(*names: str) -> Any:
+        for name in names:
+            value = data.get(name) if isinstance(data, dict) else getattr(data, name, None)
+            if value is not None:
+                return value
+        return None
+
+    if get("phi_flat") is not None:
+        return
+    t1, t2, g2 = get("t1", "t1_2d"), get("t2", "t2_2d"), get("g2", "c2_exp")
+    if t1 is None or t2 is None or g2 is None:
+        return
+    t1, t2, g2 = np.asarray(t1), np.asarray(t2), np.asarray(g2)
+    if g2.size == 0 or t1.size == 0 or t2.size == 0 or not {t1.ndim, t2.ndim} <= {1, 2}:
+        return
+    if pointwise and t1.size == t2.size == g2.size:
+        return
+
+    if t1.ndim == 2:
+        if not np.array_equal(t1, np.broadcast_to(t1[:, :1], t1.shape)):
+            raise NLSQTimeAxisError(
+                "t1 is a 2-D time grid that is not indexing='ij' (t1 must be constant along "
+                "its columns); numpy.meshgrid's default is indexing='xy'. Pass 1-D times or "
+                "numpy.meshgrid(t, t, indexing='ij')."
+            )
+        t1 = t1[:, 0]
+    if t2.ndim == 2:
+        if not np.array_equal(t2, np.broadcast_to(t2[:1, :], t2.shape)):
+            raise NLSQTimeAxisError(
+                "t2 is a 2-D time grid that is not indexing='ij' (t2 must be constant along "
+                "its rows); numpy.meshgrid's default is indexing='xy'. Pass 1-D times or "
+                "numpy.meshgrid(t, t, indexing='ij')."
+            )
+        t2 = t2[0, :]
+    if not same_time_axis(t1, t2, get("dt")):
+        raise NLSQTimeAxisError(
+            "laminar_flow and static fits model one time axis: t1 and t2 hold different "
+            "times, and the fit would ignore the difference."
+        )
+
+
 def sigma_per_row(sigma: Any, phi: Any, *, n_t: int, n_t2: int) -> np.ndarray | None:
     """Return one sigma per ``(phi, t1, t2)`` meshgrid row when an angle repeats.
 

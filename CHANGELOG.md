@@ -25,6 +25,18 @@ the rendered documentation.
   and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
   into a result. Rows of both triangles on the stratified route, and every gridded fit,
   are unchanged. The package never builds such rows for these routes itself.
+- **`laminar_flow` and static fits reject a `t1`/`t2` pair they cannot read** (#108).
+  Gridded input whose `t1` and `t2` hold different times, or a 2-D time grid that is
+  not `indexing="ij"` (`numpy.meshgrid`'s default is `"xy"`), used to fit without an
+  error: the fit read `t1[:, 0]` and `t2[0, :]` and used one axis for both, so a
+  shifted `t2` had no effect and an `"xy"` grid became a constant axis. `fit_nlsq_jax`,
+  `NLSQWrapper.fit`, `NLSQAdapter.fit`, `fit_nlsq_multistart` and `fit_nlsq_cmaes` now
+  raise `xpcsjax.optimization.exceptions.NLSQTimeAxisError` (the type the hybrid
+  streaming route already raises). It is not a `ValueError`, so no adapter or wrapper
+  fallback turns it into a result. Pre-stratified rows, the loader's and cache's equal
+  axes, and, for `NLSQAdapter` only, one `(t1, t2)` per observation (it ravels them
+  with `g2`) are unchanged; core and the wrapper read 1-D times as marginals, so rows
+  without `phi_flat` are checked as a grid there. Axes equal to round-off pass.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,

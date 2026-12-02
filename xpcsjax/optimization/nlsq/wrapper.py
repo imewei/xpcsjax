@@ -199,6 +199,7 @@ from xpcsjax.optimization.nlsq.transforms import (
 from xpcsjax.optimization.nlsq.data_prep import (
     count_residual_rows,
     full_sigma_grid,
+    require_single_time_axis,
     rows_to_sorted_phi_index,
     sigma_in_sorted_phi_order,
     sigma_per_row,
@@ -864,6 +865,9 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Start timing
         start_time = time.time()
+
+        # Direct callers skip fit_nlsq_jax's own check.
+        require_single_time_axis(data)
 
         # Direct callers skip core's normalization, and the standard path would
         # fit a sigma it cannot gather as unweighted.
