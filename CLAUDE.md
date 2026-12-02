@@ -64,7 +64,7 @@ v0.1 ports the homodyne + heterodyne XPCS NLSQ pipelines into one JAX-native pac
 Two homodyne modules were deliberately not ported. Don't flag their absence as parity gaps or port them on speculation:
 
 - **`homodyne/optimization/checkpoint_manager.py` is not ported.** Resumable long-running NLSQ jobs are out of scope for v0.1 — re-launch rather than resume. JAX's stateless / JIT-pure-function idiom makes mid-run checkpoint/restore awkward, and the workloads xpcsjax targets fit in a single CPU-bound run.
-- **`homodyne/core/scaling_utils.py` is not ported.** Its quantile / contrast helpers are only used by homodyne's CMC / MCMC path, which was not carried over. The NLSQ path uses the mirrored `compute_quantile_per_angle_scaling()` in `xpcsjax/optimization/nlsq/parameter_utils.py:345`.
+- **`homodyne/core/scaling_utils.py` is not ported.** Its quantile / contrast helpers are only used by homodyne's CMC / MCMC path, which was not carried over. The NLSQ path uses the mirrored `compute_quantile_per_angle_scaling()` in `xpcsjax/optimization/nlsq/parameter_utils.py`.
 
 ## Architecture you need to know before editing
 
@@ -123,7 +123,7 @@ The 5 anti-degeneracy layers, in order:
 
 Layer gating has two orthogonal axes: **model-lineage gating** (via `_LAYER_GATES` in `anti_degeneracy_controller.py`) and **per-angle mode gating** (via `per_angle_mode_actual` resolution). Layers absent from `_LAYER_GATES` are default-active for all analysis modes; only L5 is model-lineage-gated. L5 up-weights data near the flow direction φ0 to exploit the shear-sensitivity peak, which exists only when the kernel has a shear rate — so L5 is active for `laminar_flow` **only**. The static modes (`static_anisotropic`, `static_isotropic`) have no flow direction and `two_component` (heterodyne) has no shear rate, so L5 short-circuits for all of them. Not applied on whitened `laminar_flow` streaming (`averaged`/`constant`); diagnostics report `laminar_flow_inactive`.
 
-**L2's per-angle mode gate (2026-08-09, #50):** The `HierarchicalOptimizer` class is *constructed* only when `per_angle_mode_actual == "individual"` (see `anti_degeneracy_controller.py:465`). For `averaged` and `constant` modes, the L2 setup banner fires when `hierarchical_enable` is configured (to maintain the "configured-not-executed" log parity contract), but `self.hierarchical` stays `None` and the `.fit()` call is never safe. Callers must check `use_hierarchical` or `l2_applicable` before invoking L2. The heterodyne hybrid-streaming path documents an equivalent gate at "L2 (`HierarchicalOptimizer`) gated to `individual`/`fourier`" below; the laminar standard in-memory path runs no L2 at all regardless (see the "Gap A is NOT a parity gap" note further down).
+**L2's per-angle mode gate (2026-08-09, #50):** The `HierarchicalOptimizer` class is *constructed* only when `per_angle_mode_actual == "individual"` (see `AntiDegeneracyController._initialize_components` in `anti_degeneracy_controller.py`). For `averaged` and `constant` modes, the L2 setup banner fires when `hierarchical_enable` is configured (to maintain the "configured-not-executed" log parity contract), but `self.hierarchical` stays `None` and the `.fit()` call is never safe. Callers must check `use_hierarchical` or `l2_applicable` before invoking L2. The heterodyne hybrid-streaming path documents an equivalent gate at "L2 (`HierarchicalOptimizer`) gated to `individual`/`fourier`" below; the laminar standard in-memory path runs no L2 at all regardless (see the "Gap A is NOT a parity gap" note further down).
 
 Note `is_layer_active()` still returns `True` for every layer when `analysis_mode=None` (the homodyne characterization gate's path), so model-lineage gating does not affect the rtol=1e-10 parity baselines.
 
@@ -254,7 +254,7 @@ scaling tail and runs L1–L4, mirroring `laminar_flow` streaming:
 
 - **`per_angle_mode` dispatch** (driven by `anti_degeneracy_config.per_angle_mode`):
   `auto` is **the default**, including when `anti_degeneracy_config` is absent/`None`
-  (mirrors laminar `hybrid_streaming.py:462` — no "freeze when unconfigured" special
+  (mirrors laminar `fit_with_stratified_hybrid_streaming` — no "freeze when unconfigured" special
   case). `auto` → `auto_averaged` (2 averaged scaling params) when
   `n_phi ≥ constant_scaling_threshold` (default 3), else → `individual`
   (2·n_phi per-angle params, activates L2). `fixed_constant` (frozen scaling) is the
@@ -288,8 +288,8 @@ Neither is required for mechanism parity; both are architectural cleanups.
 **Gap A is NOT a parity gap — do not "fix" it by routing heterodyne through the
 controller.** The parity target is laminar's *standard* path, and that path is
 itself inline: `wrapper.py` has **zero** `AntiDegeneracyController` uses. The
-controller is instantiated ONLY in laminar's CMA-ES path (`core.py:1846`, inside
-`fit_nlsq_cmaes`) and stratified-LS path (`stratified_ls.py:203`) — it is
+controller is instantiated ONLY in laminar's CMA-ES path (`core.py`, inside
+`fit_nlsq_cmaes`) and stratified-LS path (`strategies/stratified_ls.py`) — it is
 path-specific, not a universal laminar orchestrator. The laminar standard path
 also runs no L2 (`wrapper.py` hard-codes `hierarchical_active=False`; the
 in-memory path runs no L2/L3). So heterodyne's inline standard path already

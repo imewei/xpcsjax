@@ -19,6 +19,10 @@ the rendered documentation.
   commands still work; `pytest-qt` moved to the `dev` extra. The system check
   now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
   either is installed but fails to load (for example without libEGL).
+
+- **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
+  (#98) of `chunk_size` rows. Results equal the previous ones apart from rounding. The
+  input data and the final residual vector stay in memory.
 - **`nlsq>=0.8.1` is now required** (from `>=0.7.6`): dropped-chunk detection
   reads nlsq 0.8.1 internals.
 - **A very small `sigma` that varies is no longer treated as uniform.** The
@@ -103,10 +107,6 @@ the rendered documentation.
 - **Multi-start reports `"unknown"`, not `"poor"`, for a `NaN` reduced
   chi-squared**, and a start with a `NaN` chi-squared is no longer picked as the
   best one.
-- **A layer 2 (hierarchical) streaming result says it was not streamed** (#88).
-  That branch computes its loss on all data at once. `device_info` now records
-  `data_streamed: false` and `not_streamed_reason`, and a warning is logged.
-  Routing and results are unchanged.
 - **The unidentifiable `f0` / `f2` uncertainties are now marked wherever they
   appear** (#85). When both are free, `parameters.json` and `nlsq_result.json`
   add `"uncertainty_identifiable": false` to those two entries,
@@ -136,6 +136,13 @@ the rendered documentation.
 
 ### Fixed
 
+- **Layer 2 reports unknown uncertainties for a nearly singular Hessian** (#98): the
+  rank check of the out-of-core route replaces the smallest-eigenvalue test. Some fits
+  that showed finite uncertainties now show NaN, marked as a placeholder.
+- **Streaming refuses `t1` and `t2` columns that hold different times** (#98). The
+  stratified streaming route built its time grid from `t1` alone, so such rows were
+  moved or dropped. It now raises `NLSQTimeAxisError`, which is not a `ValueError`,
+  with no fallback.
 - **A CMA-ES search that stagnates counts as converged** (#99). nlsq 0.8.1 ends
   such a search with `ftol` and counts it as converged; xpcsjax accepted only
   `xtol`, so those fits could read `failed` or `marginal`. They can now read

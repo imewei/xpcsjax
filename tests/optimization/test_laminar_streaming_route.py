@@ -12,7 +12,7 @@ from nlsq.streaming.adaptive_hybrid import AdaptiveHybridStreamingOptimizer
 import xpcsjax
 from tests.optimization import _hybrid_streaming_fixtures as small
 from tests.optimization import test_fixed_parameters_integration as laminar
-from xpcsjax.optimization.exceptions import NLSQNoObservationsError
+from xpcsjax.optimization.exceptions import NLSQNoObservationsError, NLSQTimeAxisError
 from xpcsjax.optimization.nlsq import data_prep, parameter_utils
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
@@ -668,8 +668,14 @@ def _two_times_within_the_diagonal_tolerance(data):
         setattr(data, name, np.where(np.isclose(t, 0.2), 0.1 + 1e-16, t))
 
 
-@pytest.mark.parametrize("edit", [_t2_on_its_own_axis, _two_times_within_the_diagonal_tolerance])
-def test_time_axes_the_branch_cannot_index_are_refused(monkeypatch, edit):
+@pytest.mark.parametrize(
+    ("edit", "error"),
+    [
+        (_t2_on_its_own_axis, NLSQTimeAxisError),
+        (_two_times_within_the_diagonal_tolerance, ValueError),
+    ],
+)
+def test_time_axes_the_branch_cannot_index_are_refused(monkeypatch, edit, error):
     original = small._laminar_dataset
 
     def edited(**kwargs):
@@ -678,7 +684,7 @@ def test_time_axes_the_branch_cannot_index_are_refused(monkeypatch, edit):
         return data, n_phi
 
     monkeypatch.setattr(small, "_laminar_dataset", edited)
-    with pytest.raises(ValueError, match="one time axis"):
+    with pytest.raises(error, match="one time axis"):
         _direct(monkeypatch)
 
 
