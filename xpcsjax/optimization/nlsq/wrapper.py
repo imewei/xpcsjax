@@ -1354,12 +1354,12 @@ class NLSQWrapper(NLSQAdapterBase):
             _dense_len = 2 * n_phi + len(physical_param_names)
             dense_seed = n_phi > 1 and len(validated_params) == _dense_len
             if (
-                n_phi > 1
-                and resolved_physical is not None
+                resolved_physical is not None
                 and not resolved_physical.is_noop
                 and len(validated_params) not in (_compact_len, _dense_len)
             ):
-                # With a hold, any other length would be read as compact and mis-slotted.
+                # With a hold, any other length would be read as compact and mis-slotted. For
+                # one angle compact == dense, so every other length is wrong too.
                 raise ValueError(
                     f"A held parameter needs a seed of exactly {_compact_len} slots (compact "
                     f"[contrast, offset, *physical]) or {_dense_len} slots (dense "

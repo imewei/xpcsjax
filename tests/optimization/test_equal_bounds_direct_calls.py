@@ -418,14 +418,21 @@ class _SolverBoundaryError(Exception):
 
 
 def _standard_solver_inputs(
-    monkeypatch, *, dense, hold=(), rows=2, conflicting_override=False, stub_covariance=False
+    monkeypatch,
+    *,
+    dense,
+    hold=(),
+    rows=2,
+    n_angles=2,
+    conflicting_override=False,
+    stub_covariance=False,
 ):
     """Run ``NLSQWrapper.fit`` on two angles up to the solver; return what it receives.
 
     ``dense`` seeds ``[c0, c1, o0, o1, *physical]``, otherwise the compact
     ``[c, o, *physical]``. ``hold`` lists slot names (``c0``/``c1``/``o0``/``o1``/``alpha``)
     held by equal bounds. Returns ``(solver_x0, solver_bounds, seed, lower, upper)`` where the
-    last three are what the caller passed. ``rows`` sets how many angle rows a dense seed has;
+    last three are what the caller passed. ``rows`` sets how many angle rows a dense seed has and ``n_angles`` the angles in the data;
     ``conflicting_override`` adds a per-angle override that disagrees with the dense seed;
     ``stub_covariance`` makes the solver return a finite covariance and returns the fit result.
     """
@@ -443,7 +450,7 @@ def _standard_solver_inputs(
     config = ConfigManager(
         config_override=base._config(_MODE, extra_top={"optimization": {"max_iterations": 3}})
     )
-    data = base._synthetic_data(_MODE, n_t=10, n_phi=2)
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=n_angles)
     initial, scaling = _load_initial_params_from_config(config, _MODE, data)
     physical = np.array([initial[name] for name in _get_param_names(_MODE)[2:]])
     p_lo, p_hi = np.array([100.0, -2.0, -100.0]), np.array([1e5, 2.0, 100.0])
@@ -670,6 +677,12 @@ def test_standard_route_refuses_a_held_seed_that_is_neither_compact_nor_dense(mo
     # physical slot used to be read as compact and slotted wrongly.
     with pytest.raises(ValueError, match=r"exactly 5 slots .*compact.* or 7 slots .*dense"):
         _standard_solver_inputs(monkeypatch, dense=True, hold=("alpha",), rows=3)
+
+
+def test_standard_route_refuses_an_overlength_held_seed_for_a_single_angle(monkeypatch):
+    # One angle: compact == dense == 5 slots. A 7-slot seed with a held slot has no valid reading.
+    with pytest.raises(ValueError, match=r"exactly 5 slots"):
+        _standard_solver_inputs(monkeypatch, dense=True, hold=("alpha",), rows=2, n_angles=1)
 
 
 def test_standard_route_dense_mixed_hold_places_the_covariance_on_the_free_slots(monkeypatch):
