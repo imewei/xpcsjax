@@ -758,6 +758,18 @@ def fit_with_stratified_least_squares(
 
     result = ls.least_squares(**_ls_kwargs)
 
+    # Status 2, 3 and 4 stop on a small step or cost change, which a collapsed trust
+    # radius also produces away from a minimum (#117). One restart from the result resets
+    # the radius: on a converged fit it ends within a few evaluations and is dropped.
+    if result.get("status") in (2, 3, 4):
+        polish = ls.least_squares(**{**_ls_kwargs, "x0": np.asarray(result["x"])})
+        if polish["cost"] < result["cost"] * (1.0 - opt_ftol):
+            log.info(
+                f"Polish restart lowered the cost {result['cost']:.8e} -> {polish['cost']:.8e} "
+                f"(status {result['status']} stop was early)"
+            )
+            result = polish
+
     optimization_time = time.perf_counter() - optimization_start
     log.info(f"Optimization completed in {optimization_time:.2f}s")
 
