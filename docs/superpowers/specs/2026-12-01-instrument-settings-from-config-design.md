@@ -81,8 +81,9 @@ Before any solver is chosen, not inside a branch of one:
   stateless models the post-fit plots and `service/fit_quality.py` use.
 - Post-fit and simulated plot entry points (`cli/plot_families/postfit.py`,
   `simulated.py`, `service/plots.py`, `viz/nlsq_plots.py`), validated before any
-  best-effort per-angle handling. The standalone simulated command has no measured q: it
-  uses the configured q.
+  best-effort per-angle handling. Config-only simulation has no measured q and uses the configured q; when the plot
+  command also loaded data and forwards it, the simulated plot uses that data's selected q
+  under the q-propagation contract.
 - `validate_config_file` and the service dictionary validation, which report a blank draft
   as "incomplete" (see "Drafts"). The public `apply_config_defaults` stops supplying
   `frame_step` and `time_unit` defaults and optional schema entries for the seven settings;
@@ -111,27 +112,45 @@ no metadata, see questions 8 and 9.
 
 Notes on main today (not proposed behaviour): APS-U retains the selected q to the reader's
 match tolerance, so the first row is normally correct for homodyne; APS-old uses a
-configurable band (±10 % by default, expanding to up to ten closest entries when fewer than
+configurable band (±10 % by default, and expanding to up to ten closest entries when fewer than
 five match), and the band can include rows at the selected q; direct NPZ skips selection; `two_component` uses the configured q;
 angle filtering re-slices the row values. The selector skips NaN but can return an
 infinity from an infinity-only array, so it uses a finite-candidate mask and keeps
 candidate order for ties (APS-U processed-bin order).
 
+### Binding loaded data to the configuration that produced it
+
+A data dict or cache loaded under one configuration must not be accepted under another.
+Loaded data carries the settings that produced it: requested q, selected q, and the
+applied frame bounds. Before any consumer reads the selected q scalar, those are compared
+with the configuration in hand. Otherwise a dict loaded for target A and reused with
+config B passes against its own selected q, and a frame window moved without changing the
+frame count passes unnoticed (relative time axes and row q prove neither). A warm cache
+validates both the requested and the selected q metadata. The existing `actual_wavevector_q`
+field is a mean over rows and is not the selected q; it is removed from the fit path. Data
+with no loader provenance (caller-built dicts) follows questions 8 and 9. Genuinely
+list-less data uses the configured q; homodyne's current requirement that a q or list key
+exists before normalisation is relaxed for it.
+
 ### Caches
 
-The loader already knows whether it is loading a managed cache or a plain NPZ from its
-own load context (`xpcs_loader.py`, the branch that has the HDF5 source in hand); a missing
-metadata block is not evidence of a plain file. Managed cache: it must record the
-requested and the chosen q and the requested and the applied frame window. The applied
-window must equal the configured window, and the matrix shape must equal the applied
-window, so a cache that was clamped when it was written is rejected even when its width
-matches the requested count. A managed cache that is stale or incomplete is rebuilt from
-its HDF5 source. The source is the cache's own source reference when it has one, else the
-HDF5 file the configuration names (a cache with no metadata block has no reference); with
-neither it is an error, never a fall back to the plain rule. Plain NPZ:
-exact frame count `end_frame - start_frame + 1` and valid q candidates. Supplied axes
-inconsistent with `dt` are an error, not regenerated. The `dt` comparison tolerance is
-question 14.
+Main does not yet classify a cache reliably: the caller tells a direct path from a
+discovered one, but both enter the same reader, which treats an archive with no metadata
+block as plain even in the discovered branch. The classification therefore moves into the
+loader, which knows which branch it is in. Managed cache: it must record the requested and
+the chosen q and the requested and the applied frame window. The applied window must equal
+the configured window, and the matrix shape must equal the applied window, so a cache that
+was clamped when it was written is rejected even when its width matches the requested
+count. A stale or incomplete managed cache is rebuilt from its HDF5 source. The HDF5 file
+the configuration names is authoritative: main marks a cache stale when the configured
+source differs and reloads the newly configured file, and the proposal keeps that. The
+cache's own `source_file` (a basename plus a fingerprint) can only confirm the source, not
+locate a relocated file. When the configuration names only a managed NPZ, the source is the
+HDF5 file recorded in it with a verified fingerprint; with no verifiable source it is an
+error, never a fall back to the plain rule. Plain NPZ: exact frame count
+`end_frame - start_frame + 1` and valid q candidates. Supplied axes inconsistent with `dt`
+are an error, not regenerated. A rebuilt managed cache keeps the reader's current rejection
+of legacy object-format files. The `dt` comparison tolerance is question 14.
 
 ### Time grid
 
@@ -141,7 +160,7 @@ mismatch with synthetic indices (`optimization/nlsq/__init__.py:812`). The chang
 `sync_time_axis` compares the actual time coordinates, on equal-length grids too. The one
 supported case is the existing origin offset: the loader grid starts at `t = 0` and the
 configured heterodyne model grid starts at `dt`, so the two sets of coordinates may differ
-by exactly one `dt` step at the start and by nothing else. The comparison is made across
+by a uniform origin offset of exactly one `dt` step and by nothing else. The comparison is made across
 that offset on equal-length grids too, so the normal input passes. Any other length,
 spacing or origin mismatch is rejected with an error. The residual boundary mask stays as it is. The eager and JIT stratified residual
 paths invent `dt = 0.001`; they take the configured `dt`. The near-zero floor that
@@ -150,6 +169,17 @@ separately so that valid grids behave as today. Numerical parity (the `rtol=1e-1
 baselines) is claimed only for datasets where neither `dt` nor `q` changes under
 the rule (either one changing can change the fit); the kernel residual golden stays pinned and covers the mask only, so
 reconciliation gets new tests.
+
+The same rule covers the callers that give no time axes: the public heterodyne dispatch
+accepts `c2` and `phi` alone and builds the grid from the configuration, so the configured
+frame count is checked against both matrix axes and the configured grid is used. Both
+supplied axes are validated against the declared shape and the origin and spacing
+convention, not only `t1` (the cache compares only a stored `t1`, and only when shapes
+match). The service fit-quality and the viz rebuilds, which pass synthetic indices today,
+get the same change as the fit. The loader builds its axis with `linspace` and the model
+with `arange` times `dt` plus an offset, so the grid comparison is a numerical policy of its
+own, distinct from question 14's equality of a setting: a uniform origin offset of one
+`dt` across corresponding coordinates, with a tolerance set in the plan.
 
 ### The gap outside `laminar_flow` (rule 7)
 
@@ -162,6 +192,38 @@ readers of plot metadata change together: the gap key is omitted outside `lamina
 and the readers tolerate its absence. `heterodyne_stratified_data` passes `None`. The
 primary result NPZ merge does not copy the gap today, so only the plot metadata and the
 physics-factor dict are affected.
+
+### Value producers to remove
+
+Adding checks above a producer that still fills in a value defeats rules 1, 2, 10 and 13,
+so the producers go, and a validated settings object is the authority for every consumer
+including direct calls. Draft parsing stays separate from validation at the point of use,
+and error identities survive the solver and plot fallback handlers. The plan enumerates
+each site; the review of main found at least these families:
+
+- `ConfigManager`: the parse fallback that manufactures `dt`, `start_frame` and `end_frame`,
+  and the two environment-gated validation sites that only log.
+- Loader: the flat-config conversion, cache-name defaults (1 / 8000 / 0.0054), frame slicing
+  (any negative end means "all"), and both `dt = 1.0` reads.
+- Cache: q = 0.0054 lookups, a cached target treated as "same as current" when absent, a mean
+  labelled as the actual q, `dt = 1.0`, and default or inferred frame fields in both writer
+  and reader.
+- Validators and schema: `apply_config_defaults`, the schema validator and the frame-range
+  helper (including the legacy warning-only 1 / 1000 pair and acceptance of `-1`).
+- Models and plots: root `temporal` / `scattering` and the derived `time_length` / `t_start`
+  in the stateful heterodyne constructor and the simulated plots; nested
+  `analyzer_parameters.temporal` in the homodyne model, the config physics-factor helper and
+  both plot paths. Rejection is scoped to the seven settings and their aliases: a root
+  `scattering` section may still carry `phi_angles`, which the service reads.
+- Optimizer: the gap order in data normalisation (data `L`, legacy geometry,
+  `sample_detector_distance`, 2,000,000), `dt` from `experimental_data.dt`, CMA-ES reading
+  `q_list[0]` / 0.01 / `dt` twice / `L` again with a factory call that omits `L`, the
+  adapter and sequential wrapper `q` and `L` defaults of 1.0, and the out-of-core root `dt`
+  with a 0.001 fallback.
+- Interactive builder and shared template substitution: literal `q = 0.0237`, `dt = 0.1`,
+  and bounds 1 / 1000 (all three substitutions that match a literal go).
+- Row-q consumers (preprocessing, quality control, legacy validation, the dt warning) and the
+  service's result-q rename are in scope and named in the plan.
 
 ### Drafts
 
@@ -211,7 +273,7 @@ Wavevector and gap
 9. **A file classified as a plain NPZ (no managed-cache context).** Recommend choosing from its own q list by
    the same rule and logging the difference.
 10. **APS-old fits one q although it keeps a band of rows.** Recommend confirming that:
-    the band stays, the fit uses the closest q.
+    the band stays (the ±10 % default, its configurability and the sparse-band expansion), the fit uses the closest q.
 11. **"No substitute number" for the gap.** The kernel signature
     (`compute_g2_scaled`, strategies, `HomodyneModel`, `physics_factors`, plots) needs
     `L`. Recommend `L: float | None`, where `None` is allowed only in modes without shear
@@ -221,12 +283,14 @@ Wavevector and gap
     and making the readers tolerate its absence (see "The gap outside `laminar_flow`").
 13. **Exit status of `--validate` for an incomplete but savable draft.** Scripts see only
     success or failure today. Recommend exit 0 with the word "incomplete" and the list of
-    blanks on stdout, and a separate non-zero status for invalid.
+    blanks on stdout, and a separate non-zero status for invalid. Note this changes what
+    "success" means for scripts that use `--validate` as a gate.
 14. **Tolerance for comparing `dt`. Needs your approval: it relaxes the literal wording of
     rule 2.** The cache uses an absolute `1e-12`; this document
     first proposed a relative `1e-9`. Recommend one rule for both, relative `1e-12`
     (the stricter of the two in magnitude for a 0.1 s frame), because the two values must
-    describe the same instrument setting. Not approved.
+    describe the same instrument setting. Not approved. Until you decide, rule 2's equality applies for
+    configuration-versus-data comparisons, and the cache keeps its current absolute `1e-12`.
 
 ## Tests
 
