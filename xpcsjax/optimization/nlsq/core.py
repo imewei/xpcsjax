@@ -48,7 +48,7 @@ from typing import Any, TypeVar
 import numpy as np
 
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
-from xpcsjax.optimization.nlsq.data_prep import sigma_on_data_grid
+from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -328,6 +328,11 @@ def fit_nlsq_jax(
     """
     # Determine which backend to use
     _use_adapter = use_adapter and HAS_NLSQ_ADAPTER
+
+    # Before the delegations and the normaliser, which read a grid's axes as t1[:, 0], t2[0, :].
+    # Only the adapter reads one (t1, t2) per observation; if it declines, the wrapper's own
+    # entry check then reads the same rows as a grid and raises.
+    require_single_time_axis(data, pointwise=_use_adapter)
 
     if _use_adapter:
         logger.debug("Using NLSQAdapter (CurveFit class) for optimization")
@@ -964,6 +969,7 @@ def _validate_data(data: dict[str, Any]) -> None:
         # shape — both are genuine "not real experimental data" failures.
         if c2_arr.ndim == 0 or c2_arr.size == 0:
             raise ValueError("Empty experimental data")
+    require_single_time_axis(data)
 
 
 def _get_analysis_mode(config: ConfigManager) -> AnalysisMode:
