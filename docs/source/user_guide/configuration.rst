@@ -298,10 +298,11 @@ Equal bounds
     scaling is in ``nlsq_diagnostics["contrast_per_angle_fixed"]`` and
     ``["offset_per_angle_fixed"]``, not in ``result.parameters``. The in-memory,
     out-of-core, sequential, CMA-ES and multistart routes hold it, and so does
-    ``NLSQAdapter.fit``. **Known limit:** the hybrid-streaming route and the
-    >= 1M-point stratified least-squares route cannot strip a scaling slot, so they
-    raise ``NLSQHeldScalingNotSupportedError`` (``xpcsjax.optimization.exceptions``)
-    before any data is prepared; give the parameter a range for such a dataset.
+    ``NLSQAdapter.fit``. **Known limit (not yet supported):** the hybrid-streaming
+    route and the >= 1M-point stratified least-squares route do not hold a scaling
+    value yet, so they raise ``NLSQHeldScalingNotSupportedError``
+    (``xpcsjax.optimization.exceptions``) before the route's own preparation; give
+    the parameter a range for such a dataset.
     ``fixed_parameters`` still takes physical parameters only.
 
     Calling ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` directly applies the same

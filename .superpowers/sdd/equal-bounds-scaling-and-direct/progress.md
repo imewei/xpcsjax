@@ -25,12 +25,14 @@ Ruling: `set_bounds` equal pair on a tied heterodyne parameter raises ValueError
 Ruling: heterodyne equal-bounds hold does not apply `fixed_parameters: {contrast: ...}` — separate
   pre-existing gap (it is ignored today) — cost if wrong: filed as follow-up, not fixed here.
 
-Ruling: the two routes that cannot strip a scaling slot (hybrid streaming, >= 1M stratified;
-  homodyne and two_component) raise one public `NLSQHeldScalingNotSupportedError` before data
-  preparation — it derives from `NLSQOptimizationError`, not `ValueError`, so no fallback handler
-  turns it into a failed result — owner allows an error only where holding is impossible
-  (supersedes the earlier ValueError rejections) — cost if wrong: large datasets with a held
-  scaling value must give it a range.
+Ruling: the two routes that do not hold a scaling slot yet (hybrid streaming, >= 1M
+  stratified; homodyne and two_component) raise one public `NLSQHeldScalingNotSupportedError`
+  before the route's own preparation and at the start of each strategy function — it derives
+  from `NLSQOptimizationError`, not `ValueError`, so no fallback handler turns it into a failed
+  result — supersedes the earlier ValueError rejections and the claim that holding is
+  impossible there (Codex round 2: it is representable, the layout work is in followup-issue.md)
+  — DEPARTS from the owner rule (error only where holding is impossible) until that issue lands
+  — cost if wrong: large datasets with a held scaling value must give it a range.
 
 Ruling: CMA-ES, multistart (homodyne and two_component, nested and flat), and the homodyne
   `NLSQAdapter` hold instead of raising — the physical strip/restore generalises to the whole
@@ -73,3 +75,29 @@ Ruling: the OOC scalar-scaling count (`per_angle_scaling=False`) has no test —
   miscount.
 
 Status: review round 1 applied; full verification below.
+
+Ruling: the held-scaling precheck in the homodyne wrapper asks `_stratification_verdict`, the same
+  rule `_apply_stratification_if_needed` acts on — the first version equated >= 1M points with
+  stratified least squares and rejected fits that skip it (disabled, one angle, sequential) — cost
+  if wrong: a route added to the stratification decision must go through the same helper.
+
+Ruling: a failed CMA-ES run reports the live optimizer vector (held slots restored by the mask),
+  as before the hold change — the first version returned the caller's vector and changed the
+  no-hold result — cost if wrong: none; with no mask the live x0 is returned untouched.
+
+Ruling: heterodyne CMA-ES warm-start auto-skip counts free parameters (`x.size - n_held`) on the
+  individual and the averaged/constant escapes — selection must agree with the reporting
+  basis — cost if wrong: an unheld fit keeps its count (the subtraction is zero).
+
+Ruling: `NLSQWrapper.fit` materialises the resolved bounds when a direct caller passes none and
+  something is held — the strategies reload nominal config bounds that know nothing of
+  fixed_parameters/active_parameters, and the standard path crashed on `bounds=None` —
+  cost if wrong: such a call is now bounded by the config's bounds instead of unbounded.
+
+Ruling: the single-angle full-vector result expands the Jacobian columns (zeros for held slots)
+  — matches the adapter's own expansion — cost if wrong: consumers reading the Jacobian of a
+  held single-angle fit see the full layout (the field is None on this path today).
+
+Ruling: no-hold behaviour equals main f87f647 except what is listed in the CHANGELOG; the
+  CMA-ES failure vector, the auto-skip count and the precheck were the three differences found
+  by review and are removed.

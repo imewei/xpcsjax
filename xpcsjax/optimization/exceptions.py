@@ -194,9 +194,9 @@ class NLSQHeldScalingNotSupportedError(NLSQOptimizationError):
     """Equal min/max bounds on contrast or offset reach a route that cannot hold the value.
 
     Equal bounds hold a parameter at that value on every route but two: the hybrid
-    streaming route and the stratified least-squares route (>= 1M points). Those cannot
-    strip a scaling slot from their solve, and fitting the slot instead would break the
-    hold silently. Raised before any data preparation. Not a ``ValueError`` or
+    streaming route and the stratified least-squares route (>= 1M points). Those do not
+    strip a scaling slot from their solve yet, and fitting the slot instead would break the
+    hold silently. Raised before the route's own preparation. Not a ``ValueError`` or
     ``RuntimeError``, so no fallback handler turns it into another route or a failed
     result.
 

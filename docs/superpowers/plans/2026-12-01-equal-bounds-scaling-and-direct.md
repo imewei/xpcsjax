@@ -2,7 +2,7 @@
 
 Rule (owner, same as #100): equal `min`/`max` holds the value. Zero uncertainty, not
 counted in dof, on every route and per-angle mode. An error is raised only where holding
-is impossible, naming the parameter.
+is not (yet) done, naming the parameter: hybrid streaming and the >= 1M stratified route.
 
 ## #105 — direct `NLSQAdapter.fit` / `NLSQWrapper.fit`
 
@@ -33,8 +33,10 @@ parameters; `reseed_initial_values` keeps held values and warns.
   `NLSQAdapter` and `NLSQWrapper` strip equal-bounds slots of any parameter;
   `_fit_with_cmaes_held` does the same for the CMA-ES search; the hold mask comes from
   the problem's bounds, so a reverted floor keeps it.
-- **cannot hold** (hybrid streaming, >= 1M stratified, homodyne and two_component):
-  `NLSQHeldScalingNotSupportedError`, raised before data preparation.
+- **not yet supported** (hybrid streaming, >= 1M stratified, homodyne and two_component):
+  `NLSQHeldScalingNotSupportedError`, raised before the route's own preparation (public
+  homodyne dispatch normalises the data first) and at the start of each strategy function.
+  Holding is representable there; see `followup-issue.md`.
 
 `fourier` is not a per-angle mode on these paths (homodyne has none; the two_component
 resolver rejects it), so it is untouched.
