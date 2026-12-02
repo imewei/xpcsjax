@@ -1,0 +1,159 @@
+"""The stratified solve restarts once from a status 2, 3 or 4 stop (#117).
+
+NLSQ's trust-region solve can stop on a tiny step or cost change while a collapsed trust
+radius leaves it away from a minimum. The cost it reports as converged is then above the
+cost a restart reaches.
+"""
+
+import logging
+import types
+
+import numpy as np
+import pytest
+from nlsq import LeastSquares
+
+from tests.optimization import test_observed_row_count as observed
+from xpcsjax.optimization.exceptions import NLSQNumericalError
+from xpcsjax.optimization.nlsq.strategies.stratified_ls import _polish_early_stop
+
+_FTOL = 1e-8  # the default of ``fit_with_stratified_least_squares``
+_LOG = logging.getLogger(__name__)
+
+
+def _solve(status, cost, x=(1.0, 2.0), success=None):
+    """A stand-in for one ``least_squares`` result."""
+    return {
+        "x": np.array(x),
+        "cost": cost,
+        "status": status,
+        "success": status > 0 if success is None else success,
+        "pcov": np.eye(2) * cost,
+    }
+
+
+def _ls(*outcomes):
+    """A stand-in solver that returns (or raises) each outcome in turn and counts its calls."""
+    calls = []
+
+    def least_squares(**kwargs):
+        calls.append(kwargs)
+        outcome = outcomes[len(calls) - 1]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return types.SimpleNamespace(least_squares=least_squares, calls=calls)
+
+
+@pytest.mark.parametrize("status", [2, 3, 4])
+@pytest.mark.parametrize(
+    ("restart_cost", "kept"),
+    [
+        (100.0 * (1.0 - 2.0 * _FTOL), True),
+        (100.0 * (1.0 - 1.01 * _FTOL), True),
+        (100.0 * (1.0 - 0.99 * _FTOL), False),
+        (100.0, False),
+        (100.0 * 1.5, False),
+    ],
+)
+def test_the_restart_is_kept_only_when_cheaper_by_more_than_ftol_times_cost(
+    status, restart_cost, kept
+):
+    first = _solve(status, 100.0, x=(1.0, 2.0))
+    restart = _solve(1, restart_cost, x=(1.5, 2.5))
+    ls = _ls(restart)
+
+    result = _polish_early_stop(ls, {"x0": None}, first, _FTOL, _LOG)
+
+    np.testing.assert_array_equal(ls.calls[0]["x0"], first["x"])  # it restarts from the result
+    assert len(ls.calls) == 1
+    assert result is (restart if kept else first)
+    if not kept:  # parameters, covariance and status are the first solve's, untouched
+        np.testing.assert_array_equal(result["x"], [1.0, 2.0])
+        np.testing.assert_array_equal(result["pcov"], 100.0 * np.eye(2))
+        assert result["status"] == status
+
+
+@pytest.mark.parametrize("status", [0, 1, -1])
+def test_other_statuses_are_not_restarted(status):
+    ls = _ls(_solve(1, 1.0))
+    first = _solve(status, 100.0)
+
+    assert _polish_early_stop(ls, {}, first, _FTOL, _LOG) is first
+    assert not ls.calls
+
+
+def test_a_cheaper_restart_that_did_not_succeed_does_not_replace_the_result():
+    first = _solve(3, 100.0)
+    exhausted = _solve(0, 99.9)  # max_nfev reached: success is False
+
+    assert _polish_early_stop(_ls(exhausted), {}, first, _FTOL, _LOG) is first
+
+
+@pytest.mark.parametrize("error", [ValueError("bad"), RuntimeError("bad"), FloatingPointError("x")])
+def test_an_ordinary_restart_error_keeps_the_first_result(error, caplog):
+    first = _solve(3, 100.0)
+
+    with caplog.at_level(logging.WARNING):
+        assert _polish_early_stop(_ls(error), {}, first, _FTOL, _LOG) is first
+
+    assert "Polish restart failed" in caplog.text
+
+
+@pytest.mark.parametrize("error", [NLSQNumericalError("nan"), MemoryError()])
+def test_a_typed_restart_failure_propagates(error):
+    with pytest.raises(type(error)):
+        _polish_early_stop(_ls(error), {}, _solve(3, 100.0), _FTOL, _LOG)
+
+
+# --- the real solver on a small fixture -----------------------------------------------
+
+
+@pytest.fixture
+def solves(monkeypatch):
+    """Record every ``least_squares`` call of the stratified solve: (result, call kwargs)."""
+    calls = []
+    real = LeastSquares.least_squares
+
+    def spy(self, *args, **kwargs):
+        result = real(self, *args, **kwargs)
+        calls.append((result, kwargs))
+        return result
+
+    monkeypatch.setattr(LeastSquares, "least_squares", spy)
+    return calls
+
+
+def _fit(monkeypatch, mode, n_t):
+    monkeypatch.setattr(observed, "_N_T", n_t)
+    monkeypatch.setattr(observed, "_N_PHI", 3)
+    route = ({"per_angle_mode": mode}, False, "stratified_least_squares_method")
+    monkeypatch.setitem(observed._ROUTES, "stratified", route)
+    return observed._fit(monkeypatch, "stratified", np.full((3, n_t, n_t), 1e-3), n_tile=1)
+
+
+def test_a_second_solve_from_the_returned_parameters_gains_nothing(monkeypatch, solves):
+    # 3 angles, averaged scaling, 19,200 rows: the first solve stops with status 3 and
+    # first-order optimality 156, 1.4e-5 above the cost a restart reaches.
+    result = _fit(monkeypatch, "auto", 80)
+
+    fitted = list(solves)
+    kept = min(fitted, key=lambda call: abs(2.0 * call[0]["cost"] - result.chi_squared))
+    again = LeastSquares().least_squares(**{**kept[1], "x0": np.asarray(kept[0]["x"])})
+
+    # The real ftol. The polished cost sits about 3e-9 from the best reached, so on a CPU
+    # whose trajectory differs this bound is the one to revisit, not the polish.
+    assert again["cost"] > kept[0]["cost"] * (1.0 - _FTOL)
+    assert len(fitted) == 2 and kept[0] is fitted[1][0]  # the polish ran and was kept
+
+
+def test_a_converged_stop_keeps_the_first_solve(monkeypatch, solves):
+    """A restart that gains less than ``ftol`` is dropped: the result is the first solve's."""
+    result = _fit(monkeypatch, "constant", 30)
+
+    first = solves[0][0]
+    # chi-squared is summed again from the final residuals, so it can differ from the solver
+    # cost by round-off (1 ULP on some CPUs); a kept restart would differ by about ftol.
+    np.testing.assert_allclose(result.chi_squared, 2.0 * first["cost"], rtol=1e-12)
+    # the physics tail of the dense vector is the first solve's
+    np.testing.assert_allclose(result.parameters[-first["x"].size :], first["x"], rtol=1e-12)
