@@ -13,23 +13,16 @@ the rendered documentation.
 
 ### Fixed
 
-- **`NLSQWrapper.fit` (standard direct route) takes a dense per-angle seed as given**
-  (#122). A seed `[contrast x n_phi | offset x n_phi | *physical]` with its bounds was
-  read as compact (the second contrast became the offset, the offsets joined the physical
-  tail). In `individual` per-angle mode (and the static modes) the vector and bounds now
-  reach the solver unchanged, and held slots (equal bounds, `fixed_parameters`,
-  `active_parameters`) are stripped from the dense layout like from a compact one. In
-  `averaged` mode (`auto` picks it from a configurable threshold, 3 angles by default;
-  an explicit `averaged` is honoured with any number of angles) the head collapses to
-  one shared pair: the mean of the seeds, clipped into the intersection of the
-  per-angle bounds. An empty or single-point intersection raises a `ValueError`. In
-  `constant` mode the scaling keeps its quantile-frozen value, with equal-bounds holds
-  applied. A seed that is neither compact nor dense, together with a held parameter,
-  raises a `ValueError` naming both expected lengths (it used to be read as compact).
-  The `ValueError` that #119 added for a dense seed with a hold is gone. Compact seeds,
-  which `fit_nlsq` and `fit_nlsq_jax` build, are unchanged. The one refusal left for a
-  dense seed: a held contrast/offset slot in `averaged` mode, where the angles share one
-  pair.
+- **A layer-2 fit on rows without `chunk_sizes` keeps its result** (#115). The
+  result step cut such phi-ordered rows into sequential slices that missed an
+  angle; the residual function refused them, so a finished layer-2 solve was
+  thrown away (and the stratified-LS fallback failed the same way). Rows without
+  `chunk_sizes` now go into the result step as one chunk, which gives the
+  full-batch residuals (the residual function evaluates all rows in one pass
+  whatever the chunking). The result reports it as
+  `streaming_diagnostics["result_step_chunking"]`: `"stratified"` when the
+  original stratification was reused, `"single_chunk"` otherwise. The
+  stratified-LS solve still slices such rows sequentially.
 - **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
   (#103), as they hold a physical parameter. The fit used to fail, or in
   `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
@@ -99,6 +92,23 @@ the rendered documentation.
   commands still work; `pytest-qt` moved to the `dev` extra. The system check
   now also imports `PySide6.QtWidgets` and `pyqtgraph` and reports an error if
   either is installed but fails to load (for example without libEGL).
+- **`NLSQWrapper.fit` (standard direct route) takes a dense per-angle seed as given**
+  (#122). A seed `[contrast x n_phi | offset x n_phi | *physical]` with its bounds was
+  read as compact (the second contrast became the offset, the offsets joined the physical
+  tail). In `individual` per-angle mode (and the static modes) the vector and bounds now
+  reach the solver unchanged, and held slots (equal bounds, `fixed_parameters`,
+  `active_parameters`) are stripped from the dense layout like from a compact one. In
+  `averaged` mode (`auto` picks it from a configurable threshold, 3 angles by default;
+  an explicit `averaged` is honoured with any number of angles) the head collapses to
+  one shared pair: the mean of the seeds, clipped into the intersection of the
+  per-angle bounds. An empty or single-point intersection raises a `ValueError`. In
+  `constant` mode the scaling keeps its quantile-frozen value, with equal-bounds holds
+  applied. A seed that is neither compact nor dense, together with a held parameter,
+  raises a `ValueError` naming both expected lengths (it used to be read as compact).
+  The `ValueError` that #119 added for a dense seed with a hold is gone. Compact seeds,
+  which `fit_nlsq` and `fit_nlsq_jax` build, are unchanged. The one refusal left for a
+  dense seed: a held contrast/offset slot in `averaged` mode, where the angles share one
+  pair.
 - **Layer 2 (hierarchical) streaming computes its loss, gradient and Hessian in chunks**
   (#98, #104) of `chunk_size` rows, for `laminar_flow` and `two_component` alike.
   The objective and its derivatives equal the previous ones apart from rounding (the
