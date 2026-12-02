@@ -33,6 +33,17 @@ logger = get_logger(__name__)
 _STATIONARY_COSINE = 1e-6
 
 
+def _n_fixed_for_dof(
+    n_params: int, n_free: int, n_held_head: int, n_phi: int, *, expanded: bool
+) -> int:
+    """Count the fixed parameters the covariance's degrees of freedom exclude.
+
+    One held contrast / offset slot of the expanded (averaged) basis stands for ``n_phi`` held
+    angles; on every other basis each represented slot counts once.
+    """
+    return n_params - n_free + n_held_head * ((n_phi - 1) if expanded else 0)
+
+
 def _effective_param_count_for_ooc(
     per_angle_scaling: bool,
     n_params: int,
@@ -214,17 +225,21 @@ def fit_with_out_of_core_accumulation(
     # `(J^T J)[free, free] == J[:, free]^T @ J[:, free]` and dropping a
     # column is identical to never differentiating along it.
     free_idx: np.ndarray | None = None
-    if resolved_physical is not None and not resolved_physical.free_mask.all():
+    n_held_head = 0  # held contrast / offset slots of the scaling head
+    if resolved_physical is not None and not resolved_physical.is_noop:
         n_physical_names = len(resolved_physical.physical_names)
+        head = np.asarray(initial_params[:-n_physical_names], dtype=np.float64).copy()
+        full_free_mask = np.ones(n_params, dtype=bool)
+        # Each held contrast / offset slot of the scaling head
+        # ([contrast x n | offset x n]; empty in ``constant`` mode) keeps its bound value.
+        hold = resolved_physical.head_hold(head.size) if head.size else None
+        if hold is not None:
+            head = np.where(hold[0], head, hold[1])
+            full_free_mask[: head.size] = hold[0]
+            n_held_head = int((~hold[0]).sum())
         # Pin every fixed physical slot to its configured value before the
         # optimizer (or the physics kernels) ever see it.
-        initial_params = np.concatenate(
-            [
-                np.asarray(initial_params[:-n_physical_names], dtype=np.float64),
-                resolved_physical.values_full,
-            ]
-        )
-        full_free_mask = np.ones(n_params, dtype=bool)
+        initial_params = np.concatenate([head, resolved_physical.values_full])
         full_free_mask[-n_physical_names:] = resolved_physical.free_mask
         free_idx = np.where(full_free_mask)[0]
 
@@ -508,7 +523,13 @@ def fit_with_out_of_core_accumulation(
 
     # A fixed parameter is not estimated (same rule as stratified_ls.py). The route
     # reads this from ``info`` so reduced chi-squared uses the covariance's count.
-    n_fixed = 0 if free_idx is None else n_params - len(free_idx)
+    n_fixed = 0
+    if free_idx is not None:
+        # One held slot of the expanded (averaged) basis stands for n_phi held angles;
+        # otherwise every represented slot counts once.
+        n_fixed = _n_fixed_for_dof(
+            n_params, len(free_idx), n_held_head, n_phi, expanded=n_params_effective > n_params
+        )
     n_params_estimated = n_params_effective - n_fixed
 
     # The kernel zero-masks the diagonal and gives a +inf sigma no weight.

@@ -11,6 +11,39 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Equal `min`/`max` bounds on `contrast` or `offset` hold the scaling value**
+  (#103), as they hold a physical parameter. The fit used to fail, or in
+  `per_angle_mode: constant` ignore the bound. A held slot keeps the bound value,
+  has zero uncertainty and is not counted in the degrees of freedom. This holds
+  for `laminar_flow`, the static modes and `two_component`, in every per-angle
+  mode, on the in-memory, adapter, out-of-core, sequential, CMA-ES and multistart
+  routes (a dense scaling head holds exactly the slots whose bounds are equal).
+  `NLSQAdapter.fit` holds too; the `two_component` heterodyne adapter strips
+  equal-bounds slots of any parameter. Where to look: in `laminar_flow` and the
+  static modes the held value is in `result.parameters`; in `two_component`
+  `constant` mode the frozen scaling is in `nlsq_diagnostics["contrast_per_angle_fixed"]`
+  and `["offset_per_angle_fixed"]`, not in `result.parameters`.
+  **Known limit (not yet supported):** the hybrid streaming route and the stratified
+  least-squares route (>= 1M points, homodyne and `two_component`) do not hold a
+  scaling value yet. With one they raise
+  `xpcsjax.optimization.exceptions.NLSQHeldScalingNotSupportedError` before the
+  route's own preparation (no fallback turns it into a failed result). Holding is
+  possible there but needs the free mask carried through those solves; it is a
+  follow-up. Until then, give the parameter a range for such a dataset.
+- **`NLSQAdapter.fit` and `NLSQWrapper.fit` called directly hold equal-bounds
+  physical parameters** (#105) as `fit_nlsq_jax` does; an equal pair used to reach
+  the solver and fail with "Lower bounds must be less than upper bounds".
+  `fixed_parameters` / `active_parameters` in the config now also apply to these
+  direct calls, and #100's name validation runs on them (a typo raises). Direct
+  `two_component` calls: `fit_nlsq_jax` returns the full physics vector with the
+  held entries at zero uncertainty; `fit_nlsq_multi_phi` with every physics parameter
+  held in `constant` mode raises a `ValueError` naming the cause. In `two_component`,
+  `ParameterManager.set_bounds` with equal bounds now holds the parameter at that value
+  (it kept varying), and `reseed_initial_values` no longer moves a held parameter
+  (it logs a warning with the kept and ignored values).
+
 ### Changed
 
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.

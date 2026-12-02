@@ -213,6 +213,7 @@ from xpcsjax.optimization.nlsq.memory import (
 # Parameter utilities (extracted to parameter_utils.py for reduced complexity)
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
+    resolve_physical_for_direct_call,
     build_parameter_labels as _build_parameter_labels,
     classify_parameter_status as _classify_parameter_status,
     restore_by_mask_jax,
@@ -910,6 +911,31 @@ class NLSQWrapper(NLSQAdapterBase):
             {"solver_settings": {"loss": loss_name}} if diagnostics_enabled else None
         )
         transform_cfg = parse_shear_transform_config(shear_transforms)
+        if resolved_physical is None:  # a direct call: hold what fit_nlsq_jax would hold
+            resolved_physical = resolve_physical_for_direct_call(
+                config, analysis_mode, initial_params, bounds
+            )
+        if (
+            bounds is None
+            and resolved_physical is not None
+            and not resolved_physical.is_noop
+            and resolved_physical.head_lower is not None
+            and resolved_physical.head_upper is not None
+            and np.asarray(initial_params).size
+            == resolved_physical.head_lower.size + len(resolved_physical.physical_names)
+        ):
+            # Something is held and the caller gave no bounds: the solvers would load the
+            # config's nominal ones (or run unbounded), which know nothing of
+            # fixed_parameters / active_parameters. Materialise the resolved bounds.
+            _rp = resolved_physical
+            bounds = (
+                np.concatenate(
+                    [_rp.head_lower, np.where(_rp.free_mask, _rp.lower_full, _rp.values_full)]
+                ),
+                np.concatenate(
+                    [_rp.head_upper, np.where(_rp.free_mask, _rp.upper_full, _rp.values_full)]
+                ),
+            )
         if resolved_physical is not None:
             # A held value is never reparameterised: the round trip rounds it,
             # and the solve would then run on the rounded value.
@@ -931,6 +957,26 @@ class NLSQWrapper(NLSQAdapterBase):
         logger.info(
             f"Strategy selection: {strategy_decision.strategy.value} ({strategy_decision.reason})"
         )
+
+        # Two routes cannot hold a contrast/offset value: refuse before any data preparation
+        # (the guards at the routes themselves stay as a backstop).
+        if resolved_physical is not None and resolved_physical.has_held_scaling:
+            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
+
+            if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
+                reject_held_scaling(resolved_physical, "hybrid streaming route")
+            if (
+                strategy_decision.strategy == NLSQStrategy.STANDARD
+                and per_angle_scaling
+                and hasattr(data, "phi")
+            ):
+                _verdict, _why, _stats, _n_strat = self._stratification_verdict(
+                    data, per_angle_scaling, config
+                )
+                if _verdict == "apply" and _n_strat >= 1_000_000:
+                    reject_held_scaling(
+                        resolved_physical, "stratified least-squares route (>= 1M points)"
+                    )
 
         # Handle HYBRID_STREAMING (extreme scale - index array > 75% RAM)
         if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
@@ -1032,7 +1078,17 @@ class NLSQWrapper(NLSQAdapterBase):
             logger.info(f"Using sequential per-angle optimization: {stratified_data.reason}")
             seq_initial_params = initial_params
             seq_bounds = bounds
-            if resolved_physical is not None and not resolved_physical.free_mask.all():
+            if resolved_physical is not None and not resolved_physical.is_noop:
+                # A held contrast / offset takes its half of the scaling head; its bounds are
+                # already equal, so the solve strips it.
+                if resolved_physical.has_held_scaling and seq_initial_params is not None:
+                    seq_initial_params = np.array(seq_initial_params, dtype=np.float64)
+                    _n_head = seq_initial_params.size - len(resolved_physical.physical_names)
+                    _hold = resolved_physical.head_hold(_n_head)
+                    if _hold is not None:
+                        seq_initial_params[:_n_head] = np.where(
+                            _hold[0], seq_initial_params[:_n_head], _hold[1]
+                        )
                 # Sequential's own strip_fixed_parameters/restore_fixed_parameters
                 # (strategies/sequential.py) derives its free/fixed mask from
                 # bounds equality (lower == upper), so narrowing bounds is enough
@@ -1083,7 +1139,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 physical_param_names=physical_param_names,
                 per_angle_scaling_initial=per_angle_scaling_initial,
             )
-            if resolved_physical is not None and not resolved_physical.free_mask.all():
+            if resolved_physical is not None and not resolved_physical.is_noop:
                 # combine_angle_results (sequential.py) inverse-variance-weights
                 # per-angle covariances; a fixed slot's per-angle variance is
                 # exactly 0 everywhere, which makes it a "dead" column (no
@@ -1120,10 +1176,12 @@ class NLSQWrapper(NLSQAdapterBase):
             and len(stratified_data.g2_flat) >= 1_000_000
         )
         if use_stratified_least_squares:
+            from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
             from xpcsjax.optimization.nlsq.wrapper_stratified_route import (
                 run_stratified_ls_route,
             )
 
+            reject_held_scaling(resolved_physical, "stratified least-squares route (>= 1M points)")
             stratified_result = run_stratified_ls_route(
                 self,
                 stratified_data=stratified_data,
@@ -1263,7 +1321,13 @@ class NLSQWrapper(NLSQAdapterBase):
             )
 
             _fc, _fo = compute_quantile_per_angle_scaling(stratified_data, logger=logger)
-            frozen_scaling_for_residual = (np.asarray(_fc), np.asarray(_fo))
+            _fc, _fo = np.asarray(_fc), np.asarray(_fo)
+            if resolved_physical is not None:  # equal bounds hold a scaling value
+                _hold = resolved_physical.head_hold(_fc.size + _fo.size)
+                if _hold is not None:
+                    _fc = np.where(_hold[0][: _fc.size], _fc, _hold[1][: _fc.size])
+                    _fo = np.where(_hold[0][_fc.size :], _fo, _hold[1][_fc.size :])
+            frozen_scaling_for_residual = (_fc, _fo)
 
         # Step 6: Build the residual function now that the per-angle mode is resolved.
         logger.info(f"Creating residual function (per_angle_scaling={per_angle_scaling})...")
@@ -1281,6 +1345,22 @@ class NLSQWrapper(NLSQAdapterBase):
         # but validated_params is still in compact form [contrast, offset, *physical]
         if per_angle_scaling:
             n_phi = n_phi_unique
+
+            # shortcut: the expansion below reads only the compact layout (same as main), so a
+            # dense seed is misread; with a hold the reduction then keeps the wrong prefix.
+            # Refuse that combination; no-hold behaviour is unchanged. Lift when the dense
+            # seed is supported on this route (see followup-issue-dense-seed.md).
+            if (
+                resolved_physical is not None
+                and not resolved_physical.is_noop
+                and len(validated_params) > 2 + len(physical_param_names)
+            ):
+                raise ValueError(
+                    "A dense per-angle vector is not supported on the standard direct route "
+                    "when a parameter is held (equal bounds, fixed_parameters or "
+                    "active_parameters): pass the compact [contrast, offset, *physical] seed, "
+                    "or use the sequential route."
+                )
 
             # Expand parameters from compact to per-angle form
             # Input:  [contrast, offset, *physical] (e.g., 5 params)
@@ -1546,6 +1626,20 @@ class NLSQWrapper(NLSQAdapterBase):
         # a full-length physical vector underneath. `resolved_physical=None`
         # (every caller not yet updated by this plan) is a complete no-op.
         _phys_free_mask: np.ndarray | None = None
+        # Equal contrast/offset bounds hold a scaling value: strip those slots of the
+        # scaling head, as the held physical slots are stripped below. The head is
+        # [contrast x n | offset x n] (n = n_phi, or 1 in ``averaged``), or empty in
+        # ``constant``, where the held value was frozen above instead.
+        _n_phys_all = len(physical_param_names)
+        _head_len = len(validated_params) - _n_phys_all
+        _head_free = np.ones(_head_len, dtype=bool)
+        _head_values = np.array(validated_params[:_head_len], dtype=np.float64)
+        if resolved_physical is not None and _head_len > 0:
+            _hold = resolved_physical.head_hold(_head_len)
+            if _hold is not None:
+                _head_free = _hold[0]
+                _head_values = np.where(_head_free, _head_values, _hold[1])
+        _hold_head = not bool(_head_free.all())
         # Full-length pre-solve physical vector (fixed slots already carrying
         # their override value via `resolved_physical.values_full`), saved
         # BEFORE `validated_params` is stripped down to the free-only
@@ -1554,31 +1648,36 @@ class NLSQWrapper(NLSQAdapterBase):
         # already-restored (full-length) `popt` for `params_changed`; comparing
         # the stripped and restored vectors directly is a shape mismatch.
         presolve_params_physical = validated_params
-        if resolved_physical is not None and not resolved_physical.free_mask.all():
+        if resolved_physical is not None and (not resolved_physical.free_mask.all() or _hold_head):
             n_physical = len(resolved_physical.physical_names)
             _phys_free_mask = resolved_physical.free_mask
             phys_slice = validated_params[-n_physical:]
-            presolve_params_physical = np.concatenate(
-                [validated_params[:-n_physical], resolved_physical.values_full]
-            )
+            presolve_params_physical = np.concatenate([_head_values, resolved_physical.values_full])
             validated_params = np.concatenate(
-                [validated_params[:-n_physical], strip_by_mask(phys_slice, _phys_free_mask)]
+                [
+                    strip_by_mask(validated_params[:_head_len], _head_free),
+                    strip_by_mask(phys_slice, _phys_free_mask),
+                ]
             )
             nlsq_bounds = (
                 np.concatenate(
                     [
-                        nlsq_bounds[0][:-n_physical],
+                        strip_by_mask(nlsq_bounds[0][:_head_len], _head_free),
                         strip_by_mask(nlsq_bounds[0][-n_physical:], _phys_free_mask),
                     ]
                 ),
                 np.concatenate(
                     [
-                        nlsq_bounds[1][:-n_physical],
+                        strip_by_mask(nlsq_bounds[1][:_head_len], _head_free),
                         strip_by_mask(nlsq_bounds[1][-n_physical:], _phys_free_mask),
                     ]
                 ),
             )
-            param_labels = param_labels[:-n_physical] + [
+            param_labels = [
+                label
+                for label, free in zip(param_labels[:_head_len], _head_free, strict=True)
+                if free
+            ] + [
                 name
                 for name, free in zip(
                     resolved_physical.physical_names, _phys_free_mask, strict=True
@@ -1592,7 +1691,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 x_scale_value = np.asarray(x_scale_value, dtype=np.float64)
                 x_scale_value = np.concatenate(
                     [
-                        x_scale_value[:-n_physical],
+                        strip_by_mask(x_scale_value[:_head_len], _head_free),
                         strip_by_mask(x_scale_value[-n_physical:], _phys_free_mask),
                     ]
                 )
@@ -1603,14 +1702,21 @@ class NLSQWrapper(NLSQAdapterBase):
             # `_create_residual_function`'s docstring and the call site at
             # `base_residual_fn(xdata, *popt)` in `_post_process_results`).
             def _stripped_wrapped_residual_fn(xdata, *params):
-                n_prefix = len(params) - int(_phys_free_mask.sum())
-                params_array = jnp.stack(params[n_prefix:])
+                n_head_free = int(_head_free.sum())
+                if _hold_head:
+                    head_full = restore_by_mask_jax(
+                        jnp.asarray(params[:n_head_free]), _head_values, _head_free
+                    )
+                    head = tuple(head_full[i] for i in range(_head_len))
+                else:
+                    head = tuple(params[:n_head_free])
+                params_array = jnp.stack(params[n_head_free:])
                 full_physical = restore_by_mask_jax(
                     params_array,
                     resolved_physical.values_full,
                     _phys_free_mask,
                 )
-                full_params = (*params[:n_prefix], *[full_physical[i] for i in range(n_physical)])
+                full_params = (*head, *[full_physical[i] for i in range(n_physical)])
                 return _base_wrapped_residual_fn(xdata, *full_params)
 
             wrapped_residual_fn = _stripped_wrapped_residual_fn
@@ -1680,7 +1786,8 @@ class NLSQWrapper(NLSQAdapterBase):
             int(_phys_free_mask.sum()) if _phys_free_mask is not None else len(physical_param_names)
         )
         _l4_monitor, _l4_callback = _build_homodyne_l4_callback(
-            config=config,
+            # The monitor reads the full [per-angle | physical] layout; a stripped head breaks it.
+            config=None if _hold_head else config,
             solver_residual_fn=wrapped_residual_fn,
             xdata=xdata,
             ydata=ydata,
@@ -1740,19 +1847,20 @@ class NLSQWrapper(NLSQAdapterBase):
         if (
             resolved_physical is not None
             and _phys_free_mask is not None
-            and not _phys_free_mask.all()
+            and (not _phys_free_mask.all() or _hold_head)
         ):
             _n_physical_full = len(resolved_physical.physical_names)
             n_prefix = len(popt) - int(_phys_free_mask.sum())
             full_physical = restore_by_mask_numpy(
                 popt[n_prefix:], resolved_physical.values_full, _phys_free_mask
             )
-            popt = np.concatenate([popt[:n_prefix], full_physical])
+            head_full = restore_by_mask_numpy(popt[:n_prefix], _head_values, _head_free)
+            popt = np.concatenate([head_full, full_physical])
             if pcov is not None:
-                n_full = n_prefix + _n_physical_full
+                n_full = _head_len + _n_physical_full
                 full_cov = np.zeros((n_full, n_full))
-                free_idx = list(range(n_prefix)) + [
-                    n_prefix + i for i, free in enumerate(_phys_free_mask) if free
+                free_idx = [i for i in range(_head_len) if _head_free[i]] + [
+                    _head_len + i for i, free in enumerate(_phys_free_mask) if free
                 ]
                 full_cov[np.ix_(free_idx, free_idx)] = pcov
                 pcov = full_cov
@@ -1777,17 +1885,23 @@ class NLSQWrapper(NLSQAdapterBase):
             0 if resolved_physical is None else n_physical - int(resolved_physical.free_mask.sum())
         )
         n_free_physical = n_physical - n_fixed_physical
+        # A held contrast or offset slot is not a degree of freedom either. In ``averaged``
+        # mode one solver slot stands for n_phi slots of the expanded constrained model.
+        n_held_slots = int((~_head_free).sum())
+        n_held_expanded = n_held_slots * (
+            n_phi_unique if resolved_per_angle_mode == "averaged" else 1
+        )
         n_dof_effective: int | None = None
         dof_basis: str | None = None
         if scaling_mapper is not None:
             if resolved_per_angle_mode in ("averaged", "individual"):
-                n_dof_effective = 2 * n_phi_unique + n_free_physical
+                n_dof_effective = 2 * n_phi_unique - n_held_expanded + n_free_physical
                 dof_basis = "expanded_constrained_model"
             elif resolved_per_angle_mode == "constant":
                 n_dof_effective = n_free_physical
                 dof_basis = "physics_only"
-        if n_dof_effective is None and n_fixed_physical > 0:
-            n_dof_effective = len(popt) - n_fixed_physical
+        if n_dof_effective is None and (n_fixed_physical > 0 or n_held_slots > 0):
+            n_dof_effective = len(popt) - n_fixed_physical - n_held_slots
 
         # laminar_flow, per-point branch (also the stratified-LS fall-through):
         # count the rows that carry a residual. A sigma at or below 1e-10 is not
@@ -1832,7 +1946,7 @@ class NLSQWrapper(NLSQAdapterBase):
             n_dof_effective=n_dof_effective,
             # What the solver itself fitted: popt is back at full length here, so
             # take the restored fixed slots off again.
-            n_solver_params=len(popt) - n_fixed_physical,
+            n_solver_params=len(popt) - n_fixed_physical - int((~_head_free).sum()),
             per_angle_mode=resolved_per_angle_mode,
             scaling_plan=scaling_plan,
             scaling_mapper=scaling_mapper,
@@ -2431,6 +2545,56 @@ class NLSQWrapper(NLSQAdapterBase):
             return None
         return sigma_flat
 
+    @staticmethod
+    def _stratification_verdict(
+        data: Any, per_angle_scaling: bool, config: Any
+    ) -> tuple[str, str, Any, int]:
+        """Decide how the data is routed, without building anything.
+
+        Returns ``(verdict, reason, stats, n_points)``; ``verdict`` is ``"disabled"``,
+        ``"sequential"`` (forced or imbalance), ``"skip"`` or ``"apply"``. The single
+        source of the routing rule: :meth:`_apply_stratification_if_needed` acts on it,
+        and the held-scaling precheck asks it which route a fit will take.
+        """
+        strat_config: dict[str, Any] = {}
+        if config is not None and hasattr(config, "config"):
+            opt_config = config.config.get("optimization") or {}
+            strat_config = opt_config.get("stratification", {})
+        enabled = strat_config.get("enabled", "auto")
+        max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
+        if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
+            return "disabled", "", None, 0
+        if strat_config.get("force_sequential_fallback", False):
+            return "sequential", "force_sequential_fallback=true in configuration", None, 0
+
+        phi = np.asarray(data.phi)
+        t1 = np.asarray(data.t1)
+        t2 = np.asarray(data.t2)
+        n_t1 = 0 if t1.size == 0 else (t1.shape[0] if t1.ndim == 2 else len(t1))
+        n_t2 = 0 if t2.size == 0 else (t2.shape[1] if t2.ndim == 2 else len(t2))
+        n_points = len(phi) * n_t1 * n_t2
+        stats = analyze_angle_distribution(phi)
+        should_stratify_auto, reason = should_use_stratification(
+            n_points=n_points,
+            n_angles=stats.n_angles,
+            per_angle_scaling=per_angle_scaling,
+            imbalance_ratio=stats.imbalance_ratio,
+        )
+        if stats.imbalance_ratio > max_imbalance_ratio:
+            return (
+                "sequential",
+                f"Angle imbalance ratio ({stats.imbalance_ratio:.1f}) exceeds threshold "
+                f"({max_imbalance_ratio:.1f})",
+                stats,
+                n_points,
+            )
+        if enabled == "auto" or (isinstance(enabled, str) and enabled.lower() == "auto"):
+            should_stratify = should_stratify_auto
+        else:
+            should_stratify = True
+            reason = "Stratification forced via configuration (enabled=true)"
+        return ("apply" if should_stratify else "skip"), reason, stats, n_points
+
     def _apply_stratification_if_needed(
         self,
         data: Any,
@@ -2479,29 +2643,29 @@ class NLSQWrapper(NLSQAdapterBase):
             strat_config = opt_config.get("stratification", {})
 
         # Configuration defaults (matching YAML template)
-        enabled = strat_config.get("enabled", "auto")  # "auto", true, false
         target_chunk_size = strat_config.get("target_chunk_size", 100_000)
         max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
-        force_sequential = strat_config.get("force_sequential_fallback", False)
         check_memory = strat_config.get("check_memory_safety", True)
         use_index_based = strat_config.get("use_index_based", False)
         collect_diagnostics = strat_config.get("collect_diagnostics", False)
         log_diagnostics = strat_config.get("log_diagnostics", False)
 
-        # Check if explicitly disabled
-        if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
+        verdict, reason, stats, n_points = self._stratification_verdict(
+            data, per_angle_scaling, config
+        )
+        if verdict == "disabled":
             logger.info("Stratification disabled via configuration")
             return data
+        if verdict == "sequential":
+            if stats is None:
+                logger.info("Sequential per-angle fallback forced via configuration")
+            else:
+                logger.info(
+                    f"Extreme angle imbalance detected ({stats.imbalance_ratio:.1f} > "
+                    f"{max_imbalance_ratio:.1f})"
+                )
+            return UseSequentialOptimization(data=data, reason=reason)
 
-        # Check if we should fallback to sequential
-        if force_sequential:
-            logger.info("Sequential per-angle fallback forced via configuration")
-            return UseSequentialOptimization(
-                data=data, reason="force_sequential_fallback=true in configuration"
-            )
-
-        # Get data dimensions
-        # Note: Per-angle scaling is always enabled (legacy mode removed Nov 2025)
         phi = np.asarray(data.phi)
         t1 = np.asarray(data.t1)
         t2 = np.asarray(data.t2)
@@ -2509,7 +2673,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # CRITICAL FIX (Nov 14, 2025): Extract 1D arrays from 2D meshgrids if needed
         # ROOT CAUSE: After commit e5ac926, cache loader returns 2D meshgrids (600, 600)
-        # but np.meshgrid() at line 2428 expects 1D input arrays (600,)
+        # but np.meshgrid() below expects 1D input arrays (600,)
         # Calling meshgrid on already-meshgridded data produces wrong structure!
         # This was breaking alpha parameter gradient computation.
         if t1.ndim == 2:
@@ -2529,41 +2693,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 t2 = np.array([])
                 logger.debug("Empty 2D t2 array converted to empty 1D array")
 
-        # Calculate total points (meshgrid creates n_phi × n_t1 × n_t2 points)
-        n_points = len(phi) * len(t1) * len(t2)
-
-        # Analyze angle distribution
-        stats = analyze_angle_distribution(phi)
-
-        # Decision logic (use configured max_imbalance_ratio)
-        # Override the imbalance check with configured value
-        should_stratify_auto, reason = should_use_stratification(
-            n_points=n_points,
-            n_angles=stats.n_angles,
-            per_angle_scaling=per_angle_scaling,
-            imbalance_ratio=stats.imbalance_ratio,
-        )
-
-        # Override with configuration if imbalance exceeds configured threshold
-        if stats.imbalance_ratio > max_imbalance_ratio:
-            # Extreme imbalance - use sequential optimization
-            logger.info(
-                f"Extreme angle imbalance detected ({stats.imbalance_ratio:.1f} > {max_imbalance_ratio:.1f})"
-            )
-            return UseSequentialOptimization(
-                data=data,
-                reason=f"Angle imbalance ratio ({stats.imbalance_ratio:.1f}) exceeds threshold ({max_imbalance_ratio:.1f})",
-            )
-
-        # Handle "auto" mode
-        if enabled == "auto" or (isinstance(enabled, str) and enabled.lower() == "auto"):
-            should_stratify = should_stratify_auto
-        else:
-            # enabled is True (force on)
-            should_stratify = True
-            reason = "Stratification forced via configuration (enabled=true)"
-
-        if not should_stratify:
+        if verdict != "apply":
             logger.info(f"Stratification skipped: {reason}")
             return data
 
@@ -2921,7 +3051,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Load bounds if not provided
         if bounds is None:
-            bounds = param_manager.get_parameter_bounds(base_param_names)
+            bounds = (config_lower_bounds, config_upper_bounds)
             logger.info("Loaded parameter bounds from config")
 
         if initial_params is not None:
@@ -3023,6 +3153,11 @@ class NLSQWrapper(NLSQAdapterBase):
                 solver_initial_params[:n_phi_total] = per_angle_contrast_override
             if per_angle_offset_override is not None:
                 solver_initial_params[n_phi_total : 2 * n_phi_total] = per_angle_offset_override
+            # A held slot keeps its bound value, whatever a per-angle initial says.
+            if bounds is not None and bounds[0].size == solver_initial_params.size:
+                solver_initial_params = np.where(
+                    bounds[0] == bounds[1], bounds[0], solver_initial_params
+                )
 
         param_lower_bounds = config_lower_bounds.copy()
         param_upper_bounds = config_upper_bounds.copy()
@@ -3980,6 +4115,9 @@ class NLSQWrapper(NLSQAdapterBase):
         resolved_physical: ResolvedPhysicalParameters | None = None,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets."""
+        from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
+
+        reject_held_scaling(resolved_physical, "hybrid streaming route")
         return fit_with_stratified_hybrid_streaming(
             stratified_data=stratified_data,
             per_angle_scaling=per_angle_scaling,

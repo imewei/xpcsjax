@@ -81,6 +81,7 @@ from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
     failed_fit_vector,
+    resolve_physical_for_direct_call,
     restore_by_mask_jax,
     restore_by_mask_numpy,
     strip_by_mask,
@@ -1422,6 +1423,11 @@ class NLSQAdapter(NLSQAdapterBase):
         if initial_params is None:
             raise ValueError("initial_params must be provided for NLSQAdapter.fit()")
 
+        if resolved_physical is None:  # a direct call: hold what fit_nlsq_jax would hold
+            resolved_physical = resolve_physical_for_direct_call(
+                config, analysis_mode, initial_params, bounds
+            )
+
         # Extract NLSQ settings from config
         nlsq_settings = self._extract_nlsq_settings(config)
 
@@ -1452,48 +1458,40 @@ class NLSQAdapter(NLSQAdapterBase):
         # function so the solver-facing closure keeps operating on a
         # full-length physical vector underneath. `resolved_physical=None`
         # (every caller not yet updated by this plan) is a complete no-op.
-        _phys_free_mask: np.ndarray | None = None
-        if resolved_physical is not None and not resolved_physical.free_mask.all():
+        _free_mask: np.ndarray | None = None  # over the whole vector, True where free
+        _x0_full = np.asarray(initial_params, dtype=np.float64)
+        if resolved_physical is not None:
             import jax.numpy as jnp
 
             n_physical = len(resolved_physical.physical_names)
-            _phys_free_mask = resolved_physical.free_mask
-            initial_params = np.concatenate(
-                [
-                    np.asarray(initial_params)[:-n_physical],
-                    strip_by_mask(np.asarray(initial_params)[-n_physical:], _phys_free_mask),
-                ]
-            )
-            # `n_params` (computed above from the pre-narrowing initial_params)
-            # follows the narrowed vector; the except block below rebuilds the
-            # full vector with `failed_fit_vector`.
-            n_params = len(initial_params)
-            bounds = (
-                np.concatenate(
-                    [
-                        np.asarray(bounds[0])[:-n_physical],
-                        strip_by_mask(np.asarray(bounds[0])[-n_physical:], _phys_free_mask),
-                    ]
-                ),
-                np.concatenate(
-                    [
-                        np.asarray(bounds[1])[:-n_physical],
-                        strip_by_mask(np.asarray(bounds[1])[-n_physical:], _phys_free_mask),
-                    ]
-                ),
-            )
-            _fixed_physical_full = resolved_physical.values_full
-            _base_model_func = model_func
-
-            def _stripped_model_func(x, *params):
-                n_prefix = len(params) - int(_phys_free_mask.sum())
-                full_physical = restore_by_mask_jax(
-                    jnp.asarray(params[n_prefix:]), _fixed_physical_full, _phys_free_mask
+            n_head = _x0_full.size - n_physical
+            head_free = np.ones(n_head, dtype=bool)
+            head_values = _x0_full[:n_head]
+            hold = resolved_physical.head_hold(n_head) if n_head > 0 else None
+            if hold is not None:  # equal contrast/offset bounds keep the bound value
+                head_free = hold[0]
+                head_values = np.where(head_free, head_values, hold[1])
+            if not (resolved_physical.free_mask.all() and head_free.all()):
+                _free_mask = np.concatenate([head_free, resolved_physical.free_mask])
+                _full_values = np.concatenate([head_values, resolved_physical.values_full])
+                _x0_full = _full_values.copy()
+                _x0_full[_free_mask] = np.asarray(initial_params, dtype=np.float64)[_free_mask]
+                initial_params = strip_by_mask(_x0_full, _free_mask)
+                # `n_params` (computed above from the pre-narrowing initial_params)
+                # follows the narrowed vector; the except block below rebuilds the
+                # full vector with `failed_fit_vector`.
+                n_params = len(initial_params)
+                bounds = (
+                    strip_by_mask(np.asarray(bounds[0]), _free_mask),
+                    strip_by_mask(np.asarray(bounds[1]), _free_mask),
                 )
-                full_params = (*params[:n_prefix], *[full_physical[i] for i in range(n_physical)])
-                return _base_model_func(x, *full_params)
+                _base_model_func = model_func
 
-            model_func = _stripped_model_func
+                def _stripped_model_func(x, *params):
+                    full_params = restore_by_mask_jax(jnp.asarray(params), _full_values, _free_mask)
+                    return _base_model_func(x, *[full_params[i] for i in range(_free_mask.size)])
+
+                model_func = _stripped_model_func
 
         # Select workflow
         workflow_config = self._select_workflow(n_data, n_params)
@@ -1612,28 +1610,13 @@ class NLSQAdapter(NLSQAdapterBase):
             # before any downstream code (which expects the full-length
             # vector) runs. Operates on the local popt/pcov only -- `result`
             # itself is never mutated.
-            if (
-                resolved_physical is not None
-                and _phys_free_mask is not None
-                and not _phys_free_mask.all()
-            ):
-                n_physical = len(resolved_physical.physical_names)
-                n_prefix = len(popt) - int(_phys_free_mask.sum())
-                info["n_fixed_params"] = int((~_phys_free_mask).sum())
-                popt = np.concatenate(
-                    [
-                        popt[:n_prefix],
-                        restore_by_mask_numpy(
-                            popt[n_prefix:], resolved_physical.values_full, _phys_free_mask
-                        ),
-                    ]
-                )
+            if _free_mask is not None:
+                info["n_fixed_params"] = int((~_free_mask).sum())
+                popt = restore_by_mask_numpy(popt, _full_values, _free_mask)
                 if pcov is not None:
-                    n_full = n_prefix + n_physical
+                    n_full = _free_mask.size
                     full_cov = np.zeros((n_full, n_full))
-                    free_idx = list(range(n_prefix)) + [
-                        n_prefix + i for i, free in enumerate(_phys_free_mask) if free
-                    ]
+                    free_idx = np.where(_free_mask)[0]
                     full_cov[np.ix_(free_idx, free_idx)] = pcov
                     pcov = full_cov
 
@@ -1641,9 +1624,7 @@ class NLSQAdapter(NLSQAdapterBase):
             logger.error("NLSQ optimization failed: %s", e)
             # Return failed result (T012, T017: include cache metadata)
             execution_time = time.time() - start_time
-            failed_params, failed_unc = failed_fit_vector(
-                initial_params, resolved_physical, stripped=_phys_free_mask is not None
-            )
+            failed_params, failed_unc = failed_fit_vector(_x0_full, resolved_physical)
             n_params = failed_params.size
             return OptimizationResult(
                 parameters=failed_params,

@@ -485,6 +485,69 @@ def fit_nlsq_jax(
     *,
     _skip_global_selection: bool = False,
     angle_idx: int = 0,
+    _varying_only: bool = False,
+) -> NLSQResult:
+    """Fit one angle; see :func:`_fit_nlsq_jax_varying` for the parameters.
+
+    ``result.parameters`` holds the varying physics parameters. When equal bounds
+    hold a physics parameter, the result lists all physics parameters in
+    ``ALL_PARAM_NAMES`` order instead: held entries carry the bound value, zero
+    uncertainty and a zero covariance row and column. ``_varying_only`` keeps the
+    varying layout for the sequential chain that aggregates these results.
+    """
+    result = _fit_nlsq_jax_varying(
+        model,
+        c2_data,
+        phi_angle,
+        config,
+        weights,
+        use_nlsq_library,
+        _skip_global_selection=_skip_global_selection,
+        angle_idx=angle_idx,
+    )
+    return result if _varying_only else _with_held_entries(result, model)
+
+
+def _with_held_entries(result: NLSQResult, model: HeterodyneModel) -> NLSQResult:
+    """Expand a varying-only single-angle result to every physics parameter when some are held."""
+    from xpcsjax.config.heterodyne_parameter_names import ALL_PARAM_NAMES
+
+    pm = model.param_manager
+    held = [n for n in ALL_PARAM_NAMES if pm.space.bounds[n][0] == pm.space.bounds[n][1]]
+    if not held:
+        return result
+    vary = np.asarray(pm.varying_indices, dtype=int)
+    n = len(ALL_PARAM_NAMES)
+    result.parameters = np.asarray(pm.expand_varying_to_full(np.asarray(result.parameters)))
+    unc = np.full(n, np.nan)
+    if result.uncertainties is not None:
+        unc[vary] = np.asarray(result.uncertainties, dtype=float)
+    cov = np.full((n, n), np.nan)
+    if result.covariance is not None:
+        cov[np.ix_(vary, vary)] = np.asarray(result.covariance, dtype=float)
+    held_idx = [ALL_PARAM_NAMES.index(name) for name in held]
+    unc[held_idx] = 0.0
+    cov[held_idx, :] = 0.0
+    cov[:, held_idx] = 0.0
+    result.uncertainties, result.covariance = unc, cov
+    if result.jacobian is not None:  # zero columns for the held slots
+        jac = np.zeros((np.asarray(result.jacobian).shape[0], n))
+        jac[:, vary] = np.asarray(result.jacobian)
+        result.jacobian = jac
+    result.parameter_names = list(ALL_PARAM_NAMES)
+    return result
+
+
+def _fit_nlsq_jax_varying(
+    model: HeterodyneModel,
+    c2_data: np.ndarray | jnp.ndarray,
+    phi_angle: float = 0.0,
+    config: NLSQConfig | None = None,
+    weights: np.ndarray | jnp.ndarray | None = None,
+    use_nlsq_library: bool = True,
+    *,
+    _skip_global_selection: bool = False,
+    angle_idx: int = 0,
 ) -> NLSQResult:
     """Fit heterodyne model to correlation data using NLSQ.
 
@@ -1013,6 +1076,13 @@ def fit_nlsq_multi_phi(
         # Keeping the table explicit makes the threshold semantics testable in
         # isolation — see tests/optimization/test_heterodyne_modes.py.
         effective_mode = _resolve_effective_mode(config, len(phi_angles))
+        if effective_mode == "constant" and model.param_manager.n_varying == 0:
+            raise ValueError(
+                "fixed_parameters/active_parameters/equal min and max bounds leave nothing "
+                "left to optimize: every physics parameter is fixed or excluded, and "
+                "per_angle_mode 'constant' also holds contrast and offset. Free at least "
+                "one physics parameter, or choose another per_angle_mode."
+            )
 
         # Global-escape gate. CMA-ES takes priority over multistart (matching the
         # per-angle ``_try_global_optimization`` ordering). ``escape_kind`` is
@@ -1156,6 +1226,7 @@ def fit_nlsq_multi_phi(
             config=config,
             weights=weights_i,
             angle_idx=i,
+            _varying_only=True,
         )
         result.metadata["phi_angle"] = float(phi)
         per_angle_results.append(result)
@@ -1648,6 +1719,9 @@ def _fit_joint_averaged_multi_phi(
     # n_total_params is the ACTUAL fitted-parameter count — used below to size
     # the NaN covariance / uncertainties arrays so they match `parameters`.
     n_total_params = int(joint_result.parameters.size)
+    # Slots held by equal bounds are not degrees of freedom (n_phi per held scaling
+    # parameter in the expanded constrained model).
+    _n_held = int((np.asarray(lb) == np.asarray(ub)).sum())
     # For the compressed averaged layout, popt is [c_avg, o_avg, physics]
     # (n_physics + 2), but the constrained model consumes the EXPANDED
     # 2*n_phi + n_physics scaling DOF. Use the expanded constrained-model DOF
@@ -1658,7 +1732,10 @@ def _fit_joint_averaged_multi_phi(
     from xpcsjax.optimization.nlsq.per_angle_mode import effective_constrained_dof
 
     _eff_dof = effective_constrained_dof("averaged", n_phi=n_phi, n_physical=n_physics_varying)
-    _dof_params = int(_eff_dof) if _eff_dof is not None else n_total_params
+    # Solver count (what the solver's covariance was scaled with) and reporting
+    # count (the expanded constrained model) stay separate, as on main.
+    _solver_params = n_total_params - _n_held
+    _dof_params = (int(_eff_dof) - _n_held * n_phi) if _eff_dof is not None else _solver_params
     # Noise-normalised reduced chi^2 (targets ~1.0). The raw
     # ``joint_result.reduced_chi_squared`` is SSR/N² — i.e. MSE ≪ 1 on
     # normalised C2 data (C2 ~ 1, residuals ~ 5%) — which is not an
@@ -1699,8 +1776,15 @@ def _fit_joint_averaged_multi_phi(
             uncertainties,
             n_rows_solver=int(data_only_residual.size) + int(n_penalty_rows),
             n_valid=n_valid,
-            n_params=int(n_total_params),
+            n_params=_solver_params,
         )
+
+    held_mask = np.asarray(lb) == np.asarray(ub)
+    if held_mask.any():  # a held slot is exact, whatever else is unknown
+        uncertainties = np.where(held_mask, 0.0, uncertainties)
+        covariance = np.array(covariance, dtype=np.float64)
+        covariance[held_mask, :] = 0.0
+        covariance[:, held_mask] = 0.0
 
     solve_success = bool(joint_result.success) and not floor_reverted
     # A kept global escape (or a warm-start kept over a failed search) has its
@@ -1812,7 +1896,7 @@ def _fit_joint_averaged_multi_phi(
         covariance_dof={
             "n_rows_solver": int(data_only_residual.size) + int(n_penalty_rows),
             "n_valid": n_valid,
-            "n_params": int(n_total_params),
+            "n_params": _solver_params,
         },
         # PHYSICS-FIRST layout: x0 = [physics | contrast, offset] (see above).
         # The marker disambiguates this legacy averaged path from the engine
@@ -2086,7 +2170,7 @@ def _fit_joint_cmaes_multi_phi(
             "cmaes",
             ssr_warm,
             _n_data_warm,
-            int(x_warm.size),
+            int(x_warm.size) - int((np.asarray(prob.lb) == np.asarray(prob.ub)).sum()),
             bool(warm.success),
             c2_data=c2_data,
         )
@@ -2171,7 +2255,7 @@ def _fit_joint_cmaes_multi_phi(
                 seed,
                 ssr_warm,
             )
-            return fit_with_cmaes(
+            return _fit_with_cmaes_held(
                 model_func=model_func,
                 xdata=np.arange(rdim, dtype=np.float64),
                 ydata=np.zeros(rdim, dtype=np.float64),
@@ -2472,6 +2556,57 @@ def _fit_joint_multistart(
 # ---------------------------------------------------------------------------
 
 
+def _fit_with_cmaes_held(
+    *,
+    model_func: Any,
+    xdata: np.ndarray,
+    ydata: np.ndarray,
+    p0: np.ndarray,
+    bounds: tuple[np.ndarray, np.ndarray],
+    sigma: Any,
+    config: Any,
+) -> Any:
+    """:func:`fit_with_cmaes` that holds the slots whose bounds are equal.
+
+    CMA-ES needs a positive width on every dimension, so the held slots leave the search
+    vector and the model sees them at the bound value; the result is expanded back with
+    zero covariance rows and columns at the held slots.
+    """
+    assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
+    lb, ub = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
+    held = lb == ub
+    if not held.any():
+        return fit_with_cmaes(
+            model_func=model_func, xdata=xdata, ydata=ydata, p0=p0, bounds=bounds,
+            sigma=sigma, config=config,
+        )  # fmt: skip
+    idx = np.flatnonzero(~held)
+    full = np.where(held, lb, np.asarray(p0, dtype=np.float64))
+
+    def reduced_model(_x: np.ndarray, *params: Any) -> Any:
+        x_full = jnp.asarray(full).at[idx].set(jnp.stack(params).astype(jnp.float64))
+        return model_func(_x, *[x_full[i] for i in range(full.size)])
+
+    res = fit_with_cmaes(
+        model_func=reduced_model,
+        xdata=xdata,
+        ydata=ydata,
+        p0=full[idx],
+        bounds=(lb[idx], ub[idx]),
+        sigma=sigma,
+        config=config,
+    )
+    if res.parameters is not None:
+        params = full.copy()
+        params[idx] = np.asarray(res.parameters, dtype=np.float64)
+        res.parameters = params
+    if res.covariance is not None:
+        cov = np.zeros((full.size, full.size))
+        cov[np.ix_(idx, idx)] = np.asarray(res.covariance, dtype=np.float64)
+        res.covariance = cov
+    return res
+
+
 def _solve_residual_nlsq(
     residual_fn: Any,
     x0: np.ndarray,
@@ -2568,7 +2703,7 @@ def _cmaes_joint_candidate(
         max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
     )
     assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
-    cres = fit_with_cmaes(
+    cres = _fit_with_cmaes_held(
         model_func=model_func,
         xdata=np.arange(rdim, dtype=np.float64),
         ydata=np.zeros(rdim, dtype=np.float64),
@@ -2878,7 +3013,7 @@ def _apply_global_escape(
         # zero-weight rows stay in the residual but are not observations
         # empty only for callers without data: every residual row is then observed
         multistart_data["n_contributing_rows"] if multistart_data else int(_r_warm.size),
-        int(x_warm.size),
+        int(x_warm.size) - int((np.asarray(lb) == np.asarray(ub)).sum()),  # held slots are not DOF
         warm_success,
         c2_data=multistart_data.get("c2"),
     )
@@ -3574,6 +3709,10 @@ def _fit_joint_multi_phi(
         x0 = prob.x0
     lb = prob.lb
     ub = prob.ub
+    # Equal bounds hold a slot: every candidate vector (the seed, the floor
+    # fallback and the solver's answer) carries the bound value.
+    held_mask = np.asarray(lb) == np.asarray(ub)
+    x0 = np.where(held_mask, lb, x0)
 
     # Run optimization via NLSQAdapter (primary) with NLSQWrapper fallback.
     # max_nfev is multiplied by n_phi here because the joint multi-angle solve
@@ -3675,12 +3814,15 @@ def _fit_joint_multi_phi(
     # finalized SSR 8737 after discarding a 6796 Stage-1 point).
     base_residual_fn = prob.meta["base_residual_fn"]
 
-    solved_params = np.asarray(joint_result.parameters, dtype=np.float64)
+    solved_params = np.where(held_mask, lb, np.asarray(joint_result.parameters, dtype=np.float64))
+    floor_x0 = prob.meta.get("floor_fallback_x0")
+    if floor_x0 is not None:
+        floor_x0 = np.where(held_mask, lb, np.asarray(floor_x0, dtype=np.float64))
     final_params, reverted = _apply_joint_keep_better_floor(
         base_residual_fn,
         x0,
         solved_params,
-        floor_fallback_x0=prob.meta.get("floor_fallback_x0"),
+        floor_fallback_x0=floor_x0,
         warm_start_probe=warm_start_probe,
         mode_label="individual mode",
     )
@@ -3817,6 +3959,11 @@ def _build_joint_result(
     final_residual = np.asarray(joint_residual_fn(fitted_params_full))
     total_ssr_with_penalty = float(np.sum(final_residual**2))
     n_total_params = int(fitted_params_full.size)
+    # Slots held by equal bounds are not degrees of freedom.
+    # The mask comes from the problem's bounds, not from a solver result, so it
+    # survives a reverted floor and a global escape.
+    held_mask = np.asarray(prob.lb) == np.asarray(prob.ub)
+    n_dof_params = n_total_params - int(held_mask.sum())
     # Noise-normalised reduced chi^2 (targets ~1.0); see the averaged path for
     # the rationale. Only ``reduced_chi_squared`` changes — ``chi_squared``
     # (= ssr) and ``chi2_per_angle`` are untouched, preserving SSR conservation.
@@ -3831,7 +3978,7 @@ def _build_joint_result(
         ssr=ssr,
         c2_data=c2_data,
         n_data_valid=n_valid,
-        n_params=n_total_params,
+        n_params=n_dof_params,
         n_rows=int(data_only_residual.size),
     )
 
@@ -3854,8 +4001,13 @@ def _build_joint_result(
             uncertainties,
             n_rows_solver=int(data_only_residual.size) + int(n_penalty_rows),
             n_valid=n_valid,
-            n_params=int(prob.x0.size),
+            n_params=n_dof_params,
         )
+    if held_mask.any():  # a held slot is exact: zero variance, whatever else is unknown
+        uncertainties = np.where(held_mask, 0.0, uncertainties)
+        covariance = np.array(covariance, dtype=np.float64)
+        covariance[held_mask, :] = 0.0
+        covariance[:, held_mask] = 0.0
 
     # When no NLSQ result backs this assembly, the verdict depends on WHY
     # ``joint_result`` is None. A kept GLOBAL ESCAPE returns a pre-accepted
@@ -3996,7 +4148,7 @@ def _build_joint_result(
         covariance_dof={
             "n_rows_solver": int(data_only_residual.size) + int(n_penalty_rows),
             "n_valid": n_valid,
-            "n_params": int(n_total_params),
+            "n_params": n_dof_params,
         },
         contrast_per_angle_fitted=np.asarray(fitted_contrast, dtype=np.float64),
         offset_per_angle_fitted=np.asarray(fitted_offset, dtype=np.float64),

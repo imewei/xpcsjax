@@ -190,6 +190,35 @@ class NLSQTimeAxisError(NLSQOptimizationError):
     """
 
 
+class NLSQHeldScalingNotSupportedError(NLSQOptimizationError):
+    """Equal min/max bounds on contrast or offset reach a route that cannot hold the value.
+
+    Equal bounds hold a parameter at that value on every route but two: the hybrid
+    streaming route and the stratified least-squares route (>= 1M points). Those do not
+    strip a scaling slot from their solve yet, and fitting the slot instead would break the
+    hold silently. Raised before the route's own preparation. Not a ``ValueError`` or
+    ``RuntimeError``, so no fallback handler turns it into another route or a failed
+    result.
+
+    Attributes
+    ----------
+    names : list of str
+        The held scaling parameters (``contrast`` and/or ``offset``).
+    route : str
+        The route that cannot hold them.
+    """
+
+    def __init__(self, names: list[str], route: str):
+        super().__init__(
+            f"Equal min/max bounds on {names} hold the scaling value, which the {route} cannot "
+            "do yet. Give the parameter a range, or fit with a dataset small enough for "
+            "another route.",
+            {"names": names, "route": route},
+        )
+        self.names = list(names)
+        self.route = route
+
+
 class EngineRouteDeclined(NotImplementedError):  # noqa: N818 - a routing signal, not an error
     """The two_component engine route deliberately does not handle this fit.
 

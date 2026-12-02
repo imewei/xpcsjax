@@ -287,8 +287,27 @@ Equal bounds
     is ignored), it is not counted and its uncertainty is zero. A
     ``fixed_parameters`` entry for it must give the same value. In
     ``two_component`` such a parameter cannot be a parent or a child in
-    ``tied_parameters``. This applies to physical parameters only, not to
-    ``contrast`` / ``offset``.
+    ``tied_parameters``.
+
+    ``contrast`` and ``offset`` follow the same rule: equal bounds hold the value
+    in every ``per_angle_mode`` (``constant`` freezes the scaling at it), the held
+    scaling is not counted as a degree of freedom, and its uncertainty is zero.
+    With one scaling value per angle, each slot whose bounds are equal is held and
+    the others stay free. In ``laminar_flow`` and the static modes the held value
+    is in ``result.parameters``; in ``two_component`` ``constant`` mode the frozen
+    scaling is in ``nlsq_diagnostics["contrast_per_angle_fixed"]`` and
+    ``["offset_per_angle_fixed"]``, not in ``result.parameters``. The in-memory,
+    out-of-core, sequential, CMA-ES and multistart routes hold it, and so does
+    ``NLSQAdapter.fit``. **Known limit (not yet supported):** the hybrid-streaming
+    route and the >= 1M-point stratified least-squares route do not hold a scaling
+    value yet, so they raise ``NLSQHeldScalingNotSupportedError``
+    (``xpcsjax.optimization.exceptions``) before the route's own preparation; give
+    the parameter a range for such a dataset.
+    ``fixed_parameters`` still takes physical parameters only.
+
+    Calling ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` directly applies the same
+    rules as ``fit_nlsq_jax``, including ``fixed_parameters`` / ``active_parameters``
+    and their name validation.
 
 Both keys are **physical-parameter-only** and validated at fit time:
 

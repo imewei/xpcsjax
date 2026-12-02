@@ -1,0 +1,451 @@
+"""#105: equal bounds hold a physical parameter when the solver classes are called directly.
+
+``fit_nlsq_jax`` resolves the held parameters and hands them to the solver classes. A
+caller that uses ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` itself must get the same rule.
+"""
+
+import copy
+import logging
+
+import numpy as np
+import pytest
+
+from tests.optimization import test_fixed_parameters_integration as base
+from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
+from xpcsjax.config import ConfigManager
+from xpcsjax.config.heterodyne_parameter_manager import (
+    ParameterManager as HeterodyneParameterManager,
+)
+from xpcsjax.config.heterodyne_parameter_space import ALL_PARAM_NAMES
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
+from xpcsjax.optimization.nlsq.core import (
+    _get_param_names,
+    _load_initial_params_from_config,
+    _normalize_data_to_object,
+)
+from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
+
+_MODE = "static_anisotropic"
+_HELD = -1.0  # differs from the starting value -1.2
+_N_PHYSICAL = 3  # D0, alpha, D_offset
+_HELD_CONTRAST = 0.28  # near the simulated 0.3, so every per-angle fit still converges
+
+
+def _force_out_of_core(monkeypatch):
+    decision = StrategyDecision(NLSQStrategy.OUT_OF_CORE, 0.001, 0.0, 1.0, "forced")
+    monkeypatch.setattr(wrapper_module, "select_nlsq_strategy", lambda *a, **k: decision)
+
+
+_ROUTES = {
+    # route: (angles, extra optimization settings)
+    "adapter": (2, None),
+    "standard": (2, None),
+    "out_of_core": (2, None),
+    "sequential": (1, {"stratification": {"force_sequential_fallback": True}}),
+}
+
+
+def _direct_fit(route, monkeypatch, *, held, omit_bounds=False, dense_seed=False, free=False):
+    """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``.
+
+    ``free`` holds nothing at all. ``dense_seed`` starts from
+    ``[contrast x 2 | offset x 2 | physics]`` on two angles.
+    """
+    n_phi, extra = _ROUTES[route]
+    if dense_seed:
+        n_phi = 2
+    optimization = {"max_iterations": 3, **(extra or {})}
+    config = ConfigManager(
+        config_override=base._config(
+            _MODE,
+            fixed_parameters=None if held or free else {"alpha": _HELD},
+            extra_top={"optimization": optimization},
+        )
+    )
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=n_phi)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    x0 = np.array([initial[name] for name in names])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
+    if held:
+        lower[names.index("alpha")] = upper[names.index("alpha")] = _HELD
+    if dense_seed:
+        x0, lower, upper = (
+            np.concatenate([np.repeat(v[:2], 2), v[2:]]) for v in (x0, lower, upper)
+        )
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    if route == "out_of_core":
+        _force_out_of_core(monkeypatch)
+    solver = NLSQAdapter() if route == "adapter" else NLSQWrapper(enable_recovery=False)
+    return solver.fit(
+        obj,
+        config,
+        x0,
+        None if omit_bounds else (lower, upper),
+        analysis_mode=_MODE,
+        per_angle_scaling_initial=scaling,
+    )
+
+
+@pytest.mark.parametrize("route", ["standard", "out_of_core", "sequential"])
+def test_direct_call_without_bounds_holds_a_configured_fixed_parameter(route, monkeypatch):
+    # The config's nominal alpha bounds are unequal; only fixed_parameters holds it.
+    result = _direct_fit(route, monkeypatch, held=False, omit_bounds=True)
+
+    index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
+    assert result.convergence_status != "failed"
+    assert result.parameters[index] == _HELD
+    assert result.uncertainties[index] == 0.0
+
+
+def test_direct_call_with_a_dense_seed_and_no_bounds_holds_a_configured_fixed_parameter(
+    monkeypatch,
+):
+    # Sequential only: a dense seed on the standard path does not converge even with explicit
+    # bounds (rank-deficient Jacobian), so it says nothing about the omitted bounds.
+    result = _direct_fit("sequential", monkeypatch, held=False, omit_bounds=True, dense_seed=True)
+
+    index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
+    assert len(result.parameters) == 2 * 2 + _N_PHYSICAL
+    assert result.convergence_status != "failed"
+    assert result.parameters[index] == _HELD
+    assert result.uncertainties[index] == 0.0
+
+
+@pytest.mark.parametrize("route", list(_ROUTES))
+def test_direct_call_with_equal_bounds_holds_the_parameter(route, monkeypatch):
+    held = _direct_fit(route, monkeypatch, held=True)
+    fixed = _direct_fit(route, monkeypatch, held=False)
+
+    index = len(held.parameters) - _N_PHYSICAL + 1  # alpha
+    assert held.convergence_status != "failed"
+    assert held.parameters[index] == _HELD
+    assert held.uncertainties[index] == 0.0
+    # A held value is not a degree of freedom: the fit matches the one that lists
+    # the parameter as fixed, reduced chi-squared included.
+    np.testing.assert_allclose(held.parameters, fixed.parameters, rtol=1e-9)
+    np.testing.assert_allclose(held.reduced_chi_squared, fixed.reduced_chi_squared, rtol=1e-9)
+
+
+# --- two_component parameter manager ------------------------------------------
+
+_HELD_D0 = 9000.0  # differs from the fixture's starting value
+
+
+def _manager():
+    cfg, _ = make_cfgmgr_and_data(n_phi=2, n_t=12)
+    return HeterodyneParameterManager.from_config(copy.deepcopy(cfg.config))
+
+
+def test_set_bounds_with_equal_bounds_holds_the_parameter():
+    pm = _manager()
+    n_varying = pm.n_varying
+
+    pm.set_bounds("D0_ref", _HELD_D0, _HELD_D0)
+
+    assert "D0_ref" not in pm.varying_names
+    assert pm.n_varying == n_varying - 1
+    assert pm.get_parameter_dict()["D0_ref"] == _HELD_D0
+    assert pm.get_full_values()[ALL_PARAM_NAMES.index("D0_ref")] == _HELD_D0
+    assert len(pm.get_initial_values()) == len(pm.get_bounds()[0]) == n_varying - 1
+
+
+@pytest.mark.parametrize(
+    "tie", [{"D0_sample": "D0_ref"}, {"D0_ref": "D0_sample"}], ids=["parent", "child"]
+)
+def test_set_bounds_with_equal_bounds_on_a_tied_parameter_is_rejected(tie):
+    cfg, _ = make_cfgmgr_and_data(n_phi=2, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    raw.setdefault("initial_parameters", {})["tied_parameters"] = tie
+    pm = HeterodyneParameterManager.from_config(raw)
+
+    with pytest.raises(ValueError, match="D0_ref"):
+        pm.set_bounds("D0_ref", _HELD_D0, _HELD_D0)
+
+
+def test_reseed_keeps_a_parameter_held_by_equal_bounds(caplog):
+    pm = _manager()
+    pm.set_bounds("D0_ref", _HELD_D0, _HELD_D0)
+    full = np.array(pm.get_full_values())
+    full[ALL_PARAM_NAMES.index("D0_ref")] = 1234.0
+
+    with caplog.at_level("WARNING"):
+        pm.reseed_initial_values(full)
+
+    assert pm.get_parameter_dict()["D0_ref"] == _HELD_D0
+    assert pm.get_full_values()[ALL_PARAM_NAMES.index("D0_ref")] == _HELD_D0
+    # The warning names the parameter, the value it keeps and the value it ignored.
+    assert any("D0_ref" in m and f"{_HELD_D0:g}" in m and "1234" in m for m in caplog.messages), (
+        caplog.messages
+    )
+    # The other parameters still take the new starting point.
+    pm.reseed_initial_values({"D0_sample": 4321.0})
+    assert pm.get_parameter_dict()["D0_sample"] == 4321.0
+
+
+@pytest.mark.parametrize("solver", [NLSQAdapter, NLSQWrapper], ids=["adapter", "wrapper"])
+def test_direct_call_holds_a_scaling_value(solver):
+    config = ConfigManager(
+        config_override=base._config(_MODE, extra_top={"optimization": {"max_iterations": 3}})
+    )
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=2)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    x0 = np.array([initial[name] for name in names])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
+    lower[0] = upper[0] = _HELD_CONTRAST  # contrast
+    x0[0] = 0.3  # the start differs from the held value
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+
+    result = solver().fit(
+        obj, config, x0, (lower, upper), analysis_mode=_MODE, per_angle_scaling_initial=scaling
+    )
+
+    assert result.convergence_status != "failed"
+    # The adapter reports the compact [contrast, offset | physics]; the wrapper the dense head.
+    n_contrast = 1 if solver is NLSQAdapter else 2
+    assert np.all(result.parameters[:n_contrast] == _HELD_CONTRAST)
+    assert np.all(result.uncertainties[:n_contrast] == 0.0)
+    assert np.all(np.isfinite(result.parameters))
+
+
+# --- direct two_component calls (#105 issue comments) -------------------------
+
+
+def _held_model(n_phi=3, hold=("D0_ref",), all_physics=False):
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+
+    model, c2, phi = make_synthetic_two_component(n_phi=n_phi, n_t=12)
+    names = list(ALL_PARAM_NAMES) if all_physics else list(hold)
+    for name in names:
+        value = float(model.param_manager.get_parameter_dict()[name])
+        model.param_manager.set_bounds(name, value, value)
+    return model, c2, phi
+
+
+def test_direct_all_held_constant_fit_names_the_problem():
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_multi_phi
+
+    model, c2, phi = _held_model(all_physics=True)
+    config = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": "constant"})
+
+    with pytest.raises(ValueError, match="nothing left to optimize"):
+        fit_nlsq_multi_phi(model, c2, phi, config)
+
+
+@pytest.mark.parametrize("failing", [False, True], ids=["success", "failure"])
+def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(failing, monkeypatch):
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_jax
+
+    model, c2, phi = _held_model(n_phi=1, hold=("D0_ref",))
+    held_value = float(model.param_manager.get_parameter_dict()["D0_ref"])
+    index = ALL_PARAM_NAMES.index("D0_ref")
+    config = NLSQConfig.from_dict({"analysis_mode": "two_component", "max_iterations": 3})
+    if failing:
+        # Both solvers fail, so the fallback cannot supply a result.
+        for solver in ("NLSQAdapter.fit_jax", "NLSQAdapter.fit", "NLSQWrapper.fit"):
+            monkeypatch.setattr(
+                f"xpcsjax.optimization.nlsq.heterodyne_adapter.{solver}",
+                lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+            )
+
+    result = fit_nlsq_jax(model, c2[0], float(phi[0]), config)
+
+    params = np.asarray(result.parameters)
+    assert params.size >= len(ALL_PARAM_NAMES)
+    assert params[index] == held_value
+    assert np.asarray(result.uncertainties)[index] == 0.0
+    if failing:
+        assert not result.success
+    else:
+        assert result.success
+        # Every per-parameter field is in the full layout, the Jacobian included.
+        assert result.jacobian is None or result.jacobian.shape[1] == len(ALL_PARAM_NAMES)
+        if result.jacobian is not None:
+            assert np.all(result.jacobian[:, index] == 0.0)
+
+
+def test_full_vector_result_expands_the_jacobian_columns():
+    from xpcsjax.optimization.nlsq.heterodyne_core import _with_held_entries
+    from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
+
+    model, _, _ = _held_model(n_phi=1, hold=("D0_ref",))
+    pm = model.param_manager
+    n_vary = pm.n_varying
+    result = NLSQResult(
+        parameters=np.asarray(pm.get_initial_values()),
+        parameter_names=list(pm.varying_names),
+        success=True,
+        message="ok",
+        jacobian=np.ones((5, n_vary)),
+    )
+
+    full = _with_held_entries(result, model)
+
+    assert full.jacobian.shape == (5, len(ALL_PARAM_NAMES))
+    assert np.all(full.jacobian[:, ALL_PARAM_NAMES.index("D0_ref")] == 0.0)
+    assert full.jacobian.sum() == 5 * n_vary
+
+
+# --- direct calls with a scaling hold: dense layouts and bounds=None ----------------
+
+
+def _scaling_fit(route, monkeypatch, *, dense, bounds_given, held_slots=(0,)):
+    """Direct ``NLSQWrapper.fit`` with contrast slots held by equal bounds.
+
+    ``dense`` uses the ``[c0, c1 | o0, o1 | physics]`` layout and holds ``held_slots`` of the
+    contrast block (a mixed hold when one slot stays free); otherwise the compact layout
+    holds the single contrast. ``bounds_given=False`` passes ``bounds=None`` and relies on
+    the configured bounds.
+    """
+    n_phi = 2
+    top = {
+        "optimization": {
+            "max_iterations": 3,
+            **(
+                {"stratification": {"force_sequential_fallback": True}}
+                if route == "sequential"
+                else {}
+            ),
+        }
+    }
+    if not dense:
+        top["parameter_space"] = {
+            "bounds": [{"name": "contrast", "min": _HELD_CONTRAST, "max": _HELD_CONTRAST}]
+        }
+    config = ConfigManager(config_override=base._config(_MODE, extra_top=top))
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=n_phi)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    names = _get_param_names(_MODE)
+    physical = np.array([initial[name] for name in names[2:]])
+    p_lo, p_hi = np.array([100.0, -2.0, -100.0]), np.array([1e5, 2.0, 100.0])
+    p_lo = np.array([-1e4, -2.0, -1e5])
+    p_hi = np.array([1e5, 2.0, 1e5])
+    if dense:
+        x0 = np.concatenate([[0.3] * n_phi, [0.8] * n_phi, physical])
+        lower = np.concatenate([[0.0] * n_phi, [0.5] * n_phi, p_lo])
+        upper = np.concatenate([[1.0] * n_phi, [1.5] * n_phi, p_hi])
+        for slot in held_slots:
+            x0[slot] = lower[slot] = upper[slot] = _HELD_CONTRAST
+    else:
+        x0 = np.concatenate([[_HELD_CONTRAST, 0.8], physical])
+        lower = np.concatenate([[_HELD_CONTRAST, 0.5], p_lo])
+        upper = np.concatenate([[_HELD_CONTRAST, 1.5], p_hi])
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    if route == "out_of_core":
+        _force_out_of_core(monkeypatch)
+    return NLSQWrapper(enable_recovery=False).fit(
+        obj,
+        config,
+        x0,
+        (lower, upper) if bounds_given else None,
+        analysis_mode=_MODE,
+        per_angle_scaling_initial=scaling,
+    )
+
+
+@pytest.mark.parametrize("route", ["sequential", "out_of_core"])
+@pytest.mark.parametrize("held_slots", [(0,), (1,), (0, 1)], ids=["first", "second", "both"])
+def test_dense_scaling_head_holds_exactly_the_equal_bounds_slots(route, held_slots, monkeypatch):
+    result = _scaling_fit(route, monkeypatch, dense=True, bounds_given=True, held_slots=held_slots)
+
+    contrast = np.asarray(result.parameters)[:2]
+    unc = np.asarray(result.uncertainties)[:2]
+    for slot in range(2):
+        if slot in held_slots:
+            assert contrast[slot] == _HELD_CONTRAST
+            assert unc[slot] == 0.0
+        else:
+            assert contrast[slot] != _HELD_CONTRAST  # a free slot is not mistaken for a held one
+    assert np.all(np.isfinite(np.asarray(result.parameters)))
+
+
+@pytest.mark.parametrize("route", ["sequential", "out_of_core"])
+def test_bounds_none_uses_the_configured_equal_bounds(route, monkeypatch):
+    result = _scaling_fit(route, monkeypatch, dense=False, bounds_given=False)
+
+    contrast = np.asarray(result.parameters)[:2]
+    assert np.all(contrast == _HELD_CONTRAST)
+    assert np.all(np.asarray(result.uncertainties)[:2] == 0.0)
+
+
+# --- the direct-call behaviour change, pinned on purpose ----------------------------
+
+
+def _direct_wrapper_call(**config_kwargs):
+    config = ConfigManager(
+        config_override=base._config(
+            _MODE, extra_top={"optimization": {"max_iterations": 3}}, **config_kwargs
+        )
+    )
+    data = base._synthetic_data(_MODE, n_t=10, n_phi=2)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, data)
+    x0 = np.array([initial[name] for name in _get_param_names(_MODE)])
+    lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
+    upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
+    obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
+    return NLSQWrapper(enable_recovery=False).fit(
+        obj, config, x0, (lower, upper), analysis_mode=_MODE, per_angle_scaling_initial=scaling
+    )
+
+
+def test_direct_call_now_honours_active_parameters():
+    # Before #105 a direct caller fitted every parameter whatever the config listed.
+    result = _direct_wrapper_call(active_parameters=["D0", "alpha"])
+
+    d_offset = len(result.parameters) - _N_PHYSICAL + 2
+    assert result.parameters[d_offset] == 50.0  # the initial value, not fitted
+    assert result.uncertainties[d_offset] == 0.0
+
+
+def test_direct_call_now_validates_the_fixed_parameter_names():
+    # #100's validation runs on a direct call too: a typo no longer passes silently.
+    with pytest.raises(ValueError, match="D0_typo"):
+        _direct_wrapper_call(fixed_parameters={"D0_typo": 1.0})
+
+
+# --- dense per-angle seed on the standard direct route -------------------------
+
+
+class _SolverBoundaryError(Exception):
+    """Stops the fit once the standard solver has been handed its inputs."""
+
+
+def _standard_solver_inputs(monkeypatch, *, held, free=False):
+    seen = {}
+
+    def spy(self, **kwargs):
+        seen["x0"] = np.asarray(kwargs["validated_params"])
+        seen["bounds"] = kwargs["nlsq_bounds"]
+        raise _SolverBoundaryError
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
+    with pytest.raises(_SolverBoundaryError):
+        _direct_fit("standard", monkeypatch, held=held, dense_seed=True, free=free)
+    return seen
+
+
+def test_standard_route_hands_a_dense_seed_to_the_solver_unchanged(monkeypatch):
+    # No hold at all: pins the compact-only expansion that main also has (see the follow-up
+    # issue). When the dense seed is supported this assertion becomes len(x0) == 7.
+    seen = _standard_solver_inputs(monkeypatch, held=False, free=True)
+    # [c0, c1, o0, o1, D0, alpha, D_offset] is read as compact: c1 becomes the offset seed.
+    assert seen["x0"].size == 2 * 2 + (2 + 2 + _N_PHYSICAL - 2)
+    assert seen["bounds"][0].size == seen["x0"].size
+
+
+def test_standard_route_rejects_a_dense_seed_when_a_parameter_is_held(monkeypatch):
+    # With a hold the double expansion would reduce a misread vector; refuse instead.
+    monkeypatch.setattr(
+        NLSQWrapper,
+        "_execute_optimization_with_fallback",
+        lambda self, **kw: pytest.fail("the solver must not be reached"),
+    )
+    with pytest.raises(ValueError, match="dense per-angle vector is not supported"):
+        _direct_fit("standard", monkeypatch, held=True, dense_seed=True)

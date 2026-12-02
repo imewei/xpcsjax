@@ -25,6 +25,9 @@ class _StubParamManager:
     def get_bounds(self):
         return (np.array([100.0, -2.0]), np.array([50000.0, 2.0]))
 
+    def get_bounds_as_tuples(self, names):
+        return [(0.0, 1.0) for _ in names]
+
     def get_initial_values(self):
         return self._initial.copy()
 

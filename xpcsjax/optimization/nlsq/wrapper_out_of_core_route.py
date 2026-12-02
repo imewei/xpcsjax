@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.nlsq.parameter_utils import zero_fixed_uncertainties
 from xpcsjax.optimization.nlsq.result_helpers import (
     _info_cov_placeholder,
     _laminar_anti_degeneracy_block,
@@ -119,12 +120,7 @@ def run_out_of_core_route(
     # (out_of_core.py's masked pcov build never writes a nonzero value
     # there); keep the reported uncertainty exactly 0.0 there even on a
     # placeholder (NaN) covariance.
-    if resolved_physical is not None and not resolved_physical.free_mask.all():
-        n_physical = len(resolved_physical.physical_names)
-        uncertainties = np.array(uncertainties, dtype=float)
-        for i, free in enumerate(resolved_physical.free_mask):
-            if not free:
-                uncertainties[-n_physical + i] = 0.0
+    uncertainties = zero_fixed_uncertainties(uncertainties, resolved_physical)
 
     return OptimizationResult(
         parameters=popt,

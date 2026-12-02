@@ -463,6 +463,19 @@ class HeterodyneParameterManager:
             Either an array of shape ``(14,)`` or a dict keyed by parameter
             name.
         """
+        # Equal bounds hold a parameter at that value (as in from_config), so a
+        # new starting point cannot move it.
+        held = [n for n in ALL_PARAM_NAMES if self.space.bounds[n][0] == self.space.bounds[n][1]]
+        if held:
+            values = params if isinstance(params, dict) else self.space.array_to_dict(params)
+            moved = [n for n in held if n in values and values[n] != self.space.values[n]]
+            if moved:
+                logger.warning(
+                    "reseed_initial_values: %s have equal min/max bounds, which hold them; "
+                    "keeping the held values (ignored new value).",
+                    {n: f"kept {self.space.values[n]:g}, ignored {values[n]:g}" for n in moved},
+                )
+            params = {k: v for k, v in values.items() if k not in held}
         self.update_values(params)
         self._initial_values_snapshot = copy.deepcopy(self.space.values)
 
@@ -536,12 +549,28 @@ class HeterodyneParameterManager:
         Raises
         ------
         ValueError
-            If ``name`` is not a known parameter, or if ``lower > upper``.
+            If ``name`` is not a known parameter, if ``lower > upper``, or if equal
+            bounds would fix a tied parameter.
+
+        Notes
+        -----
+        Equal bounds on a physics parameter hold it at that value: it stops
+        varying and takes the bound value.
         """
         if name not in ALL_PARAM_NAMES_WITH_SCALING:
             raise ValueError(f"Unknown parameter: {name}")
         if lower > upper:
             raise ValueError(f"Inverted bound for {name!r}: lower={lower} > upper={upper}")
+        if lower == upper and name in ALL_PARAM_NAMES:
+            # Equal bounds hold a physics parameter at that value, as from_config does.
+            if name in self.space.tied:
+                raise ValueError(
+                    f"set_bounds: '{name}' is a tied child (tied to '{self.space.tied[name]}'); "
+                    "equal min/max bounds would fix it. Give it a range, or remove the tie."
+                )
+            self.set_vary(name, False)  # rejects a tied parent
+            self.update_values({name: lower})
+            self._initial_values_snapshot[name] = lower
         self.space.bounds[name] = (lower, upper)
         # Update the local default_bounds mirror and flush cache
         if name in self._default_bounds:

@@ -302,6 +302,18 @@ def fit_with_stratified_least_squares(
     diagnostic (monitor-on vs monitor-off is bit-identical). L5 shear weighting
     applies to ``laminar_flow`` only.
     """
+    from xpcsjax.optimization.nlsq.parameter_utils import (
+        reject_held_scaling,
+        reject_held_scaling_in_bounds,
+    )
+
+    reject_held_scaling(resolved_physical, "stratified least-squares route (>= 1M points)")
+    reject_held_scaling_in_bounds(
+        bounds,
+        len(initial_params),
+        len(physical_param_names),
+        "stratified least-squares route (>= 1M points)",
+    )
     log.info("=" * 80)
     log.info("STRATIFIED LEAST-SQUARES OPTIMIZATION")
     log.info("Using NLSQ's least_squares() with angle-stratified chunks")

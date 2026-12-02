@@ -38,7 +38,7 @@ def test_constant_mode_dispatches_to_constant_fit() -> None:
     # Use a stub model — dispatch test doesn't run the fit body, just verifies
     # the dispatch reaches the right function.
     class _StubModel:
-        pass
+        param_manager = type("_PM", (), {"n_varying": 1})()
 
     model = _StubModel()
     c2 = np.zeros((2, 8, 8))

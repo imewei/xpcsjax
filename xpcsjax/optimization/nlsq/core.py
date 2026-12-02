@@ -482,6 +482,8 @@ def fit_nlsq_jax(
             values_full=np.asarray(x0)[physical_idx],
             lower_full=np.asarray(lower_bounds)[physical_idx],
             upper_full=np.asarray(upper_bounds)[physical_idx],
+            scaling_lower=np.asarray(lower_bounds)[:2],
+            scaling_upper=np.asarray(upper_bounds)[:2],
         )
 
     # Convert data dict to object if needed (NLSQWrapper expects object attributes)
@@ -1670,6 +1672,9 @@ def fit_nlsq_multistart(
             values_full=physical_values_full,
             lower_full=lower_bounds[-n_physical:],
             upper_full=upper_bounds[-n_physical:],
+            # Equal contrast/offset bounds are held by every single start's fit.
+            scaling_lower=bounds_array[:2, 0],
+            scaling_upper=bounds_array[:2, 1],
         )
         if not resolved_physical.free_mask.all():
             phys_free_mask = resolved_physical.free_mask
@@ -1765,6 +1770,17 @@ def fit_nlsq_multistart(
 
     result.resolved_physical = resolved_physical
     return result
+
+
+def _cmaes_live_vector(
+    x0: np.ndarray, full_values: np.ndarray | None, free_mask: np.ndarray | None
+) -> np.ndarray:
+    """Return the vector a failed CMA-ES run reports: the live ``x0``, held slots put back."""
+    if free_mask is None or full_values is None:
+        return x0
+    from xpcsjax.optimization.nlsq.parameter_utils import restore_by_mask_numpy
+
+    return restore_by_mask_numpy(x0, full_values, free_mask)
 
 
 def _cmaes_failed_result(
@@ -1994,14 +2010,18 @@ def fit_nlsq_cmaes(
         )
 
         _names = _get_physical_param_names(analysis_mode)
+        _scaling_cfg = param_manager.get_parameter_bounds(["contrast", "offset"])
         _held_physical = resolve_optimized_physical_parameters(
             param_manager,
             _names,
             values_full=np.asarray(x0)[-len(_names) :],
             lower_full=np.asarray(lower_bounds)[-len(_names) :],
             upper_full=np.asarray(upper_bounds)[-len(_names) :],
+            scaling_lower=np.array([b["min"] for b in _scaling_cfg]),
+            scaling_upper=np.array([b["max"] for b in _scaling_cfg]),
         )
-    _cmaes_phys_free_mask = None
+    _cmaes_free_mask = None  # over the whole optimizer vector, True where free
+    _cmaes_full_values = None
 
     # Prepare data arrays for CMA-ES
     # Need to build model function and flatten data
@@ -2534,26 +2554,53 @@ def fit_nlsq_cmaes(
                 values_full=x0[-n_physical:],
                 lower_full=bounds[0][-n_physical:],
                 upper_full=bounds[1][-n_physical:],
+                # The vector's scaling head depends on the mode; read the configured pair.
+                scaling_lower=np.array(
+                    [b["min"] for b in param_manager.get_parameter_bounds(["contrast", "offset"])]
+                ),
+                scaling_upper=np.array(
+                    [b["max"] for b in param_manager.get_parameter_bounds(["contrast", "offset"])]
+                ),
             )
-            if not resolved_physical.free_mask.all():
-                _cmaes_phys_free_mask = resolved_physical.free_mask
-                x0 = np.concatenate(
-                    [x0[:-n_physical], strip_by_mask(x0[-n_physical:], _cmaes_phys_free_mask)]
-                )
+            # Held slots (equal bounds, fixed or excluded physics) leave the optimizer
+            # vector: head = scaling slots, tail = physics.
+            _n_head = len(x0) - n_physical
+            _head_free = np.ones(_n_head, dtype=bool)
+            _head_values = np.asarray(x0[:_n_head], dtype=np.float64)
+            _head_hold = resolved_physical.head_hold(_n_head) if _n_head else None
+            if _head_hold is not None:
+                _head_free = _head_hold[0]
+                _head_values = np.where(_head_free, _head_values, _head_hold[1])
+            if not (resolved_physical.free_mask.all() and _head_free.all()):
+                _cmaes_free_mask = np.concatenate([_head_free, resolved_physical.free_mask])
+                _cmaes_full_values = np.concatenate([_head_values, resolved_physical.values_full])
+                _x0_full = _cmaes_full_values.copy()
+                _x0_full[_cmaes_free_mask] = np.asarray(x0)[_cmaes_free_mask]
+                x0 = strip_by_mask(_x0_full, _cmaes_free_mask)
                 bounds = (
-                    np.concatenate(
-                        [
-                            bounds[0][:-n_physical],
-                            strip_by_mask(bounds[0][-n_physical:], _cmaes_phys_free_mask),
-                        ]
-                    ),
-                    np.concatenate(
-                        [
-                            bounds[1][:-n_physical],
-                            strip_by_mask(bounds[1][-n_physical:], _cmaes_phys_free_mask),
-                        ]
-                    ),
+                    strip_by_mask(bounds[0], _cmaes_free_mask),
+                    strip_by_mask(bounds[1], _cmaes_free_mask),
                 )
+            # Frozen (fixed-constant) scaling is not in the vector: a held slot overrides
+            # the quantile estimate in the frozen arrays the model and the result use.
+            if use_fixed_scaling and fixed_contrast_per_angle is not None:
+                _frozen_hold = resolved_physical.head_hold(2 * n_phi)
+                if _frozen_hold is not None:
+                    from xpcsjax.optimization.nlsq.data_prep import rows_to_sorted_phi_index
+
+                    fixed_contrast_per_angle = np.where(
+                        _frozen_hold[0][:n_phi],
+                        np.asarray(fixed_contrast_per_angle, dtype=float),
+                        _frozen_hold[1][:n_phi],
+                    )
+                    fixed_offset_per_angle = np.where(
+                        _frozen_hold[0][n_phi:],
+                        np.asarray(fixed_offset_per_angle, dtype=float),
+                        _frozen_hold[1][n_phi:],
+                    )
+                    _row_to_sorted = rows_to_sorted_phi_index(phi_angles)
+                    fixed_contrast_jax = jnp.asarray(fixed_contrast_per_angle[_row_to_sorted])
+                    fixed_offset_jax = jnp.asarray(fixed_offset_per_angle[_row_to_sorted])
 
         def model_for_cmaes(xdata_unused: Any, *params: Any) -> Any:
             """JAX-traceable model function wrapper for CMA-ES.
@@ -2618,24 +2665,19 @@ def fit_nlsq_cmaes(
             # Compute g2 = offset + contrast * g1^2
             return offset_per_point + contrast_per_point * g1_all**2
 
-        if _cmaes_phys_free_mask is not None:
+        if _cmaes_free_mask is not None:
             from xpcsjax.optimization.nlsq.parameter_utils import restore_by_mask_jax
 
             _base_model_for_cmaes = model_for_cmaes
-            _fixed_physical_full = resolved_physical.values_full
-            _n_physical_cmaes = n_physical
+            _n_full_cmaes = int(_cmaes_free_mask.size)
 
             def model_for_cmaes(xdata_unused: Any, *params: Any) -> Any:
-                n_prefix = len(params) - int(_cmaes_phys_free_mask.sum())
-                params_array = jnp.stack(params)
-                full_physical = restore_by_mask_jax(
-                    params_array[n_prefix:], _fixed_physical_full, _cmaes_phys_free_mask
+                full_params = restore_by_mask_jax(
+                    jnp.stack(params), _cmaes_full_values, _cmaes_free_mask
                 )
-                full_params = (
-                    *params[:n_prefix],
-                    *[full_physical[i] for i in range(_n_physical_cmaes)],
+                return _base_model_for_cmaes(
+                    xdata_unused, *[full_params[i] for i in range(_n_full_cmaes)]
                 )
-                return _base_model_for_cmaes(xdata_unused, *full_params)
 
         # Create xdata placeholder (model_for_cmaes ignores it)
         # Use 1D array to match NLSQ curve_fit's expected shape for refinement
@@ -2861,24 +2903,16 @@ def fit_nlsq_cmaes(
         # built from nlsq_warmstart_params; restoring any earlier would leave
         # that replacement reduced-length all the way to final_params below.
         # ==========================================================================
-        if _cmaes_phys_free_mask is not None:
+        if _cmaes_free_mask is not None:
             from xpcsjax.optimization.nlsq.parameter_utils import restore_by_mask_numpy
 
-            n_prefix = len(cmaes_result.parameters) - int(_cmaes_phys_free_mask.sum())
-            full_popt = restore_by_mask_numpy(
-                cmaes_result.parameters[n_prefix:],
-                resolved_physical.values_full,
-                _cmaes_phys_free_mask,
-            )
-            cmaes_result.parameters = np.concatenate(
-                [cmaes_result.parameters[:n_prefix], full_popt]
+            cmaes_result.parameters = restore_by_mask_numpy(
+                cmaes_result.parameters, _cmaes_full_values, _cmaes_free_mask
             )
             if cmaes_result.covariance is not None:
-                n_full = n_prefix + n_physical
+                n_full = _cmaes_free_mask.size
                 full_cov = np.zeros((n_full, n_full))
-                free_idx = list(range(n_prefix)) + [
-                    n_prefix + i for i, free in enumerate(_cmaes_phys_free_mask) if free
-                ]
+                free_idx = np.where(_cmaes_free_mask)[0]
                 full_cov[np.ix_(free_idx, free_idx)] = cmaes_result.covariance
                 cmaes_result.covariance = full_cov
 
@@ -3014,9 +3048,13 @@ def fit_nlsq_cmaes(
                 n_params = len(final_params)
         else:
             n_params = len(final_params)
-        if _cmaes_phys_free_mask is not None:
-            # Restored fixed physical slots were never estimated: no DOF.
-            n_params -= int((~_cmaes_phys_free_mask).sum())
+        if _cmaes_free_mask is not None:
+            # Restored held slots were never estimated: no DOF. One held slot of the
+            # averaged scaling stands for n_phi angles of the expanded model.
+            n_head_held = int((~_head_free).sum())
+            n_params -= int((~resolved_physical.free_mask).sum()) + n_head_held * (
+                n_phi if use_constant_mode and per_angle_scaling else 1
+            )
         # An underdetermined fit (n_params >= n_data) has no meaningful dof;
         # flooring it to 1 would let a trivially-small SSR mint a confidently
         # "good" quality_flag for a statistically meaningless fit. Mirrors
@@ -3055,13 +3093,19 @@ def fit_nlsq_cmaes(
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
         return _cmaes_failed_result(
-            x0, execution_time, e, _held_physical, _cmaes_phys_free_mask is not None
+            _cmaes_live_vector(x0, _cmaes_full_values, _cmaes_free_mask),
+            execution_time,
+            e,
+            _held_physical,
         )
     except (RuntimeError, TypeError, OSError, MemoryError) as e:
         execution_time = time.time() - start_time
         logger.error(f"CMA-ES optimization failed: {e}")
         return _cmaes_failed_result(
-            x0, execution_time, e, _held_physical, _cmaes_phys_free_mask is not None
+            _cmaes_live_vector(x0, _cmaes_full_values, _cmaes_free_mask),
+            execution_time,
+            e,
+            _held_physical,
         )
     else:
         # Result construction below is intentionally OUTSIDE the except clauses

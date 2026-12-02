@@ -977,6 +977,9 @@ def optimize_per_angle_sequential(
         initial_params, lower_bounds, upper_bounds
     )
     free_bounds = (free_lower, free_upper)
+    # A held slot (lower == upper) carries its bound value, not whatever the seed
+    # holds there: per-angle initial overrides rewrite the seed after the hold.
+    held_values = np.where(free_mask, initial_params, lower_bounds)
 
     # Re-normalize optimizer kwargs for the reduced (free) parameter count
     has_fixed = np.any(~free_mask)
@@ -1011,7 +1014,7 @@ def optimize_per_angle_sequential(
         _original_residual = residual_func
 
         def residual_func(params, *args, **kwargs):
-            full_params = restore_by_mask_jax(params, initial_params, free_mask)
+            full_params = restore_by_mask_jax(params, held_values, free_mask)
             return _original_residual(full_params, *args, **kwargs)
 
     # Optimize each angle
@@ -1027,7 +1030,7 @@ def optimize_per_angle_sequential(
         # Restore fixed parameters into the result
         if has_fixed:
             result["parameters"] = restore_fixed_parameters(
-                result["parameters"], initial_params, free_mask
+                result["parameters"], held_values, free_mask
             )
             # The paired covariance from optimize_single_angle is sized to the
             # FREE-parameter count only; expand it back to the full parameter
@@ -1076,7 +1079,7 @@ def optimize_per_angle_sequential(
     )
     if has_fixed:  # the weighted average rounds; a held value must stay exact
         combined_params = np.array(combined_params, dtype=float)
-        combined_params[~free_mask] = np.asarray(initial_params)[~free_mask]
+        combined_params[~free_mask] = held_values[~free_mask]
         # Zero rows of held values are not a measurement on their own.
         if free_mask.any() and not np.any(np.diag(combined_cov)[free_mask] > 0):
             combined_cov = np.full_like(combined_cov, np.nan, dtype=float)

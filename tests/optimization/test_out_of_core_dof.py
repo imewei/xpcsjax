@@ -32,3 +32,14 @@ def test_explicit_averaged_matches_auto_expansion() -> None:
         f"'auto' (got {averaged}, expected {expected}); the compressed "
         f"n_params={n_physical + 2} would skew covariance scaling."
     )
+
+
+def test_fixed_count_for_dof_follows_the_basis() -> None:
+    from xpcsjax.optimization.nlsq.strategies.out_of_core import _n_fixed_for_dof
+
+    # Dense basis (or scalar scaling): a held slot counts once, physical or scaling.
+    assert _n_fixed_for_dof(11, 9, 0, 3, expanded=False) == 2
+    assert _n_fixed_for_dof(11, 8, 1, 3, expanded=False) == 3
+    # Expanded (averaged) basis: one held scaling slot is n_phi held angles.
+    assert _n_fixed_for_dof(9, 7, 1, 3, expanded=True) == 2 + 1 * (3 - 1)
+    assert _n_fixed_for_dof(9, 9, 0, 3, expanded=True) == 0

@@ -581,6 +581,9 @@ def fit_heterodyne_stratified_least_squares(
         laminar-parity controller banners; ``None`` disables the banner
         side-effect.
     """
+    from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
+
+    reject_held_scaling_bounds(model.param_manager, "stratified least-squares route (>= 1M points)")
     from xpcsjax.optimization.nlsq import heterodyne_logging as _hlog
     from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
     from xpcsjax.optimization.nlsq.heterodyne_core import _resolve_effective_mode

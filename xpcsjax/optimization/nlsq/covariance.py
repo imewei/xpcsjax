@@ -102,7 +102,7 @@ def rescale_covariance_dof(
 
 
 def finalize_covariance(
-    pcov: np.ndarray | None, n_params: int
+    pcov: np.ndarray | None, n_params: int, held: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, bool]:
     """Turn a solver covariance into ``(covariance, uncertainties, is_placeholder)``.
 
@@ -113,7 +113,23 @@ def finalize_covariance(
     negative diagonal from a non-PD Hessian, or no covariance at all — is
     reported as all-``NaN`` with ``is_placeholder=True`` so it can never be
     mistaken for a measured uncertainty.
+
+    ``held`` marks parameters held by equal bounds. They are not estimated, so their
+    covariance row and column are structural zeros: the rule is applied to the free
+    block and the zeros are put back, whether or not the free block is measured.
     """
+    if held is not None and np.any(held):
+        held = np.asarray(held, dtype=bool)
+        free = ~held
+        block = None
+        if pcov is not None and np.shape(pcov) == (n_params, n_params):
+            block = np.asarray(pcov, dtype=np.float64)[np.ix_(free, free)]
+        cov_free, unc_free, placeholder = finalize_covariance(block, int(free.sum()))
+        cov = np.zeros((n_params, n_params), dtype=np.float64)
+        unc = np.zeros(n_params, dtype=np.float64)
+        cov[np.ix_(free, free)] = cov_free
+        unc[free] = unc_free
+        return cov, unc, placeholder
     nan_cov = np.full((n_params, n_params), np.nan, dtype=np.float64)
     nan_unc = np.full(n_params, np.nan, dtype=np.float64)
     if pcov is None:
