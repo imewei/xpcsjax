@@ -548,6 +548,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         Optimizer diagnostics; always contains at least ``nit`` and
         ``"hybrid_streaming_diagnostics"``.
     """
+    from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
+
+    reject_held_scaling_bounds(model.param_manager, "hybrid streaming route")
     if AdaptiveHybridStreamingOptimizer is None:
         raise ImportError(
             "AdaptiveHybridStreamingOptimizer not available. "

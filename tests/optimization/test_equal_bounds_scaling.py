@@ -578,3 +578,67 @@ def test_two_component_cmaes_warmstart_auto_skip_counts_free_parameters_only(mon
 
     # 3 contrast + 3 offset + 14 physics, minus the 3 held offsets.
     assert seen == [3 + 14]
+
+
+# --- direct calls to the strategy functions refuse before any preparation ---------------
+
+
+def _held_resolved():
+    from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
+
+    return ResolvedPhysicalParameters(
+        physical_names=["D0"],
+        values_full=np.array([1.0]),
+        lower_full=np.array([0.0]),
+        upper_full=np.array([2.0]),
+        free_mask=np.array([True]),
+        head_lower=np.array([0.1, 0.9]),
+        head_upper=np.array([0.5, 0.9]),
+    )
+
+
+def test_homodyne_strategy_functions_refuse_a_held_scaling_value_up_front():
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
+        fit_with_stratified_hybrid_streaming,
+    )
+    from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
+        fit_with_stratified_least_squares,
+    )
+
+    # None for the data: a guard placed after preparation would fail with a TypeError.
+    for fn, route in (
+        (fit_with_stratified_hybrid_streaming, "hybrid streaming"),
+        (fit_with_stratified_least_squares, "stratified"),
+    ):
+        with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
+            fn(None, True, ["D0"], np.zeros(3), None, None, resolved_physical=_held_resolved())
+        assert raised.value.names == ["offset"]
+        assert route in raised.value.route
+
+
+def test_heterodyne_strategy_functions_refuse_a_held_scaling_value_up_front():
+    from xpcsjax.core import HeterodyneModel
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import (
+        fit_heterodyne_stratified_least_squares,
+    )
+    from xpcsjax.optimization.nlsq.strategies.heterodyne_hybrid_streaming import (
+        fit_with_stratified_hybrid_streaming_heterodyne,
+    )
+
+    cfg, _ = _held_two_component()
+    model = HeterodyneModel.from_config(cfg.config)
+
+    with pytest.raises(NLSQHeldScalingNotSupportedError, match="hybrid streaming"):
+        fit_with_stratified_hybrid_streaming_heterodyne(
+            stratified_data=None,
+            model=model,
+            physical_param_names=[],
+            initial_params=np.zeros(1),
+            bounds=(np.zeros(1), np.ones(1)),
+        )
+    with pytest.raises(NLSQHeldScalingNotSupportedError, match="stratified"):
+        fit_heterodyne_stratified_least_squares(
+            model=model, c2=None, phi=None, config=None, weights=None
+        )
