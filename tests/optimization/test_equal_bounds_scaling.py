@@ -223,3 +223,79 @@ def test_two_component_global_escapes_reject_a_held_scaling_value(escape):
 
     with pytest.raises(ValueError, match=r"offset"):
         fit_nlsq(data, ConfigManager(config_override=raw))
+
+
+# --- review round: covariance with held slots --------------------------------
+
+
+def test_finalize_covariance_keeps_structural_zeros_of_held_slots():
+    from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+
+    held = np.array([True, False, False])
+    pcov = np.zeros((3, 3))
+    pcov[1:, 1:] = [[4.0, 1.0], [1.0, 9.0]]  # held row/column are structural zeros
+
+    cov, unc, placeholder = finalize_covariance(pcov, 3, held=held)
+
+    assert not placeholder
+    np.testing.assert_array_equal(unc, [0.0, 2.0, 3.0])
+    np.testing.assert_array_equal(cov, pcov)
+
+    cov, unc, placeholder = finalize_covariance(None, 3, held=held)  # nothing measured
+    assert placeholder
+    assert unc[0] == 0.0 and np.all(np.isnan(unc[1:]))
+    assert np.all(cov[0] == 0.0) and np.all(cov[:, 0] == 0.0)
+
+
+@pytest.mark.parametrize("which", ["contrast", "offset"])
+@pytest.mark.parametrize("per_angle_mode", ["averaged", "individual"])
+def test_two_component_engine_route_reports_zero_uncertainty_for_held_scaling(
+    per_angle_mode, which
+):
+    result, n_phi = _two_component_fit(which, per_angle_mode)
+
+    n_scaling = 1 if per_angle_mode == "averaged" else n_phi
+    first = 0 if which == "contrast" else n_scaling
+    held = slice(first, first + n_scaling)
+    assert np.all(np.asarray(result.uncertainties)[held] == 0.0)
+    assert np.all(np.asarray(result.covariance)[held, :][:, held] == 0.0)
+
+
+def test_reverted_floor_still_holds_scaling_and_zero_uncertainty(monkeypatch):
+    """A floor that discards the solve must not lose the held slots."""
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    model.param_manager.set_bounds("contrast", 0.25, 0.25)
+    monkeypatch.setattr(
+        hc, "_apply_joint_keep_better_floor", lambda _f, x0, solved, **k: (np.asarray(x0), True)
+    )
+    config = NLSQConfig.from_dict(
+        {"analysis_mode": "two_component", "per_angle_mode": "individual", "max_iterations": 3}
+    )
+
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, config)
+
+    assert np.all(np.asarray(result.parameters)[:3] == 0.25)
+    assert np.all(np.asarray(result.uncertainties)[:3] == 0.0)
+    assert np.all(np.asarray(result.covariance)[:3, :] == 0.0)
+
+
+@pytest.mark.parametrize("held, solver_count", [(False, 16), (True, 15)])
+def test_legacy_averaged_path_counts_solver_parameters_for_the_covariance(held, solver_count):
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    if held:
+        model.param_manager.set_bounds("contrast", 0.25, 0.25)
+    config = NLSQConfig.from_dict(
+        {"analysis_mode": "two_component", "per_angle_mode": "averaged", "max_iterations": 3}
+    )
+
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, config)
+
+    assert result.nlsq_diagnostics["covariance_dof"]["n_params"] == solver_count

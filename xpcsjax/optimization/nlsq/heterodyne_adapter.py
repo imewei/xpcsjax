@@ -333,8 +333,36 @@ def _expand_held(
         uncertainties=unc,
         covariance=cov,
         jacobian=jac,
-        metadata={**result.metadata, "n_held": int(n - idx.size)},
+        metadata={**result.metadata, "n_held": int(n - idx.size), "held_mask": ~free},
     )
+
+
+def _reduce_config_and_callback(
+    config: NLSQConfig,
+    callback: Callable[..., Any] | None,
+    free: np.ndarray,
+    full: np.ndarray,
+) -> tuple[NLSQConfig, Callable[..., Any] | None]:
+    """Fit ``config`` and ``callback`` to a solve that omits the held slots.
+
+    A numeric ``x_scale`` is cut to the free slots; a callback keeps receiving the
+    full parameter vector it was built for.
+    """
+    from dataclasses import replace
+
+    x_scale = config.x_scale
+    if isinstance(x_scale, (np.ndarray, list, tuple)) and np.size(x_scale) == free.size:
+        config = replace(config, x_scale=np.asarray(x_scale, dtype=float)[free])
+    if callback is None:
+        return config, None
+    idx = np.flatnonzero(free)
+
+    def _full_callback(iteration: Any, cost: Any, params: Any, *args: Any, **kwargs: Any) -> Any:
+        restored = np.array(full, dtype=float)
+        restored[idx] = np.asarray(params, dtype=float)
+        return callback(iteration, cost, restored, *args, **kwargs)
+
+    return config, _full_callback
 
 
 def _held_slots(bounds: tuple[np.ndarray, np.ndarray]) -> np.ndarray | None:
@@ -394,6 +422,7 @@ class NLSQAdapter(NLSQAdapterBase):
             return residual_fn(jnp.asarray(full).at[idx].set(p))  # type: ignore[arg-type]
 
         sub = NLSQAdapter([n for n, f in zip(self._parameter_names, free, strict=True) if f])
+        config, callback = _reduce_config_and_callback(config, callback, free, full)
         result = sub._fit_free(
             _restored,
             full[free],
@@ -429,6 +458,7 @@ class NLSQAdapter(NLSQAdapterBase):
             return jax_residual_fn(x, *jnp.asarray(full).at[idx].set(jnp.stack(p)))
 
         sub = NLSQAdapter([n for n, f in zip(self._parameter_names, free, strict=True) if f])
+        config, callback = _reduce_config_and_callback(config, callback, free, full)
         result = sub._fit_jax_free(
             _restored,
             full[free],
@@ -735,6 +765,42 @@ class NLSQWrapper(NLSQAdapterBase):
         self._max_retries = max(1, max_retries)
 
     def fit(
+        self,
+        residual_fn: Callable[[np.ndarray], np.ndarray],
+        initial_params: np.ndarray,
+        bounds: tuple[np.ndarray, np.ndarray],
+        config: NLSQConfig,
+    ) -> NLSQResult:
+        """Run NLSQ optimisation; slots with equal bounds are held at that value.
+
+        See :meth:`_fit_free` for the parameters.
+        """
+        free = _held_slots(bounds)
+        if free is None:
+            return self._fit_free(residual_fn, initial_params, bounds, config)
+        full = np.clip(np.asarray(initial_params, dtype=float), bounds[0], bounds[1])
+        full[~free] = np.asarray(bounds[0], dtype=float)[~free]
+        idx = np.flatnonzero(free)
+
+        def _restored(p: Any) -> Any:
+            return residual_fn(jnp.asarray(full).at[idx].set(p))  # type: ignore[arg-type]
+
+        sub = NLSQWrapper(
+            [n for n, f in zip(self._parameter_names, free, strict=True) if f],
+            self._enable_large_dataset,
+            self._enable_recovery,
+            self._max_retries,
+        )
+        config, _ = _reduce_config_and_callback(config, None, free, full)
+        result = sub._fit_free(
+            _restored,
+            full[free],
+            (np.asarray(bounds[0])[free], np.asarray(bounds[1])[free]),
+            config,
+        )
+        return _expand_held(result, self._parameter_names, free, full)
+
+    def _fit_free(
         self,
         residual_fn: Callable[[np.ndarray], np.ndarray],
         initial_params: np.ndarray,

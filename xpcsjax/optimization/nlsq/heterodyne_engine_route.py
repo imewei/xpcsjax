@@ -718,7 +718,9 @@ def fit_two_component_via_engine(
         covariance = None
     # One rule for every heterodyne path (covariance.finalize_covariance):
     # non-finite / non-positive-diagonal / absent -> all-NaN + placeholder flag.
-    covariance, uncertainties, _cov_placeholder = finalize_covariance(covariance, n_total_params)
+    covariance, uncertainties, _cov_placeholder = finalize_covariance(
+        covariance, n_total_params, held=res.metadata.get("held_mask")
+    )
 
     convergence_status: ConvergenceStatus = "converged" if res.success else "failed"
     # Derive quality_flag from reduced_chi_squared when the solve actually
