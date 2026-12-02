@@ -134,6 +134,7 @@ from xpcsjax.optimization.nlsq.results import (
     FunctionEvaluationCounter,
     OptimizationResult,
     UseSequentialOptimization,
+    sigma_basis_of,
 )
 from xpcsjax.optimization.nlsq.strategies.chunking import (
     StratificationDiagnostics,
@@ -1976,7 +1977,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 diagonal_tol=1e-6 * _resolve_time_step(stratified_data),
             )
 
-        return self._post_process_results(
+        result = self._post_process_results(
             popt=popt,
             pcov=pcov,
             info=info,
@@ -2015,6 +2016,12 @@ class NLSQWrapper(NLSQAdapterBase):
             sigma_for_solver=sigma_for_solver,
             n_data_observed=n_data_observed,
         )
+        result.device_info["sigma_basis"] = sigma_basis_of(
+            getattr(stratified_data, "sigma", None),
+            getattr(data, "sigma_is_default", False),
+            dropped_uniform=sigma_for_solver is None,
+        )
+        return result
 
     def _execute_optimization_with_fallback(
         self,
@@ -3493,6 +3500,11 @@ class NLSQWrapper(NLSQAdapterBase):
             "type": "CPU",  # Sequential strategy runs on CPU via nlsq.CurveFit
             "backend": "nlsq.CurveFit",
             "strategy": "sequential_per_angle",
+            "sigma_basis": sigma_basis_of(
+                getattr(data, "sigma", None), getattr(data, "sigma_is_default", False)
+            ),
+            # The rating counts solved angles; it does not read chi-squared.
+            "quality_flag_basis": "angle_success_rate",
         }
 
         # Compute chi-squared

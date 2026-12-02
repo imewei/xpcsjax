@@ -75,6 +75,19 @@ the rendered documentation.
   `ParameterManager.set_bounds` with equal bounds now holds the parameter at that value
   (it kept varying), and `reseed_initial_values` no longer moves a held parameter
   (it logs a warning with the kept and ignored values).
+- `sigma_source` now says what the route divided by, not whether the caller supplied a
+  `sigma` (#110, partly). The standard route reports `data_uniform_dropped` for a uniform
+  `sigma` it drops before solving; sequential, out-of-core and stratified least-squares
+  and CMA-ES fits report `default_constant_0.01` (CMA-ES with shear weighting adds
+  `+shear_weights`) for the placeholder they divide by; a route that divides by 1 reports
+  `none_unweighted`. Hybrid-streaming results carry no basis yet. Sequential fits
+  record `device_info["quality_flag_basis"] = "angle_success_rate"`: their rating counts
+  solved angles and does not read chi-squared. The chi-squared scale differs by route, and
+  the rows and fitted parameters can too (see "Which sigma each route divided by" in the
+  results guide). Fit results are
+  unchanged, except that a stratified least-squares fit given no `sigma` at all (unit
+  weights, a direct call) now reports its real chi-squared: the result evaluator treated
+  the missing `sigma` as NaN and masked every row, so it reported 0. One rule for a uniform `sigma` across routes is left to the maintainer.
 
 ### Changed
 

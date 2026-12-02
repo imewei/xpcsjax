@@ -2465,6 +2465,7 @@ def fit_nlsq_cmaes(
         # Instead, weighting helps CMA-ES prioritize fit quality at angles
         # that are most informative for shear parameters.
         # ======================================================================
+        _sigma_shear_weighted = False
         if (
             is_laminar_flow
             and ad_controller is not None
@@ -2511,6 +2512,7 @@ def fit_nlsq_cmaes(
             # higher-weighted angles have smaller effective sigma
             # (larger contribution to chi-squared)
             sigma_flat = sigma_flat / np.sqrt(np.maximum(per_point_weights, 0.01))
+            _sigma_shear_weighted = True
 
             logger.info(
                 f"[CMA-ES] Shear weighting applied: phi0={phi0_current_deg:.1f} deg, "
@@ -3072,6 +3074,7 @@ def fit_nlsq_cmaes(
         # consistent with NLSQWrapper's 3-level system (wrapper.py:3577-3583)
         from xpcsjax.optimization.nlsq.results import (
             quality_flag_from_reduced_chi2,
+            sigma_basis_of,
         )
 
         quality_flag = quality_flag_from_reduced_chi2(reduced_chi_squared)
@@ -3176,6 +3179,9 @@ def fit_nlsq_cmaes(
                 "fixed_per_angle_scaling": fixed_contrast_per_angle is not None,
                 "cmaes_params": len(cmaes_result.parameters),
                 "final_params": n_params,
+                # Warm start and global search both divide by this sigma.
+                "sigma_basis": sigma_basis_of(sigma, _sigma_is_default)
+                + ("+shear_weights" if _sigma_shear_weighted else ""),
             },
             recovery_actions=[],
             quality_flag=quality_flag,

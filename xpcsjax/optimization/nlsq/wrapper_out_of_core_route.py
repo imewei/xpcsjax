@@ -32,6 +32,7 @@ from xpcsjax.optimization.nlsq.results import (
     OptimizationResult,
     QualityFlag,
     quality_flag_from_reduced_chi2,
+    sigma_basis_of,
 )
 from xpcsjax.optimization.nlsq.strategies.out_of_core import (
     fit_with_out_of_core_accumulation,
@@ -136,6 +137,9 @@ def run_out_of_core_route(
             "strategy": "out_of_core",
             "fast_mode": use_fast_mode,
             "decision": strategy_reason,
+            "sigma_basis": sigma_basis_of(
+                getattr(data, "sigma", None), getattr(data, "sigma_is_default", False)
+            ),
         },
         recovery_actions=[recovery_tag],
         quality_flag=quality_flag,

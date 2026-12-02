@@ -82,11 +82,14 @@ class StratifiedResidualFunction:
             If ``stratified_data.chunks`` is empty or invalid.
         """
         self.chunks = stratified_data.chunks
-        sigma_array = np.asarray(stratified_data.sigma, dtype=np.float64)
-        # M2: Only keep JAX array; numpy copy was labelled "for legacy paths"
-        # but self.sigma is never referenced outside __init__.
-        self._sigma_jax = jnp.asarray(sigma_array)
-        del sigma_array  # Allow GC of the intermediate numpy copy
+        # sigma=None is unit weights, as StratifiedResidualFunctionJIT reads it; a NaN
+        # scalar here would fail the sigma > EPS test below and mask every row.
+        self._sigma_is_unit = stratified_data.sigma is None
+        self._sigma_jax = (
+            None
+            if self._sigma_is_unit
+            else jnp.asarray(np.asarray(stratified_data.sigma, dtype=np.float64))
+        )
         # Repeated angles: one sigma per row in chunk order, used instead of a
         # gather from the grid.
         rows = getattr(stratified_data, "sigma_rows", None)
@@ -638,6 +641,8 @@ class StratifiedResidualFunction:
         # Get sigma values for ALL points (single indexing operation)
         if self._sigma_rows_jax is not None:
             sigma_all = self._sigma_rows_jax
+        elif self._sigma_is_unit:
+            sigma_all = jnp.ones_like(self.g2_all)
         else:
             sigma_flat = sigma_full.reshape(-1)
             sigma_all = sigma_flat[self.flat_indices_all]

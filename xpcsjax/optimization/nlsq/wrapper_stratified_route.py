@@ -39,7 +39,7 @@ from xpcsjax.optimization.nlsq.memory import (
     get_adaptive_memory_threshold,
 )
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
-from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -682,6 +682,26 @@ def run_stratified_ls_route(
         if streaming_fallback_reason is not None:
             result.device_info["fallback_occurred"] = True
             result.device_info["fallback_reason"] = streaming_fallback_reason
+
+        # Both evaluators divide by sigma_rows when it is set, else by the stratified
+        # copy's grid sigma. The placeholder flag lives on `data` and describes the grid;
+        # rows count as the placeholder only when they are the placeholder value (repeated
+        # angles build them from it), not when they override it.
+        from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
+
+        is_default = bool(getattr(data, "sigma_is_default", False))
+        divisor = getattr(stratified_data, "sigma_rows", None)
+        if divisor is None:
+            divisor = getattr(stratified_data, "sigma", None)
+        else:
+            # The placeholder is created in the observation dtype (float32 -> 0.00999999977648),
+            # so match exactly the values it can take, never a tolerance window.
+            g2_dtype = np.asarray(getattr(data, "g2", 0.0)).dtype
+            placeholders = {_DEFAULT_SIGMA}
+            if g2_dtype.kind == "f":
+                placeholders.add(float(g2_dtype.type(_DEFAULT_SIGMA)))
+            is_default = is_default and bool(np.isin(np.asarray(divisor), list(placeholders)).all())
+        result.device_info["sigma_basis"] = sigma_basis_of(divisor, is_default)
 
         logger.info("=" * 80)
         logger.info("STRATIFIED LEAST-SQUARES COMPLETE")
