@@ -586,3 +586,22 @@ def test_averaged_mode_collapses_a_dense_seed_to_the_shared_pair(monkeypatch):
 def test_averaged_mode_refuses_a_held_slot_on_a_dense_seed(monkeypatch):
     with pytest.raises(ValueError, match="'averaged' per-angle mode"):
         _laminar_dense_call(monkeypatch, hold_first_contrast=True)
+
+
+def test_standard_route_one_held_dense_slot_leaves_one_fewer_parameter(monkeypatch):
+    free = _scaling_fit("standard", monkeypatch, dense=True, bounds_given=True, held_slots=())
+    held = _scaling_fit("standard", monkeypatch, dense=True, bounds_given=True, held_slots=(1,))
+
+    # The held slot is not a parameter: one more residual degree of freedom.
+    dof_held = held.chi_squared / held.reduced_chi_squared
+    dof_free = free.chi_squared / free.reduced_chi_squared
+    assert round(dof_held - dof_free) == 1
+
+
+def test_standard_route_dense_seed_without_bounds_holds_a_configured_fixed_parameter(monkeypatch):
+    result = _direct_fit("standard", monkeypatch, held=False, omit_bounds=True, dense_seed=True)
+
+    index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
+    assert result.parameters.size == 2 * 2 + _N_PHYSICAL
+    assert result.parameters[index] == _HELD
+    assert result.uncertainties[index] == 0.0
