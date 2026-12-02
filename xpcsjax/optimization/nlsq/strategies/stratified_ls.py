@@ -38,6 +38,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     restore_by_mask_numpy,
     shared_head_hold,
     strip_by_mask,
+    zero_held_covariance,
 )
 from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
@@ -1373,4 +1374,6 @@ def fit_with_stratified_least_squares(
                     "message": "Shear contribution effectively zero",
                 }
 
+    if _dense_head_hold is not None:
+        pcov = zero_held_covariance(pcov, _dense_head_hold[0])
     return popt, pcov, info

@@ -38,6 +38,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     restore_by_mask_numpy,
     shared_head_hold,
     strip_by_mask,
+    zero_held_covariance,
 )
 from xpcsjax.optimization.nlsq.parameter_utils import (
     classify_parameter_status as _classify_parameter_status,
@@ -2041,4 +2042,6 @@ def fit_with_stratified_hybrid_streaming(
                 "message": "Shear contribution effectively zero",
             }
 
+    if _dense_hold is not None:
+        pcov = zero_held_covariance(pcov, _dense_hold[0])
     return popt, pcov, info

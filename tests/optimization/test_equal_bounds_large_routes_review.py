@@ -306,3 +306,115 @@ def test_stratified_ls_held_head_does_not_report_l3_as_executed(per_angle_mode):
     ad = info["anti_degeneracy"]
     assert ad["execute_layers_status"] == "skipped_held_scaling"
     assert "regularization" not in ad  # L3 did not run on a held head
+
+
+# --- a placeholder covariance on the direct strategies keeps the held zeros (CI, ea0774a) ------
+
+
+def _hold_contrast_everywhere(per_angle_mode):
+    from tests.parity.test_laminar_execute_layers import _build_laminar_stratified_data
+
+    strat, init, (lower, upper), n_phi = _build_laminar_stratified_data()
+    lower, upper, init = lower.copy(), upper.copy(), init.copy()
+    lower[:n_phi] = upper[:n_phi] = init[:n_phi] = 0.28
+    return strat, init, (lower, upper), n_phi, {"enable": True, "per_angle_mode": per_angle_mode}
+
+
+@pytest.mark.parametrize("per_angle_mode", ["individual", "averaged"])
+def test_direct_stratified_ls_placeholder_covariance_keeps_the_held_zeros(
+    monkeypatch, per_angle_mode
+):
+    from tests.parity.test_laminar_execute_layers import _NAMES
+    from xpcsjax.config.parameter_registry import AnalysisMode
+    from xpcsjax.optimization.nlsq.strategies import stratified_ls
+    from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
+        fit_with_stratified_least_squares,
+    )
+
+    monkeypatch.setattr(stratified_ls, "_n_contributing_rows", lambda *a, **k: 1)  # no DOF left
+    strat, init, bounds, n_phi, ad = _hold_contrast_everywhere(per_angle_mode)
+    _popt, pcov, info = fit_with_stratified_least_squares(
+        strat,
+        True,
+        _NAMES,
+        init,
+        bounds,
+        logging.getLogger("test"),
+        target_chunk_size=2000,
+        anti_degeneracy_config=ad,
+        nlsq_config_dict={"max_iterations": 20},
+        analysis_mode=AnalysisMode.LAMINAR_FLOW,
+    )
+
+    assert info["covariance_is_placeholder"] is True
+    assert np.all(pcov[:n_phi, :] == 0.0) and np.all(pcov[:, :n_phi] == 0.0)
+    assert np.all(np.isnan(pcov[n_phi:, n_phi:]))
+
+
+@pytest.mark.parametrize("per_angle_mode", ["individual", "averaged"])
+def test_direct_hybrid_placeholder_covariance_keeps_the_held_zeros(monkeypatch, per_angle_mode):
+    from tests.parity.test_laminar_execute_layers import _NAMES
+    from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
+    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
+        fit_with_stratified_hybrid_streaming,
+    )
+
+    def nan_cov(model_fn, x, y, params, *, n_params_effective, chunk_size):
+        return np.full((len(params), len(params)), np.nan), "forced"
+
+    monkeypatch.setattr(whitened, "data_covariance", nan_cov)
+    strat, init, bounds, n_phi, ad = _hold_contrast_everywhere(per_angle_mode)
+    _popt, pcov, info = fit_with_stratified_hybrid_streaming(
+        strat,
+        True,
+        _NAMES,
+        init,
+        bounds,
+        logging.getLogger("test"),
+        hybrid_config={
+            "warmup_iterations": 2,
+            "max_warmup_iterations": 2,
+            "gauss_newton_max_iterations": 2,
+            "chunk_size": 2000,
+        },
+        anti_degeneracy_config=ad,
+    )
+
+    assert info["covariance_is_placeholder"] is True
+    assert np.all(pcov[:n_phi, :] == 0.0) and np.all(pcov[:, :n_phi] == 0.0)
+    assert np.all(np.isnan(pcov[n_phi:, n_phi:]))
+
+
+@pytest.mark.parametrize(
+    ("which", "per_angle_mode"), [("contrast", "averaged"), ("offset", "individual")]
+)
+def test_two_component_stratified_ls_placeholder_covariance_keeps_the_held_zeros(
+    monkeypatch, which, per_angle_mode
+):
+    from tests.optimization.test_equal_bounds_large_routes import _two_component_fit
+    from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as hsl
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
+
+    real = NLSQAdapter.fit
+
+    def no_adapter_covariance(self, *args, **kwargs):
+        out = real(self, *args, **kwargs)
+        out.covariance = None
+        return out
+
+    def singular(*_a, **_k):
+        raise ValueError("forced singular")
+
+    monkeypatch.setattr(NLSQAdapter, "fit", no_adapter_covariance)
+    monkeypatch.setattr(hsl, "gauss_newton_covariance", singular)
+    result = _two_component_fit(monkeypatch, which, per_angle_mode)
+
+    cov = np.asarray(result.covariance)
+    n_blk = 1 if per_angle_mode == "averaged" else 3
+    held = slice(0, n_blk) if which == "contrast" else slice(n_blk, 2 * n_blk)
+    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+    assert np.all(cov[held, :] == 0.0) and np.all(cov[:, held] == 0.0)
+    free = np.ones(cov.shape[0], dtype=bool)
+    free[held] = False
+    assert np.all(np.isnan(cov[np.ix_(free, free)]))
+    assert np.all(np.asarray(result.uncertainties)[held] == 0.0)

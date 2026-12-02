@@ -395,6 +395,24 @@ def shared_head_hold(
     return free, shared
 
 
+def zero_held_covariance(pcov: Any, held: Any) -> Any:
+    """Return ``pcov`` with the held scaling slots' rows and columns set to exact zeros.
+
+    The averaged expansion of a NaN placeholder covariance turns the held rows into NaN
+    (0 * NaN); a held value is known exactly, so they are reset here. ``held`` is the mask
+    over the leading dense scaling head, or ``None``.
+    """
+    if held is None or pcov is None:
+        return pcov
+    idx = np.flatnonzero(np.asarray(held, dtype=bool))
+    cov = np.array(pcov, dtype=np.float64)
+    if idx.size == 0 or cov.ndim != 2 or cov.shape[0] <= idx.max():
+        return pcov
+    cov[idx, :] = 0.0
+    cov[:, idx] = 0.0
+    return cov
+
+
 def zero_held_scaling_slots(result: Any, held: Any) -> None:
     """Report held scaling slots as exact zeros: uncertainty and covariance row and column.
 
