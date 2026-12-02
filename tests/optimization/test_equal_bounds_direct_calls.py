@@ -30,6 +30,7 @@ from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
 _MODE = "static_anisotropic"
 _HELD = -1.0  # differs from the starting value -1.2
 _N_PHYSICAL = 3  # D0, alpha, D_offset
+_HELD_CONTRAST = 0.28  # near the simulated 0.3, so every per-angle fit still converges
 
 
 def _force_out_of_core(monkeypatch):
@@ -147,7 +148,8 @@ def test_reseed_keeps_a_parameter_held_by_equal_bounds(caplog):
     assert pm.get_parameter_dict()["D0_sample"] == 4321.0
 
 
-def test_direct_adapter_call_rejects_a_held_scaling_value_and_the_wrapper_holds_it():
+@pytest.mark.parametrize("solver", [NLSQAdapter, NLSQWrapper], ids=["adapter", "wrapper"])
+def test_direct_call_holds_a_scaling_value(solver):
     config = ConfigManager(
         config_override=base._config(_MODE, extra_top={"optimization": {"max_iterations": 3}})
     )
@@ -157,17 +159,20 @@ def test_direct_adapter_call_rejects_a_held_scaling_value_and_the_wrapper_holds_
     x0 = np.array([initial[name] for name in names])
     lower = np.array([0.0, 0.5, 100.0, -2.0, -100.0])
     upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
-    lower[0] = upper[0] = 0.25  # contrast
+    lower[0] = upper[0] = _HELD_CONTRAST  # contrast
+    x0[0] = 0.3  # the start differs from the held value
     obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
-    kwargs = {"analysis_mode": _MODE, "per_angle_scaling_initial": scaling}
 
-    with pytest.raises(ValueError, match=r"contrast.*NLSQAdapter"):
-        NLSQAdapter().fit(obj, config, x0, (lower, upper), **kwargs)
+    result = solver().fit(
+        obj, config, x0, (lower, upper), analysis_mode=_MODE, per_angle_scaling_initial=scaling
+    )
 
-    result = NLSQWrapper(enable_recovery=False).fit(obj, config, x0, (lower, upper), **kwargs)
     assert result.convergence_status != "failed"
-    assert np.all(result.parameters[:2] == 0.25)
-    assert np.all(result.uncertainties[:2] == 0.0)
+    # The adapter reports the compact [contrast, offset | physics]; the wrapper the dense head.
+    n_contrast = 1 if solver is NLSQAdapter else 2
+    assert np.all(result.parameters[:n_contrast] == _HELD_CONTRAST)
+    assert np.all(result.uncertainties[:n_contrast] == 0.0)
+    assert np.all(np.isfinite(result.parameters))
 
 
 # --- direct two_component calls (#105 issue comments) -------------------------
@@ -219,8 +224,6 @@ def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(faili
 
 
 # --- direct calls with a scaling hold: dense layouts and bounds=None ----------------
-
-_HELD_CONTRAST = 0.28  # near the simulated 0.3, so every per-angle fit still converges
 
 
 def _scaling_fit(route, monkeypatch, *, dense, bounds_given, held_slots=(0,)):
