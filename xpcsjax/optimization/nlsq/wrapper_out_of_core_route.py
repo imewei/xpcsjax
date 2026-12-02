@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.exceptions import NLSQPreStratifiedInputError
 from xpcsjax.optimization.nlsq.parameter_utils import zero_fixed_uncertainties
 from xpcsjax.optimization.nlsq.result_helpers import (
     _info_cov_placeholder,
@@ -72,6 +73,17 @@ def run_out_of_core_route(
     degrees of freedom come from the strategy's ``n_params_effective``.
     """
     import time
+
+    # The accumulator reads g2 as a (n_phi, n_t1, n_t2) grid in axis order; rows in any
+    # other order would be paired with the wrong times and fitted without an error.
+    # Rows are flat observations with one coordinate each. A row field left as None, or a
+    # flat cache carried beside a gridded (multi-dimensional) g2, is not row input.
+    phi_flat, g2 = getattr(data, "phi_flat", None), np.asarray(getattr(data, "g2", []))
+    if phi_flat is not None and g2.ndim == 1 and np.size(phi_flat) == g2.size:
+        raise NLSQPreStratifiedInputError(
+            "the out-of-core route cannot read pre-stratified rows (phi_flat, t1_flat, "
+            "t2_flat, g2_flat): it reads g2 as a (n_phi, n_t1, n_t2) grid. Pass gridded data."
+        )
 
     ad_cfg: dict[str, Any] = {}
     if config is not None and hasattr(config, "config"):

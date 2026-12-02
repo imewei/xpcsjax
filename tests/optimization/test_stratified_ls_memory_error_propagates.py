@@ -28,6 +28,8 @@ class _FakeStratifiedData:
         phi = np.linspace(0.0, 180.0, n_phi, endpoint=False)
         self.phi_flat = np.repeat(phi, n_per_angle)
         self.g2_flat = np.zeros(n_phi * n_per_angle)
+        # The route refuses rows whose t1 and t2 hold different times.
+        self.t1_flat = self.t2_flat = np.tile(np.arange(n_per_angle, dtype=float), n_phi)
 
 
 class _FakeConfig:

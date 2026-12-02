@@ -91,6 +91,20 @@ the rendered documentation.
 
 ### Changed
 
+- **Pre-stratified row input is refused by name on two routes** (#109). Hand-built
+  rows (`phi_flat`, `t1_flat`, `t2_flat`, `g2_flat`) were misread without an error:
+  the out-of-core route read `g2` as a `(n_phi, n_t1, n_t2)` grid in axis order (a
+  chi-squared of 21991 on shuffled rows where the same data as a grid gave 1065), and
+  the stratified least-squares route modelled one time axis from `t1`, so rows whose
+  `t2` holds other times (an upper triangle) got the wrong model values. The
+  out-of-core route now raises
+  `xpcsjax.optimization.exceptions.NLSQPreStratifiedInputError` for rows (pass gridded
+  data), and the stratified least-squares route raises `NLSQTimeAxisError` when `t1`
+  and `t2` hold different times. Neither is a `ValueError`, so no fallback turns it
+  into a result. Rows of both triangles on the stratified route, and every gridded fit,
+  are unchanged, as is a gridded `g2` that carries a flat `phi_flat` cache; rows are flat
+  observations with a `phi_flat` of the same length. The two time axes are compared to
+  round-off, as in #108. The package never builds such rows for these routes itself.
 - **BREAKING for configurations: instrument settings come from the configuration only.**
   `analyzer_parameters.dt`, `start_frame`, `end_frame`, `frame_step`, `time_unit`,
   `analyzer_parameters.scattering.wavevector_q` and (`laminar_flow` only)

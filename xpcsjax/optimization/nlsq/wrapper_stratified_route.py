@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+from xpcsjax.optimization.nlsq.data_prep import same_time_axis
 from xpcsjax.optimization.nlsq.memory import (
     NLSQStrategy,
     config_memory_fraction,
@@ -102,6 +104,18 @@ def run_stratified_ls_route(
     outcome either returns an :class:`OptimizationResult` or raises.
     """
     import time
+
+    # The solve models one time axis, read from t1: rows whose t2 holds other times (an
+    # upper triangle) would get the wrong model values. Not a ValueError, so the
+    # fallbacks below do not turn it into a result.
+    if not same_time_axis(
+        np.unique(stratified_data.t1_flat),
+        np.unique(stratified_data.t2_flat),
+        getattr(stratified_data, "dt", None),
+    ):
+        raise NLSQTimeAxisError(
+            "stratified least squares needs one time axis for t1 and t2: they hold different times"
+        )
 
     # Deferred import, resolved at call time on purpose: tests force the
     # streaming tier by monkeypatching these flags on the wrapper module, and

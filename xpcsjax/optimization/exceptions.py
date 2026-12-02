@@ -190,6 +190,16 @@ class NLSQTimeAxisError(NLSQOptimizationError):
     """
 
 
+class NLSQPreStratifiedInputError(NLSQOptimizationError):
+    """A route cannot read pre-stratified rows (``phi_flat``, ``t1_flat``, ``t2_flat``, ``g2_flat``).
+
+    The out-of-core route reads ``g2`` as a ``(n_phi, n_t1, n_t2)`` grid in axis order, so
+    rows in any other order would be paired with the wrong times and fitted without an
+    error. Not a ``ValueError`` or ``RuntimeError``, so no fallback handler turns it into
+    another route or a failed result.
+    """
+
+
 class NLSQHeldScalingNotSupportedError(NLSQOptimizationError):
     """Equal min/max bounds on contrast or offset reach a route that cannot hold the value.
 
