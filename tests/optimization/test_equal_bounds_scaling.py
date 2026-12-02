@@ -708,3 +708,56 @@ def test_out_of_core_held_scaling_uncertainty_is_zero_on_a_placeholder_covarianc
     assert np.all(offset == _HELD["offset"])
     assert np.all(offset_unc == 0.0)  # held: exactly zero even with no covariance
     assert np.all(np.isnan(contrast_unc))  # free: unknown
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "names"),
+    [
+        pytest.param([0.3, 0.5, 0.0], [0.3, 1.5, 2.0], ["contrast"], id="compact-contrast"),
+        pytest.param([0.1, 0.9, 0.0], [0.5, 0.9, 2.0], ["offset"], id="compact-offset"),
+    ],
+)
+def test_homodyne_strategy_functions_refuse_equal_scaling_bounds_given_alone(lower, upper, names):
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
+        fit_with_stratified_hybrid_streaming,
+    )
+    from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
+        fit_with_stratified_least_squares,
+    )
+
+    bounds = (np.array(lower), np.array(upper))
+    # No resolved metadata: the equal bounds themselves are the only sign of the hold.
+    for fn in (fit_with_stratified_hybrid_streaming, fit_with_stratified_least_squares):
+        with pytest.raises(NLSQHeldScalingNotSupportedError) as raised:
+            fn(None, True, ["D0"], np.zeros(3), bounds, None)
+        assert raised.value.names == names
+
+
+def test_homodyne_strategy_functions_accept_unequal_scaling_bounds_up_front():
+    from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_in_bounds
+
+    bounds = (np.array([0.1, 0.5, 0.0]), np.array([0.5, 1.5, 2.0]))
+    reject_held_scaling_in_bounds(bounds, 3, 1, "hybrid streaming route")  # no raise
+    reject_held_scaling_in_bounds(None, 3, 1, "hybrid streaming route")
+    # A vector shorter than the bounds (physical slots already stripped) is not misread.
+    reject_held_scaling_in_bounds(bounds, 2, 1, "hybrid streaming route")
+
+
+def test_typed_refusal_inside_the_heterodyne_stratified_strategy_reaches_the_caller(monkeypatch):
+    from xpcsjax.optimization import nlsq as nlsq_pkg
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    from xpcsjax.optimization.nlsq import heterodyne_stratified_ls
+
+    def _refuse(**_k):
+        raise NLSQHeldScalingNotSupportedError(["offset"], "stratified least-squares route")
+
+    monkeypatch.setattr(nlsq_pkg, "_estimate_heterodyne_points", lambda *_a, **_k: 2_000_000)
+    monkeypatch.setattr(
+        heterodyne_stratified_ls, "fit_heterodyne_stratified_least_squares", _refuse
+    )
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)  # nothing held: the public precheck passes
+
+    # Not the in-memory fit the best-effort fallback would have run.
+    with pytest.raises(NLSQHeldScalingNotSupportedError):
+        fit_nlsq(data, cfg)

@@ -150,6 +150,7 @@ except ImportError:
 # =============================================================================
 
 # NLSQAdapter using CurveFit class
+from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
 from xpcsjax.optimization.nlsq.adapter import (
     AdapterConfig,
     NLSQAdapter,
@@ -1060,6 +1061,8 @@ def _fit_nlsq_heterodyne(
             )
             _safe_log_heterodyne_completion(result, model, len(phi))
             return result
+        except NLSQHeldScalingNotSupportedError:
+            raise  # a typed refusal is the answer, not a reason for the in-memory fit
         # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
         except Exception as exc:  # best-effort: never let stratification break a fit
             from xpcsjax.utils.logging import get_logger as _get_logger

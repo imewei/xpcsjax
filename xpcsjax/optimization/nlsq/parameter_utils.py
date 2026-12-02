@@ -242,6 +242,10 @@ def resolve_physical_for_direct_call(
         upper = np.array([configured[name][1] for name in names + scaling], dtype=np.float64)
         scaling_lower, scaling_upper = lower[-2:], upper[-2:]
         lower, upper = lower[:-2], upper[:-2]
+        n_head = n_vector - len(names)
+        if n_head > 2 and n_head % 2 == 0:  # an already-dense seed: [c x n | o x n]
+            scaling_lower = np.repeat(scaling_lower, n_head // 2)
+            scaling_upper = np.repeat(scaling_upper, n_head // 2)
     else:
         lower = np.asarray(bounds[0], dtype=np.float64)[-len(names) :]
         upper = np.asarray(bounds[1], dtype=np.float64)[-len(names) :]
@@ -352,6 +356,36 @@ def reject_held_scaling(resolved_physical: ResolvedPhysicalParameters | None, ro
 
     if resolved_physical is not None and resolved_physical.has_held_scaling:
         raise NLSQHeldScalingNotSupportedError(resolved_physical.held_scaling_names, route)
+
+
+def reject_held_scaling_in_bounds(
+    bounds: tuple[np.ndarray, np.ndarray] | None, n_vector: int, n_physical: int, route: str
+) -> None:
+    """Refuse equal contrast/offset bounds a direct caller gave without resolved metadata.
+
+    Same rule as :func:`reject_held_scaling`, read off the ``[scaling head | physical]``
+    bounds. A bounds array that does not match the parameter vector (physical slots already
+    stripped) is left alone.
+
+    Raises
+    ------
+    NLSQHeldScalingNotSupportedError
+        If a contrast or offset slot has equal bounds.
+    """
+    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+
+    if bounds is None or np.asarray(bounds[0]).size != n_vector:
+        return
+    n_head = n_vector - n_physical
+    equal = np.asarray(bounds[0])[:n_head] == np.asarray(bounds[1])[:n_head]
+    half = n_head // 2
+    held = [
+        name
+        for name, block in (("contrast", equal[:half]), ("offset", equal[half:]))
+        if block.any()
+    ]
+    if held:
+        raise NLSQHeldScalingNotSupportedError(held, route)
 
 
 def reject_held_scaling_bounds(param_manager: Any, route: str) -> None:

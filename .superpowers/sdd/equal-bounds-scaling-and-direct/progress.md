@@ -101,3 +101,19 @@ Ruling: the single-angle full-vector result expands the Jacobian columns (zeros 
 Ruling: no-hold behaviour equals main f87f647 except what is listed in the CHANGELOG; the
   CMA-ES failure vector, the auto-skip count and the precheck were the three differences found
   by review and are removed.
+
+Ruling: the direct resolver repeats the compact config scaling bounds across an already-dense seed
+  (`[c x n | o x n]`) when no bounds are given — the head must match the seed or the bounds
+  materialisation and the sequential strategy reject the shape — cost if wrong: none; a compact
+  seed is unchanged. The standard path with a dense seed does not converge even with explicit
+  bounds (rank-deficient Jacobian), so only the sequential route is pinned; not compared with main.
+
+Ruling: the homodyne strategy functions also refuse equal contrast/offset bounds read off the
+  explicit `bounds` (`reject_held_scaling_in_bounds`), not only resolved metadata — a direct
+  caller may supply bounds alone — a bounds array that does not match the vector (physical slots
+  stripped) is ignored — cost if wrong: a stripped-layout caller with held scaling is not refused
+  here (the wrapper's own pre-flight still is).
+
+Ruling: the heterodyne stratified dispatch re-raises `NLSQHeldScalingNotSupportedError` before its
+  best-effort fallback catch — the fallback would run the in-memory fit, which is the OOM path
+  the user avoided and hides the refusal — cost if wrong: none.

@@ -537,9 +537,15 @@ def fit_with_stratified_hybrid_streaming(
     callback and reported only if it observed something; a frozen scaling builds
     no monitor.
     """
-    from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling
+    from xpcsjax.optimization.nlsq.parameter_utils import (
+        reject_held_scaling,
+        reject_held_scaling_in_bounds,
+    )
 
     reject_held_scaling(resolved_physical, "hybrid streaming route")
+    reject_held_scaling_in_bounds(
+        bounds, len(initial_params), len(physical_param_names), "hybrid streaming route"
+    )
     if not HYBRID_STREAMING_AVAILABLE:
         raise RuntimeError(
             "AdaptiveHybridStreamingOptimizer not available. "

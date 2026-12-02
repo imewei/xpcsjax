@@ -47,9 +47,14 @@ _ROUTES = {
 }
 
 
-def _direct_fit(route, monkeypatch, *, held, omit_bounds=False):
-    """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``."""
+def _direct_fit(route, monkeypatch, *, held, omit_bounds=False, dense_seed=False):
+    """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``.
+
+    ``dense_seed`` starts from ``[contrast x 2 | offset x 2 | physics]`` on two angles.
+    """
     n_phi, extra = _ROUTES[route]
+    if dense_seed:
+        n_phi = 2
     optimization = {"max_iterations": 3, **(extra or {})}
     config = ConfigManager(
         config_override=base._config(
@@ -66,6 +71,10 @@ def _direct_fit(route, monkeypatch, *, held, omit_bounds=False):
     upper = np.array([1.0, 1.5, 1e5, 2.0, 100.0])
     if held:
         lower[names.index("alpha")] = upper[names.index("alpha")] = _HELD
+    if dense_seed:
+        x0, lower, upper = (
+            np.concatenate([np.repeat(v[:2], 2), v[2:]]) for v in (x0, lower, upper)
+        )
     obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
     if route == "out_of_core":
         _force_out_of_core(monkeypatch)
@@ -86,6 +95,20 @@ def test_direct_call_without_bounds_holds_a_configured_fixed_parameter(route, mo
     result = _direct_fit(route, monkeypatch, held=False, omit_bounds=True)
 
     index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
+    assert result.convergence_status != "failed"
+    assert result.parameters[index] == _HELD
+    assert result.uncertainties[index] == 0.0
+
+
+def test_direct_call_with_a_dense_seed_and_no_bounds_holds_a_configured_fixed_parameter(
+    monkeypatch,
+):
+    # Sequential only: a dense seed on the standard path does not converge even with explicit
+    # bounds (rank-deficient Jacobian), so it says nothing about the omitted bounds.
+    result = _direct_fit("sequential", monkeypatch, held=False, omit_bounds=True, dense_seed=True)
+
+    index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
+    assert len(result.parameters) == 2 * 2 + _N_PHYSICAL
     assert result.convergence_status != "failed"
     assert result.parameters[index] == _HELD
     assert result.uncertainties[index] == 0.0
