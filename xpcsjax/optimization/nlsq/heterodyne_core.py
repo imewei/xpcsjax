@@ -2166,7 +2166,7 @@ def _fit_joint_cmaes_multi_phi(
             "cmaes",
             ssr_warm,
             _n_data_warm,
-            int(x_warm.size),
+            int(x_warm.size) - int((np.asarray(prob.lb) == np.asarray(prob.ub)).sum()),
             bool(warm.success),
             c2_data=c2_data,
         )
@@ -3009,7 +3009,7 @@ def _apply_global_escape(
         # zero-weight rows stay in the residual but are not observations
         # empty only for callers without data: every residual row is then observed
         multistart_data["n_contributing_rows"] if multistart_data else int(_r_warm.size),
-        int(x_warm.size),
+        int(x_warm.size) - int((np.asarray(lb) == np.asarray(ub)).sum()),  # held slots are not DOF
         warm_success,
         c2_data=multistart_data.get("c2"),
     )

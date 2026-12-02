@@ -553,3 +553,28 @@ def test_cmaes_failure_with_a_hold_returns_the_held_value_in_the_live_vector(mon
     contrast, _, contrast_unc, _ = _head(result, "laminar_flow")
     assert np.all(contrast == _HELD["contrast"])
     assert np.all(contrast_unc == 0.0)
+
+
+def test_two_component_cmaes_warmstart_auto_skip_counts_free_parameters_only(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_core
+
+    seen = []
+    real = heterodyne_core._warmstart_auto_skip_decision
+
+    def _spy(config, kind, ssr, n_data, n_params, *a, **k):
+        seen.append(n_params)
+        return real(config, kind, ssr, n_data, n_params, *a, **k)
+
+    monkeypatch.setattr(heterodyne_core, "_warmstart_auto_skip_decision", _spy)
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    space = raw.setdefault("parameter_space", {})
+    space["bounds"] = [*space.get("bounds", []), {"name": "offset", "min": 1.05, "max": 1.05}]
+    nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
+    nlsq.update({"enable_cmaes": True, "cmaes_max_iterations": 3})  # auto-skip stays on
+    nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = "individual"
+
+    fit_nlsq(data, ConfigManager(config_override=raw))
+
+    # 3 contrast + 3 offset + 14 physics, minus the 3 held offsets.
+    assert seen == [3 + 14]
