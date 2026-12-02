@@ -24,7 +24,7 @@ import numpy as np
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.covariance import finalize_covariance
+from xpcsjax.optimization.nlsq.covariance import finalize_covariance, hessian_covariance
 from xpcsjax.optimization.nlsq.data_prep import (
     observed_equal_sigma_rows,
     sigma_in_sorted_phi_order,
@@ -37,6 +37,7 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 )
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
+from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -543,7 +544,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     popt : np.ndarray, shape (n_varying,)
         Fitted parameter values.
     pcov : np.ndarray, shape (n_varying, n_varying)
-        Parameter covariance matrix (identity fallback on missing).
+        Parameter covariance matrix (all-NaN placeholder when unavailable).
     info : dict
         Optimizer diagnostics; always contains at least ``nit`` and
         ``"hybrid_streaming_diagnostics"``.
@@ -865,55 +866,47 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # bridge permutation is identity and is retired. p0_arr / bounds_arg pass
         # straight through; the result is already native.
         #
-        # NOTE: the hierarchical loss_fn materialises the full prediction over
-        # x_data on every call — mirrors laminar; acceptable because L2 only
-        # fires for 'individual' which auto selects at small n_phi.
+        # The loss, gradient and Hessian are sums over chunks of ``chunk_size`` rows:
+        # no evaluation holds more than one chunk (ChunkedObjective, shared with
+        # laminar layer 2). The L3 penalty depends on the accumulated loss, so it is
+        # applied once on the sum, never per chunk.
         assert bounds_arg is not None, (
             "L2 hierarchical requires bounds (bounds_arg is None — pass finite "
             "physics bounds so the scaling tail is also bounded)"
         )
+        n_hier_rows = int(y_data.shape[0])
 
-        y_data_jax = jnp.asarray(y_data)
-        x_data_jax = x_data  # already numpy; model_fn accepts both
+        def _data_term(params: Any, rows: tuple[Any, ...], _aux: Any) -> Any:
+            """Sum over ``rows`` of the sigma-weighted squared residuals (JAX ops only)."""
+            x_rows, y_rows, sigma_rows = rows
+            residuals = jnp.asarray(y_rows) - model_fn(x_rows, *params)
+            return _sigma_weighted_mse(residuals, sigma_rows) * residuals.shape[0]
+
+        def _regularization(params: Any, data_loss: Any) -> Any:
+            """L3 term; depends on the accumulated loss, not on a chunk."""
+            assert adaptive_regularizer is not None
+            return adaptive_regularizer.compute_regularization_jax(
+                params, data_loss / n_hier_rows, n_hier_rows
+            )
+
+        objective = ChunkedObjective(
+            _data_term,
+            (x_data, np.asarray(y_data), sigma),
+            chunk_size=int(cfg.chunk_size),
+            penalty=_regularization if adaptive_regularizer is not None else None,
+        )
 
         def _hier_loss(params: np.ndarray) -> float:
-            """Loss in the native scaling-first param space [scaling | physics].
-
-            Includes L3 adaptive regularization when active. Honors sigma
-            weighting (Finding #4, 2026-07-23) matching the plain-path
-            branch's optimizer.fit(sigma=sigma, ...) below.
-            """
-            params_jax = jnp.asarray(params)
-            pred = model_fn(x_data_jax, *params_jax)
-            residuals = y_data_jax - pred
-            wl = _sigma_weighted_mse(residuals, sigma) * y_data.shape[0]
-            if adaptive_regularizer is not None:
-                mse = wl / y_data.shape[0]
-                wl = wl + adaptive_regularizer.compute_regularization_jax(
-                    params_jax, mse, y_data.shape[0]
-                )
-            return float(wl)
+            """Loss in the native scaling-first param space [scaling | physics]."""
+            return float(objective.value_and_grad(params)[0])
 
         _hier_counter = [0]
 
-        def _loss_jax(ph: jnp.ndarray) -> jnp.ndarray:
-            """Loss in the native scaling-first param space [scaling | physics] (JAX)."""
-            pred = model_fn(x_data_jax, *ph)
-            residuals = y_data_jax - pred
-            wl = _sigma_weighted_mse(residuals, sigma) * y_data.shape[0]
-            if adaptive_regularizer is not None:
-                mse = wl / y_data.shape[0]
-                wl = wl + adaptive_regularizer.compute_regularization_jax(ph, mse, y_data.shape[0])
-            return wl
-
-        _value_and_grad = jax.jit(jax.value_and_grad(_loss_jax))
-
         def _hier_grad(params: np.ndarray) -> np.ndarray:
             """Gradient in the native scaling-first param space."""
-            # Single forward+backward pass: value_and_grad gives both the loss
-            # and the gradient, so the monitor reuses loss_val instead of a
-            # second full _hier_loss forward pass.
-            loss_val, g = _value_and_grad(jnp.asarray(params))
+            # One chunked pass gives the loss and the gradient; the monitor reuses
+            # the loss instead of a second pass over the data.
+            loss_val, g = objective.value_and_grad(params)
             if monitor is not None:
                 # `g` and `params` are in the native scaling-first layout, which
                 # is the same layout the monitor's physical_indices /
@@ -938,68 +931,50 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         popt = np.asarray(hier_result.x, dtype=np.float64)
         n = len(popt)
 
-        # Real Hessian-based Gauss-Newton covariance (mirrors laminar's
-        # BUG-15/H-5 fix at strategies/hybrid_streaming.py:1590-1623, but
-        # deliberately diverges from it on singular Hessians -- see below).
-        # Uses the pure-JAX scalar loss `_loss_jax` already defined above for
-        # the optimizer's own gradient calls. Any failure along this path --
-        # jax.hessian raising, a non-finite Hessian, a SINGULAR Hessian, a
-        # non-finite covariance, or a negative covariance diagonal -- falls
-        # back to an identity placeholder + covariance_is_placeholder=True
-        # (single unified except below).
-        #
-        # A singular Hessian is treated as a full failure, NOT recovered via
-        # np.linalg.pinv (unlike laminar's origin). L2 uses bounded L-BFGS-B:
-        # a solution resting on a bound is not an interior stationary point,
-        # so the unconstrained Hessian there need not be positive-definite --
-        # and pinv's Moore-Penrose null-space treatment sets the singular
-        # direction's variance to EXACTLY 0.0 (infinite precision) rather
-        # than the statistically correct answer (unbounded uncertainty, since
-        # that direction is genuinely unidentified by the fit). A negative-
-        # diagonal guard alone does not catch this -- 0.0 is not < 0 -- so
-        # heterodyne_result_builder would silently clip it to sigma = 0.0,
-        # the same confidently-wrong "known" this whole guard exists to
-        # prevent, just at the zero boundary instead of the negative one.
-        # n_data <= n_params is guarded against division-by-zero the same way
-        # laminar's origin does (max(..., 1)) and is not separately detected as a
-        # placeholder case, matching the "exact mirror of laminar" decision
-        # (spec, "Approaches considered"; see Global Constraints above) --
-        # that decision covers the DOF guard only, not the pinv divergence
-        # above.
+        # Hessian-based Gauss-Newton covariance, 2 * s2 * inverse(H), from the same
+        # chunked objective as the solve (the final pass over the data is chunked
+        # too). ``hessian_covariance`` applies the out-of-core rank check: a
+        # non-finite, indefinite or numerically rank-deficient (nearly singular)
+        # Hessian has no real covariance. No pseudo-inverse: it would report the
+        # unidentified (null-space) direction's variance as EXACTLY 0.0 (infinite
+        # precision) instead of unbounded uncertainty, and L2's bounded L-BFGS-B can
+        # rest on a bound where the unconstrained Hessian is not positive-definite.
+        # Any failure along this path falls back to an all-NaN covariance +
+        # covariance_is_placeholder=True (the result builder reports unknown
+        # uncertainties). n_data <= n_params is guarded against division-by-zero
+        # with max(..., 1), as laminar does.
         n_hier_data = len(y_data)
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
         covariance_is_placeholder = False
         try:
-            popt_jax = jnp.asarray(popt)
-            H = np.asarray(jax.jit(jax.hessian(_loss_jax))(popt_jax))
+            H = objective.hessian(popt)
             if not np.all(np.isfinite(H)):
-                raise ValueError("Hessian contains non-finite entries")
-            # An indefinite Hessian inverts fine and can still have a positive
-            # inverse diagonal, so the sign check below cannot catch it.
-            if np.linalg.eigvalsh(0.5 * (H + H.T)).min() <= 0:
-                raise ValueError("Hessian is singular or not positive-definite")
-            try:
-                pcov = 2.0 * s2_hier * np.linalg.inv(H)
-            except np.linalg.LinAlgError as le:
-                raise ValueError(
-                    "Hessian is singular -- a pseudo-inverse covariance would "
-                    "misreport the unidentified (null-space) directions as "
-                    "exactly zero variance instead of unbounded uncertainty"
-                ) from le
-            if not np.all(np.isfinite(pcov)):
-                raise ValueError("Covariance contains non-finite entries")
-            if np.any(np.diag(pcov) < 0):
-                raise ValueError("Covariance has negative diagonal (Hessian not positive-definite)")
+                logger.error(
+                    "Non-finite Hessian in heterodyne L2 path; covariance is a NaN "
+                    "placeholder — reported uncertainties are NOT meaningful."
+                )
+                pcov_checked = None
+            else:
+                pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
+                if pcov_checked is None:
+                    logger.error(
+                        "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                        "placeholder — reported uncertainties are NOT meaningful."
+                    )
         except Exception as e:
             logger.error(
-                "Hessian covariance failed in heterodyne L2 path (%s); covariance "
-                "is an identity placeholder — reported uncertainties are NOT "
+                "Hessian computation failed in heterodyne L2 path (%s); covariance "
+                "is a NaN placeholder — reported uncertainties are NOT "
                 "meaningful.",
                 e,
                 exc_info=True,
             )
-            pcov = np.eye(n)
+            pcov_checked = None
+        if pcov_checked is None:
+            pcov = np.full((n, n), np.nan)
             covariance_is_placeholder = True
+        else:
+            pcov = pcov_checked
 
         info: dict[str, Any] = {
             "success": bool(hier_result.success),
@@ -1144,12 +1119,11 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             # Compute post-solve covariance condition as fallback indicator.
             # info["covariance_is_placeholder"] is DYNAMIC: the hierarchical
             # branch now computes a real Hessian-based covariance and only
-            # falls back to the identity placeholder when that fails (see the
+            # falls back to the NaN placeholder when that fails (see the
             # covariance block above), and the plain streaming branch reports
-            # whatever the optimizer produced. When the flag is True, pcov is
-            # the identity placeholder and cond(I)=1.0 would masquerade as a
-            # real, well-conditioned covariance -- report NaN there; only
-            # compute the real condition number on a genuine pcov.
+            # whatever the optimizer produced. When the flag is True,
+            # pcov is all-NaN, so its condition number is meaningless -- report
+            # NaN there; only compute the real condition number on a genuine pcov.
             is_placeholder = bool(info.get("covariance_is_placeholder", False))
             if (not is_placeholder) and pcov.ndim == 2 and pcov.shape[0] > 0:
                 pcov_cond = float(np.linalg.cond(pcov))

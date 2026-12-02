@@ -170,10 +170,11 @@ Layer activation on the STREAMING path
   ``[per_angle_params, physical_params]`` layout
   :class:`~xpcsjax.optimization.nlsq.hierarchical.HierarchicalOptimizer`
   expects (see its own docstring) -- it is passed straight through with no
-  permutation step. Covariance is computed from the Hessian of the loss
-  (``2 s^2 (H^{-1})``, falling back to a pseudo-inverse if ``H`` is
-  singular); it is an identity placeholder **only** if the Hessian
-  computation itself raises, which is logged as an error since the
+  permutation step. The loss, gradient and Hessian are computed in chunks of
+  ``chunk_size`` rows (see below). Covariance is ``2 s^2 (H^{-1})`` from the
+  Hessian of the loss; a Hessian that is non-finite, not positive-definite,
+  nearly singular or whose computation raises gives an all-NaN covariance with
+  ``covariance_is_placeholder`` (no pseudo-inverse), logged as an error since the
   reported uncertainties are then not meaningful.
 - **L3** — active whenever there is a scaling tail (``per_angle_scaling``
   is true), and skipped when ``regularization.enable`` is false or
@@ -231,10 +232,11 @@ per-angle scaling switched off, custom ``group_variance_indices`` under layer 3,
 and two times within 1e-15 of each other. The layer 2 (hierarchical) branch weights its own loss.
 ``device_info`` records ``fallback_occurred`` and ``fallback_reason``.
 
-The layer 2 branch computes its loss, gradient and Hessian in chunks of
-``chunk_size`` rows and adds them up. The input data and the final residual
-vector stay in memory, and the result is still built by evaluating the model on
-all rows at once. A Hessian that is non-finite, not positive-definite or
+The layer 2 branch of both ``laminar_flow`` and ``two_component`` computes its
+loss, gradient and Hessian in chunks of ``chunk_size`` rows and adds them up
+(``two_component``: the ``chunk_size`` of the hybrid streaming configuration). The
+input data and the final residual vector stay in memory, and the result is still built
+by evaluating the model on all rows at once. A Hessian that is non-finite, not positive-definite or
 numerically rank-deficient gives NaN uncertainties with
 ``covariance_is_placeholder``.
 
