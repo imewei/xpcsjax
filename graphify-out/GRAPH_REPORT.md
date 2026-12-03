@@ -1,4 +1,4 @@
-# Graph Report - wt-noise-scale  (2026-12-03)
+# Graph Report - xpcsjax  (2026-12-03)
 
 ## Corpus Check
 - 649 files · ~766,923 words
