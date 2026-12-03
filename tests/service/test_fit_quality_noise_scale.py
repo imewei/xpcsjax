@@ -1,6 +1,6 @@
 """The far-lag scatter block attached by ``compute_fit_quality`` (service/fit_quality.py).
 
-The block is advisory. These tests pin what it reports (against an independent
+The block is advisory. These tests pin what it reports (against a separate
 brute-force oracle) and, above all, that it can never change anything the metric
 reported before it existed.
 """

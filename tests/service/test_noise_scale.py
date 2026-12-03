@@ -30,7 +30,7 @@ from xpcsjax.service.noise_scale import (
 MAD_TO_SIGMA = 1.4826
 
 
-# --- independent oracles -------------------------------------------------------------
+# --- brute-force oracles -------------------------------------------------------------
 
 
 def _support_cells(n: int) -> list[tuple[int, int]]:
@@ -127,7 +127,7 @@ def test_scatter_matches_independent_median_mad():
     assert result["scatter"] == pytest.approx(expected_scatter, rel=1e-12)
     assert result["median"] == pytest.approx(expected_median, rel=1e-12)
 
-    # Block metrics against the independent per-band enumeration.
+    # Block metrics against the separate per-band enumeration.
     bands = _band_of_cells(n)
     per_band = [_mad_scatter([m[c] for c, b in bands.items() if b == k]) for k in range(5)]
     band_scatter = [s for s, _ in per_band]
