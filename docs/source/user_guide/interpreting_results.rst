@@ -247,11 +247,10 @@ below describe a fit graded by ``quality_flag_from_reduced_chi2`` with no overri
     (``NLSQWrapper``), the reduced :math:`\chi^2` was missing, or the data left no
     degrees of freedom on a route that reports that case explicitly.
 
-When no degrees of freedom are left, the flag depends on the route. Some routes
-report ``"unknown"``; others (the standard route without dropped chunks, the
-adapter, CMA-ES) report an infinite reduced :math:`\chi^2` and ``"poor"``, and the
-out-of-core route divides by at least one degree of freedom and grades that finite
-number.
+When no degrees of freedom are left, the outcome depends on the route and on how
+the rows were counted: the result can be ``"unknown"``, or an infinite or finite
+reduced :math:`\chi^2` graded by the bands above. Read ``reduced_chi_squared`` itself
+before trusting the flag.
 
 A fit that ran out of iterations (``convergence_status == "max_iter"``) keeps the
 flag its :math:`\chi^2` earns, ``"good"`` included, so read ``convergence_status``
