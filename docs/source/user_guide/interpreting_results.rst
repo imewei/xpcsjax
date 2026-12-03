@@ -334,16 +334,17 @@ Fixed labels: ``basis`` is ``"far_lag_mad"``, ``triangle`` is
 ``support``
     ``"common_finite"`` when both series use the cells that are finite in both
     arrays; ``"data_finite"`` when the residual is unavailable and the data
-    series uses its own finite cells. The label records the intended pairing;
-    when a series is unavailable it does not describe computed cells (for
-    example a ``memory_guard`` on a paired call reads ``"common_finite"`` with
-    both series unavailable).
+    series uses its own finite cells. When neither series was computed, the
+    label records only the intended pairing: a ``memory_guard`` on a paired
+    call reads ``"common_finite"`` with both series unavailable.
 
 ``residual_to_data_ratio``
     Residual scatter divided by data scatter, reported only when both series
-    are ``"ok"`` (``NaN`` otherwise). Below 1 the residual scatter is smaller
-    than the data scatter on the same cells, above 1 it is larger. The ratio
-    does not say why.
+    are ``"ok"`` and the quotient is finite (``NaN`` otherwise, including when
+    the quotient overflows float64 although both series are ``"ok"``, for
+    example a residual scatter of 1e300 over a data scatter of 1e-300). Below 1
+    the residual scatter is smaller than the data scatter on the same cells,
+    above 1 it is larger. The ratio does not say why.
 
 Each series holds ``status``, ``scatter``, ``median``, ``n_cells`` (finite cells
 used), ``n_excluded_nonfinite`` (cells of the support dropped because they were
@@ -388,7 +389,10 @@ numbers (the cut anti-diagonal belongs to the lower band):
 Both are ``NaN`` unless the series is ``"ok"`` and every band holds at least 30
 finite cells. The ratio is also ``NaN`` when the smallest band scatter is 0, and
 both are ``NaN`` when a band median or scatter is not finite (values near the
-float64 limit).
+float64 limit). Each is also ``NaN`` when its own quotient (largest over smallest
+band scatter; band-median range over the overall scatter) overflows float64,
+even if every band median and scatter is finite, so one can be ``NaN`` while the
+other is finite.
 
 Statuses and reasons
 ~~~~~~~~~~~~~~~~~~~~
