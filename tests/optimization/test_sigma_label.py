@@ -41,6 +41,9 @@ def _data(sigma):
         del data["sigma"]
     elif sigma == "heteroscedastic":
         data["sigma"] = 1e-4 * (1.0 + np.arange(data["g2"].size).reshape(data["g2"].shape) % 3)
+    elif sigma == "near_uniform":  # varies by 5e-8, inside the wrapper's uniformity test
+        data["sigma"] = 0.01 * np.ones_like(data["g2"])
+        data["sigma"].flat[0] = 0.01000005
     else:
         data["sigma"] = sigma * np.ones_like(data["g2"])
     return data
@@ -296,11 +299,23 @@ def test_hybrid_streaming_labels_the_sigma_it_divided_by(
         (None, "none_unweighted"),
         (1e-4, "data_uniform_dropped"),
         ("heteroscedastic", "data_dropped"),
+        ("near_uniform", "data_dropped"),
     ],
-    ids=["no_sigma", "uniform_sigma", "heteroscedastic_sigma"],
+    ids=["no_sigma", "uniform_sigma", "heteroscedastic_sigma", "near_uniform_sigma"],
 )
 def test_adapter_labels_the_sigma_it_ignored(sigma, expected):
     config = ConfigManager(config_override=base._config(_MODE))
     result = fit_nlsq_jax(_data(sigma), config, use_adapter=True)
     assert result.device_info["fallback_occurred"] is False
+    assert result.device_info["sigma_basis"] == expected
     assert sigma_source(result, _MODE) == expected
+
+
+def test_adapter_chi_squared_is_the_raw_sum_of_squares_whatever_sigma_is_supplied():
+    config = ConfigManager(config_override=base._config(_MODE))
+    chi2 = [
+        fit_nlsq_jax(_data(s), config, use_adapter=True).chi_squared
+        for s in (None, 1e-4, "heteroscedastic")
+    ]
+    assert chi2[1] == pytest.approx(chi2[0], rel=1e-9)
+    assert chi2[2] == pytest.approx(chi2[0], rel=1e-9)

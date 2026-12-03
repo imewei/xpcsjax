@@ -88,7 +88,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     strip_by_mask,
     zero_fixed_uncertainties,
 )
-from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
 from xpcsjax.utils.logging import get_logger
 
 # Import NLSQ components with graceful fallback
@@ -1665,6 +1665,17 @@ class NLSQAdapter(NLSQAdapterBase):
         )
         opt_result.uncertainties = zero_fixed_uncertainties(
             opt_result.uncertainties, resolved_physical
+        )
+
+        # This adapter never divides by sigma, so chi-squared is the raw sum of squares.
+        # Any difference between values is a weighting it ignored (exact, no tolerance).
+        sigma = getattr(data, "sigma", None)
+        opt_result.device_info["sigma_basis"] = (
+            "data_dropped"
+            if sigma is not None and np.min(sigma) != np.max(sigma)
+            else sigma_basis_of(
+                sigma, bool(getattr(data, "sigma_is_default", False)), dropped_uniform=True
+            )
         )
 
         logger.info(

@@ -173,7 +173,7 @@ the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
     No :math:`\sigma` was supplied and the route divided by the 0.01
     placeholder. For one residual vector that multiplies the raw sum of
     squares by :math:`10^4`. Sequential per-angle, out-of-core, stratified
-    least-squares and CMA-ES fits do this. CMA-ES with shear weighting
+    least-squares, hybrid-streaming and CMA-ES fits do this. CMA-ES with shear weighting
     divides by the placeholder scaled per angle and reports
     ``"default_constant_0.01+shear_weights"``.
 
@@ -188,6 +188,15 @@ the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
     squares, not the sum divided by :math:`\sigma^2`. The sequential route
     divides by the same array (``"data"``).
 
+``"data_dropped"``
+    A :math:`\sigma` that differs from point to point, even slightly, was supplied
+    and the opt-in ``NLSQAdapter`` (``use_adapter=True``) ignored it, so
+    :math:`\chi^2` is the raw sum of squares. A :math:`\sigma` that is the same
+    everywhere is labelled ``"none_unweighted"`` (placeholder) or
+    ``"data_uniform_dropped"``. ``fit_nlsq_jax`` logs a warning for a
+    :math:`\sigma` the adapter drops, unless its values agree to within the
+    standard route's uniformity test (relative 1e-5).
+
 The factor above holds for the same residual vector only. Routes also differ
 in which rows they leave out and in the parameters they land on (the sequential
 route fits each angle alone and combines the results), so the raw sums of
@@ -195,13 +204,6 @@ squares of two routes can differ too: one dataset gave 0.0845 on the standard
 route and about 0.155 on the sequential route (#110, cause not established).
 Compare :math:`\chi^2` between fits on one route, or compare raw sums of
 squares evaluated on the same rows.
-
-``"data_dropped"``
-    A :math:`\sigma` that varies from point to point was supplied and the
-    opt-in ``NLSQAdapter`` (``use_adapter=True``) ignored it, so
-    :math:`\chi^2` is the raw sum of squares. The adapter logs a warning when
-    this happens; a uniform or placeholder :math:`\sigma` it ignores is
-    labelled ``"none_unweighted"`` or ``"data_uniform_dropped"``.
 
 Hybrid streaming divides by the same :math:`\sigma` as stratified least
 squares (the per-row values when an angle repeats, else the grid), so its
@@ -218,28 +220,31 @@ configured minimum up to 80 %, and ``"poor"`` below it.
 Quality flag triage
 -------------------
 
-The ``quality_flag`` is a coarse four-level summary driven by the
-reduced :math:`\chi^2` band (``quality_flag_from_reduced_chi2`` in
+The ``quality_flag`` of a ``laminar_flow`` or static fit is a coarse summary of
+the reduced :math:`\chi^2` (``quality_flag_from_reduced_chi2`` in
 ``results.py``). The bands are on the :math:`\chi^2` scale of the route that
-produced the fit, so read them together with ``sigma_source`` above; the
-multistart ranking and the validation helpers use their own cut-offs
-(``< 2`` / ``< 10`` and ``<= 2`` / ``<= 5``). The number of parameters at a
-bound does not enter the flag.
+produced the fit, so read them together with ``sigma_source`` above. The number
+of parameters at a bound does not enter the flag. Other classifiers exist: a
+``two_component`` fit grades with ``<= 2`` good and ``<= 5`` marginal
+(``validation.py``), and the multistart final bands are ``< 2`` and ``< 10``.
 
 ``"good"``
     Reduced :math:`\chi^2 < 1.5`.
 
 ``"marginal"``
-    Reduced :math:`\chi^2 < 3.0` — converged, but worth a second look at the
-    diagnostics.
+    Reduced :math:`\chi^2 < 3.0`. A fit that ran out of iterations
+    (``convergence_status == "max_iter"``) can also be marginal, so check the
+    status as well as the band.
 
 ``"poor"``
-    Reduced :math:`\chi^2 \ge 3.0`. Do not use the parameter values
-    for scientific reporting without re-inspecting the diagnostics.
+    Reduced :math:`\chi^2 \ge 3.0`, or one that is not a number (no degrees of
+    freedom left on a static fit). Do not use the parameter values for
+    scientific reporting without re-inspecting the diagnostics.
 
 ``"unknown"``
-    The reduced :math:`\chi^2` was ``None`` or non-finite, so the fit
-    could not be classified.
+    No degrees of freedom were left from the observed rows, or chunks were
+    dropped (``laminar_flow``), or the reduced :math:`\chi^2` was missing
+    (``two_component``).
 
 Always inspect ``recovery_actions`` when ``quality_flag`` is
 ``"marginal"``, ``"poor"``, or ``"unknown"``. The structured trail
