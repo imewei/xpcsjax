@@ -71,11 +71,14 @@ def sigma_source(result: OptimizationResult, mode: str) -> str:
       the standard route drops it, so chi2 is the raw SSR, not SSR / sigma**2.
     * ``"default_constant_0.01+shear_weights"`` — CMA-ES with shear weighting,
       which divides the placeholder by the per-angle weights.
+    * ``"data_dropped"`` — the opt-in ``NLSQAdapter`` ignored a ``sigma`` that varies
+      from point to point, so chi2 is the raw SSR.
 
     A route that records what it divided by in ``device_info["sigma_basis"]``
-    (standard, sequential, out-of-core, stratified least squares, CMA-ES) is
-    reported as recorded; the rules above, which go by whether the caller supplied a
-    ``sigma``, are the fallback for the routes that do not (streaming).
+    (standard, sequential, out-of-core, stratified least squares, hybrid streaming,
+    CMA-ES, the adapter) is reported as recorded; the rules above, which go by whether
+    the caller supplied a ``sigma``, are the fallback for a result that records
+    nothing (a result loaded from an older file).
     """
     if mode == "two_component":
         return "far_lag_estimate"

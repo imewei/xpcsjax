@@ -41,6 +41,9 @@ def _data(sigma):
         del data["sigma"]
     elif sigma == "heteroscedastic":
         data["sigma"] = 1e-4 * (1.0 + np.arange(data["g2"].size).reshape(data["g2"].shape) % 3)
+    elif sigma == "near_uniform":  # varies by 5e-8, inside the wrapper's uniformity test
+        data["sigma"] = 0.01 * np.ones_like(data["g2"])
+        data["sigma"].flat[0] = 0.01000005
     else:
         data["sigma"] = sigma * np.ones_like(data["g2"])
     return data
@@ -250,3 +253,141 @@ def test_cmaes_labels_the_sigma_both_of_its_solves_divide_by(sigma, nlsq, expect
     result = fit_nlsq_cmaes(data, config)
     assert result.device_info["method"] == "cmaes"
     assert sigma_source(result, _MODE) == expected
+
+
+# --- hybrid streaming and the opt-in adapter ----------------------------------------
+
+
+def _streaming_fit(
+    monkeypatch, sigma, drop_data_sigma=False, per_angle_mode="auto", rows=None, hybrid=True
+):
+    """A real hybrid-streaming laminar fit whose stratified copy carries ``sigma``."""
+    data, config = base._hybrid_streaming_fake_stratify_and_config(
+        monkeypatch=monkeypatch, n_phi=3, per_angle_mode=per_angle_mode
+    )
+    if drop_data_sigma:
+        del data["sigma"]
+    stratify = NLSQWrapper._apply_stratification_if_needed
+
+    def with_sigma(self, *args, **kwargs):
+        stratified = stratify(self, *args, **kwargs)
+        stratified.sigma = sigma
+        if rows is not None:
+            stratified.sigma_rows = rows * np.ones(stratified.g2_flat.size)
+        return stratified
+
+    monkeypatch.setattr(NLSQWrapper, "_apply_stratification_if_needed", with_sigma)
+    result = fit_nlsq_jax(data, config, use_adapter=False)
+    if hybrid:
+        assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("sigma", "drop_data_sigma", "expected"),
+    [
+        (np.full((3, 10, 10), 1e-4), False, "data"),
+        (np.full((3, 10, 10), 0.01), True, "default_constant_0.01"),
+        (None, False, "none_unweighted"),
+    ],
+    ids=["supplied_sigma", "placeholder_sigma", "unit_sigma"],
+)
+def test_hybrid_streaming_labels_the_sigma_it_divided_by(
+    monkeypatch, sigma, drop_data_sigma, expected
+):
+    result = _streaming_fit(monkeypatch, sigma, drop_data_sigma)
+    assert result.device_info["sigma_basis"] == expected
+    assert sigma_source(result, _MODE) == expected
+
+
+@pytest.mark.parametrize(
+    ("sigma", "expected"),
+    [
+        (None, "none_unweighted"),
+        (1e-4, "data_uniform_dropped"),
+        ("heteroscedastic", "data_dropped"),
+        ("near_uniform", "data_dropped"),
+    ],
+    ids=["no_sigma", "uniform_sigma", "heteroscedastic_sigma", "near_uniform_sigma"],
+)
+def test_adapter_labels_the_sigma_it_ignored(sigma, expected):
+    config = ConfigManager(config_override=base._config(_MODE))
+    result = fit_nlsq_jax(_data(sigma), config, use_adapter=True)
+    assert result.device_info["fallback_occurred"] is False
+    assert result.device_info["sigma_basis"] == expected
+    assert sigma_source(result, _MODE) == expected
+
+
+def test_adapter_chi_squared_is_the_raw_sum_of_squares_whatever_sigma_is_supplied():
+    config = ConfigManager(config_override=base._config(_MODE))
+    results = [
+        fit_nlsq_jax(_data(s), config, use_adapter=True) for s in (None, 1e-4, "heteroscedastic")
+    ]
+    assert all(r.device_info.get("fallback_occurred") is False for r in results)
+    chi2 = [r.chi_squared for r in results]
+    assert np.isfinite(chi2[0]) and chi2[0] > 0
+    assert chi2[1] == pytest.approx(chi2[0], rel=1e-9)
+    assert chi2[2] == pytest.approx(chi2[0], rel=1e-9)
+
+
+def test_a_direct_adapter_call_with_an_empty_sigma_is_unweighted():
+    # fit_nlsq_jax never produces an empty sigma; a direct caller can.
+    from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
+
+    obj, config, x0, bounds, scaling = _wrapper_inputs(None)
+    obj.sigma = np.empty(0)
+    result = NLSQAdapter().fit(
+        obj, config, x0, bounds, analysis_mode=_MODE, per_angle_scaling_initial=scaling
+    )
+    assert result.device_info["sigma_basis"] == "none_unweighted"
+
+
+@pytest.mark.parametrize("per_angle_mode", ["individual", "constant"])
+def test_hybrid_streaming_labels_the_other_per_angle_modes(monkeypatch, per_angle_mode):
+    result = _streaming_fit(monkeypatch, np.full((3, 10, 10), 1e-4), per_angle_mode=per_angle_mode)
+    assert result.device_info["sigma_basis"] == "data"
+    result = _streaming_fit(monkeypatch, None, per_angle_mode=per_angle_mode)
+    assert result.device_info["sigma_basis"] == "none_unweighted"
+
+
+def test_hybrid_streaming_rows_override_the_grid_in_the_label(monkeypatch):
+    # No sigma was supplied (placeholder flag set) but the rows carry 0.5: the solve
+    # divides by the rows, not by the placeholder.
+    result = _streaming_fit(monkeypatch, None, drop_data_sigma=True, rows=0.5)
+    assert result.device_info["sigma_basis"] == "data"
+    result = _streaming_fit(monkeypatch, None, drop_data_sigma=True, rows=0.01)
+    assert result.device_info["sigma_basis"] == "default_constant_0.01"
+
+
+def test_hybrid_streaming_chi_squared_follows_the_labelled_sigma(monkeypatch):
+    unit = _streaming_fit(monkeypatch, None)
+    scaled = _streaming_fit(monkeypatch, np.full((3, 10, 10), 0.01))
+    assert unit.device_info["sigma_basis"] == "none_unweighted"
+    assert scaled.device_info["sigma_basis"] == "data"
+    assert np.isfinite(unit.chi_squared) and unit.chi_squared > 0
+    # chi-squared divides by sigma**2: 1e4 times the unit-weight value, up to the
+    # small shift of the optimum between two solves.
+    assert scaled.chi_squared == pytest.approx(1e4 * unit.chi_squared, rel=0.25)
+
+
+def test_a_failed_hybrid_stream_keeps_a_label_from_the_fallback(monkeypatch):
+    def fail(self, *args, **kwargs):
+        raise RuntimeError("forced streaming failure")
+
+    monkeypatch.setattr(NLSQWrapper, "_fit_with_stratified_hybrid_streaming", fail)
+    result = _streaming_fit(monkeypatch, np.full((3, 10, 10), 1e-4), hybrid=False)
+    assert result.device_info["fallback_occurred"] is True
+    assert result.device_info["sigma_basis"] == "data"
+
+
+def test_an_adapter_that_declines_leaves_the_wrapper_label(monkeypatch):
+    from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
+
+    def decline(self, *args, **kwargs):
+        raise ValueError("forced adapter decline")
+
+    monkeypatch.setattr(NLSQAdapter, "fit", decline)
+    config = ConfigManager(config_override=base._config(_MODE))
+    result = fit_nlsq_jax(_data("heteroscedastic"), config, use_adapter=True)
+    assert result.device_info["fallback_occurred"] is True
+    assert result.device_info["sigma_basis"] == "data"

@@ -13,6 +13,20 @@ the rendered documentation.
 
 ### Fixed
 
+- **`sigma_source` names what hybrid streaming and the adapter divided by** (#110).
+  Hybrid-streaming results recorded no `sigma_basis`, so, with stratification
+  diagnostics off (the default), a streaming fit that divided by the 0.01 placeholder
+  was labelled `none_unweighted`, and one with unit weights `data`. They now record it with the rule stratified least squares uses (the per-row
+  `sigma` when an angle repeats, else the grid). The opt-in `NLSQAdapter` never divides
+  by `sigma`; `NLSQAdapter.fit` now records `data_dropped` for a `sigma` that differs from
+  point to point, even slightly (it was labelled `data`), and `none_unweighted` or
+  `data_uniform_dropped` for a placeholder or uniform one. The quality-flag section of `interpreting_results.rst` now matches the code for
+  `laminar_flow` and static fits graded by the reduced-chi-squared classifier (`< 1.5` good,
+  `< 3.0` marginal; the bound count is not used) and names the routes that override it and
+  the other classifiers. Fit
+  results are unchanged. One rule for a uniform `sigma` across routes is not part of
+  this change: it would alter fit results (and the parity goldens), so it stays a
+  maintainer decision; the scale differences remain documented and labelled per route.
 - **`laminar_flow` and static fits reject a `t1`/`t2` pair they cannot read** (#108).
   Gridded input whose `t1` and `t2` hold different times, or a 2-D time grid that is
   not `indexing="ij"` (`numpy.meshgrid`'s default is `"xy"`), used to fit without an

@@ -507,9 +507,9 @@ def fit_nlsq_jax(
     # Create optimizer and run optimization
     if _use_adapter:
         # NLSQAdapter.fit() has neither a ``sigma`` nor an ``on_iteration``
-        # parameter (verified: adapter.py has zero sigma/weight/uncertainty
-        # references), unlike the NLSQWrapper.fit() path used below when
-        # use_adapter=False. Silently dropping a caller's uncertainty
+        # parameter and never divides by sigma (it reads ``data.sigma`` only
+        # afterwards, to label the result), unlike the NLSQWrapper.fit() path
+        # used below when use_adapter=False. Silently dropping a caller's uncertainty
         # weighting would return materially different fitted parameters with
         # no indication why; warn loudly instead of building adapter-side
         # support for this experimental opt-in path.
