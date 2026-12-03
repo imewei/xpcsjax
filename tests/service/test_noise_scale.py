@@ -7,6 +7,7 @@ plain ``np.median`` / MAD, independently of the module's row-slice gather.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import subprocess
 import sys
@@ -15,6 +16,9 @@ import warnings
 
 import numpy as np
 import pytest
+
+from xpcsjax.io.json_utils import json_safe
+from xpcsjax.service import noise_scale
 from xpcsjax.service.noise_scale import (
     build_noise_scale_block,
     far_lag_pair,
@@ -22,9 +26,6 @@ from xpcsjax.service.noise_scale import (
     far_lag_support_size,
     unavailable,
 )
-
-from xpcsjax.io.json_utils import json_safe
-from xpcsjax.service import noise_scale
 
 MAD_TO_SIGMA = 1.4826
 
@@ -368,6 +369,32 @@ def test_pair_common_finite_support_uses_both_masks():
     assert pair["support"] == "common_finite"
     assert pair["data"]["n_cells"] == pair["residual"]["n_cells"] == len(cells) - 2
     assert pair["data"]["n_excluded_nonfinite"] == 2
+
+
+def test_pair_scatter_failure_is_marked_unavailable_and_traced_at_debug(monkeypatch, caplog):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(noise_scale, "far_lag_scatter", boom)
+    n = 41
+    observed = _symmetric_noise(n, 0.1, np.random.default_rng(95))
+    fitted = _symmetric_noise(n, 0.02, np.random.default_rng(96), 1.0)
+    with caplog.at_level(logging.DEBUG, logger="xpcsjax.service.noise_scale"):
+        pair = far_lag_pair(observed, observed - fitted)
+
+    assert pair["data"] == unavailable("computation_failed")
+    assert pair["residual"] == unavailable("computation_failed")
+    traced = [
+        r
+        for r in caplog.records
+        if r.name == "xpcsjax.service.noise_scale"
+        and r.levelno == logging.DEBUG
+        and r.exc_info is not None
+        and isinstance(r.exc_info[1], RuntimeError)
+        and str(r.exc_info[1]) == "boom"
+    ]
+    assert traced
+    assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
 
 
 # --- block assembly and persistence ---------------------------------------------------

@@ -23,9 +23,12 @@ chi-squared. The module is NumPy-only (no JAX) so the GUI process may import it.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 MIN_CELLS: int = 30
 # Upper bound on working memory the scatter computation may need (bytes). Read at
@@ -281,6 +284,9 @@ def _safe_scatter(matrix: np.ndarray, valid_with: np.ndarray | None = None) -> d
     try:
         return far_lag_scatter(matrix, valid_with=valid_with)
     except Exception:
+        logger.debug(
+            "noise_scale: far-lag scatter failed; series marked unavailable", exc_info=True
+        )
         return unavailable(_FAILED)
 
 
