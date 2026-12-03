@@ -1,4 +1,4 @@
-"""The stratified solve restarts once from a status 2, 3 or 4 stop (#117).
+"""The stratified solve restarts from a status 2, 3 or 4 stop until a restart gains nothing (#117).
 
 NLSQ's trust-region solve can stop on a tiny step or cost change while a collapsed trust
 radius leaves it away from a minimum. The cost it reports as converged is then above the
@@ -106,6 +106,43 @@ def test_a_typed_restart_failure_propagates(error):
         _polish_early_stop(_ls(error), {}, _solve(3, 100.0), _FTOL, _LOG)
 
 
+def test_a_kept_restart_that_stops_early_again_is_restarted_until_it_gains_nothing():
+    first = _solve(4, 100.0, x=(1.0, 2.0))
+    second = _solve(3, 50.0, x=(1.1, 2.1))
+    third = _solve(3, 25.0, x=(1.2, 2.2))
+    flat = _solve(3, 25.0, x=(1.3, 2.3))  # no gain: not kept, ends the chain
+    ls = _ls(second, third, flat)
+
+    result = _polish_early_stop(ls, {}, first, _FTOL, _LOG)
+
+    assert result is third
+    assert len(ls.calls) == 3
+    np.testing.assert_array_equal(ls.calls[1]["x0"], second["x"])  # each from the last kept
+    np.testing.assert_array_equal(ls.calls[2]["x0"], third["x"])
+
+
+def test_the_restarts_stop_at_the_cap_even_when_each_still_gains():
+    from xpcsjax.optimization.nlsq.strategies.stratified_ls import _MAX_POLISH_RESTARTS
+
+    costs = [100.0 / 2 ** (k + 1) for k in range(_MAX_POLISH_RESTARTS + 3)]
+    ls = _ls(*[_solve(3, c) for c in costs])
+
+    result = _polish_early_stop(ls, {}, _solve(3, 100.0), _FTOL, _LOG)
+
+    assert len(ls.calls) == _MAX_POLISH_RESTARTS
+    assert result["cost"] == costs[_MAX_POLISH_RESTARTS - 1]
+
+
+def test_a_later_restart_error_keeps_the_best_solve_so_far(caplog):
+    first = _solve(3, 100.0)
+    better = _solve(3, 50.0)
+
+    with caplog.at_level(logging.WARNING):
+        assert _polish_early_stop(_ls(better, ValueError("bad")), {}, first, _FTOL, _LOG) is better
+
+    assert "Polish restart failed" in caplog.text
+
+
 # --- the real solver on a small fixture -----------------------------------------------
 
 
@@ -144,7 +181,8 @@ def test_a_second_solve_from_the_returned_parameters_gains_nothing(monkeypatch, 
     # The real ftol. The polished cost sits about 3e-9 from the best reached, so on a CPU
     # whose trajectory differs this bound is the one to revisit, not the polish.
     assert again["cost"] > kept[0]["cost"] * (1.0 - _FTOL)
-    assert len(fitted) == 2 and kept[0] is fitted[1][0]  # the polish ran and was kept
+    # a restart ran and was kept; the chain ended on a restart that gained nothing
+    assert len(fitted) >= 2 and kept[0] is not fitted[0][0]
 
 
 def test_a_converged_stop_keeps_the_first_solve(monkeypatch, solves):

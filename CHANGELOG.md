@@ -136,15 +136,18 @@ the rendered documentation.
   Not in this release: fit entry points checking the settings before solver choice, the
   `sync_time_axis` origin rule, and removal of remaining `dt=0.001`/`0.01` defaults in
   `service` and `cli/plot_families/simulated.py`; those follow in a second PR.
-- **The stratified solve restarts once after a status 2, 3 or 4 stop** (#117).
-  NLSQ's trust-region solve can end with a tiny step or cost change away from a
-  minimum and report `converged`; on one 1.2 million row `constant` fit the cost
-  was 0.2% high. After such a stop the solve now restarts once from the result and
-  keeps the restart only if it succeeded and its cost is lower by more than
-  `ftol`; otherwise the first result is returned as it was, and an ordinary error
-  in the restart is logged and ignored. Costs one extra `least_squares` call per
-  such fit. Checked on a 19,200 row `auto` (averaged) fit; the 1.2 million row
-  `constant` case is not re-run.
+- **The stratified solve restarts after a status 2, 3 or 4 stop until a restart gains
+  nothing** (#117). NLSQ's trust-region solve can end with a tiny step or cost change
+  away from a minimum and report `converged`; on one 1.2 million row `constant` fit
+  the cost was 0.2% high. After such a stop the solve restarts from the result and
+  keeps a restart only if it succeeded and its cost is lower by more than `ftol`; a
+  kept restart that again stops on status 2, 3 or 4 is restarted in turn, at most five
+  times. A single restart left that fit 2e-5 above its minimum; the chain reaches the
+  streaming minimum (2·cost 293,833.8159 on both routes, 1e-10 apart). If no restart
+  is kept the first result is returned as it was, and an ordinary error in a restart
+  keeps the best result so far. Costs two to three evaluations per restart, one extra
+  `least_squares` call on an already converged fit. Checked on the 1.2 million row
+  `constant` fit (3 angles, `dt` free) and on a 19,200 row `auto` (averaged) fit.
 - **PySide6 and pyqtgraph are required dependencies**, as in the conda recipes.
   Every pip install now downloads Qt, and installing fails on a platform without
   PySide6 wheels. The `gui` extra is empty and kept so that older install

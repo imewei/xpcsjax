@@ -242,31 +242,42 @@ def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
     return count
 
 
+_MAX_POLISH_RESTARTS = 5
+
+
 def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any) -> Any:
-    """Restart once from a status 2, 3 or 4 stop; keep the restart only if it is better.
+    """Restart from a status 2, 3 or 4 stop until a restart stops gaining.
 
     Those statuses stop on a small step or cost change, which a collapsed trust radius also
-    produces away from a minimum (#117). The restart is kept only when it succeeded and its
-    cost is lower by more than ``ftol * cost``; otherwise the first result is returned
-    unchanged. An ordinary error in the restart keeps the first result too; typed
-    optimization failures and ``MemoryError`` propagate.
+    produces away from a minimum (#117). A restart is kept only when it succeeded and its
+    cost is lower by more than ``ftol * cost``. A kept restart that again ends on status 2, 3
+    or 4 is restarted in turn, at most ``_MAX_POLISH_RESTARTS`` times in all (one restart
+    left a 1.2 M-row fit 2e-5 above its minimum; each further one is two or three
+    evaluations). The first result is returned unchanged when no restart is kept. An
+    ordinary error in a restart keeps the best result so far; typed optimization failures
+    and ``MemoryError`` propagate.
     """
-    if result.get("status") not in (2, 3, 4):
-        return result
-    try:
-        polish = ls.least_squares(**{**kwargs, "x0": np.asarray(result["x"])})
-    except (NLSQOptimizationError, MemoryError):
-        raise
-    except Exception as exc:
-        log.warning(f"Polish restart failed ({type(exc).__name__}: {exc}); keeping the first solve")
-        return result
-    if polish.get("success") and polish["cost"] < result["cost"] * (1.0 - ftol):
+    best = result
+    for _ in range(_MAX_POLISH_RESTARTS):
+        if best.get("status") not in (2, 3, 4):
+            break
+        try:
+            polish = ls.least_squares(**{**kwargs, "x0": np.asarray(best["x"])})
+        except (NLSQOptimizationError, MemoryError):
+            raise
+        except Exception as exc:
+            log.warning(
+                f"Polish restart failed ({type(exc).__name__}: {exc}); keeping the best solve so far"
+            )
+            break
+        if not (polish.get("success") and polish["cost"] < best["cost"] * (1.0 - ftol)):
+            break
         log.info(
-            f"Polish restart lowered the cost {result['cost']:.8e} -> {polish['cost']:.8e} "
-            f"(status {result['status']} stop was early)"
+            f"Polish restart lowered the cost {best['cost']:.8e} -> {polish['cost']:.8e} "
+            f"(status {best['status']} stop was early)"
         )
-        return polish
-    return result
+        best = polish
+    return best
 
 
 def fit_with_stratified_least_squares(
