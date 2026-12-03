@@ -308,9 +308,10 @@ Undefined numbers are ``NaN`` in memory and ``null`` in the JSON.
 
 The block is descriptive. It is never an input to a solve, a weight, a
 ``quality_flag``, the NRMSE or any other gate, and it is not the :math:`\sigma`
-the fit divided by. If it cannot be computed, the ``noise_scale`` key is absent
-(or one angle is marked ``computation_failed``) and every other key of
-``fit_quality`` is unchanged.
+the fit divided by. A setup, import or assembly failure drops the ``noise_scale``
+key; a failure computing one angle's series marks that series
+``computation_failed``; a failure of the summary log line leaves the assembled
+block intact. None of them changes any other key of ``fit_quality``.
 
 What the block holds
 ~~~~~~~~~~~~~~~~~~~~
@@ -333,7 +334,10 @@ Fixed labels: ``basis`` is ``"far_lag_mad"``, ``triangle`` is
 ``support``
     ``"common_finite"`` when both series use the cells that are finite in both
     arrays; ``"data_finite"`` when the residual is unavailable and the data
-    series uses its own finite cells.
+    series uses its own finite cells. The label records the intended pairing;
+    when a series is unavailable it does not describe computed cells (for
+    example a ``memory_guard`` on a paired call reads ``"common_finite"`` with
+    both series unavailable).
 
 ``residual_to_data_ratio``
     Residual scatter divided by data scatter, reported only when both series
@@ -382,7 +386,9 @@ numbers (the cut anti-diagonal belongs to the lower band):
     scatter.
 
 Both are ``NaN`` unless the series is ``"ok"`` and every band holds at least 30
-finite cells. The ratio is also ``NaN`` when the smallest band scatter is 0.
+finite cells. The ratio is also ``NaN`` when the smallest band scatter is 0, and
+both are ``NaN`` when a band median or scatter is not finite (values near the
+float64 limit).
 
 Statuses and reasons
 ~~~~~~~~~~~~~~~~~~~~
@@ -399,7 +405,8 @@ Statuses and reasons
     ``"degenerate"``.
 
 ``"constant"``
-    Every retained cell is equal; the scatter is 0.
+    Every retained cell is equal; the scatter is 0. The band numbers and
+    ``residual_to_data_ratio`` are ``NaN``, as for ``"degenerate"``.
 
 ``"degenerate"``
     The scatter is 0 but the retained cells are not all equal (quantized or
@@ -422,7 +429,10 @@ Statuses and reasons
     series are marked; nothing is subsampled.
 
 ``"computation_failed"``
-    The computation raised.
+    The computation raised, the matrix has a complex or non-numeric dtype, or
+    the overall median or scatter is not finite (values near the float64
+    limit). When the residual series is in this state the data series is
+    recomputed on its own finite cells (``support`` is ``"data_finite"``).
 
 For the residual only:
 

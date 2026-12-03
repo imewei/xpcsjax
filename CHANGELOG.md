@@ -29,9 +29,11 @@ the rendered documentation.
   `two_component` residual is reported only when `phi_angles_list` is finite and
   strictly increasing. Advisory and read-only: it is not the fit's sigma, must not
   normalize chi-squared, and changes no weight, sigma, `quality_flag`, `nrmse` or gate.
-  It runs under its own error boundary, so a failure drops the key (or marks one angle
-  `computation_failed`) and leaves the rest of `fit_quality` unchanged. See
-  "Far-lag noise scale (advisory)" in the interpreting-results guide.
+  It runs under its own error boundary: a setup, import or assembly failure drops the
+  key, a failure computing one angle's series marks that series `computation_failed`,
+  and a failure of the summary log line leaves the assembled block intact; none of them
+  changes the rest of `fit_quality`. See "Far-lag noise scale (advisory)" in the
+  interpreting-results guide.
 
 ### Fixed
 
