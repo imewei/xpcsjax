@@ -295,6 +295,190 @@ Typical tags are:
 The trail is a plain ``list[str]``, append-only, and survives
 serialisation, so it can be audited after the fact.
 
+Far-lag noise scale (advisory)
+------------------------------
+
+Fits run through the CLI or the GUI attach the NRMSE block under
+``result.nlsq_diagnostics["fit_quality"]``. That block also carries
+``noise_scale``: per angle, how scattered the two-time matrix is far from the
+diagonal and how scattered the fit residual is on the same cells. It is saved with
+the other diagnostics (``nlsq_result.json`` under
+``metadata.nlsq_diagnostics.fit_quality``, and the NPZ ``metadata_json``).
+Undefined numbers are ``NaN`` in memory and ``null`` in the JSON.
+
+The block is descriptive. It is never an input to a solve, a weight, a
+``quality_flag``, the NRMSE or any other gate, and it is not the :math:`\sigma`
+the fit divided by. A setup, import or assembly failure drops the ``noise_scale``
+key; a failure computing one angle's series marks that series
+``computation_failed``; a failure of the summary log line leaves the assembled
+block intact. None of them changes any other key of ``fit_quality``.
+
+What the block holds
+~~~~~~~~~~~~~~~~~~~~
+
+Fixed labels: ``basis`` is ``"far_lag_mad"``, ``triangle`` is
+``"strict_upper"``, ``frame0_excluded`` is ``True`` and ``min_lag_rule`` is
+``"lag>=max(1,N//2)"``. ``angles`` maps the row index of the angle (a string,
+``"0"``, ``"1"``, ...) to one record:
+
+``phi_deg``
+    The angle of that row.
+
+``data``
+    The series for the observed matrix ``c2_exp``.
+
+``residual``
+    The series for ``c2_exp`` minus the fitted surface on the same grid, the
+    surface the NRMSE uses.
+
+``support``
+    ``"common_finite"`` when both series use the cells that are finite in both
+    arrays; ``"data_finite"`` when the residual is unavailable and the data
+    series uses its own finite cells. When neither series was computed, the
+    label records only the intended pairing: a ``memory_guard`` on a paired
+    call reads ``"common_finite"`` with both series unavailable.
+
+``residual_to_data_ratio``
+    Residual scatter divided by data scatter, reported only when both series
+    are ``"ok"`` and the quotient is finite (``NaN`` otherwise, including when
+    the quotient overflows float64 although both series are ``"ok"``, for
+    example a residual scatter of 1e300 over a data scatter of 1e-300). Below 1
+    the residual scatter is smaller than the data scatter on the same cells,
+    above 1 it is larger. The ratio does not say why.
+
+Each series holds ``status``, ``scatter``, ``median``, ``n_cells`` (finite cells
+used), ``n_excluded_nonfinite`` (cells of the support dropped because they were
+not finite), ``block_mad_ratio`` and ``block_median_drift_over_scatter``. A
+series that could not be computed holds only ``status`` (``"unavailable"``) and
+``reason``. ``summary`` holds ``data_scatter_median`` and
+``residual_scatter_median``, the medians over the angles whose series is
+``"ok"`` (``NaN`` if none); they feed one INFO log line per fit.
+
+The scatter of a series is
+
+.. math::
+
+   \text{scatter} \;=\; 1.4826 \cdot \operatorname{median}\bigl|x - \operatorname{median}(x)\bigr|
+
+over the finite cells of the support, on the raw values (no detrending and no
+subsampling).
+
+Support
+~~~~~~~
+
+For an :math:`N \times N` matrix as loaded (after angle filtering, frame
+trimming, symmetrisation and diagonal correction) the cutoff is
+:math:`L = \max(1, N // 2)`. The support is the strict upper triangle with row
+:math:`i \ge 1`, lag :math:`j - i \ge L` and :math:`j \le N - 1`. Frame 0 (the
+first retained frame, index 0) is excluded, as are the diagonal band and the
+lower triangle, which is never read. The support holds :math:`m(m+1)/2` cells
+with :math:`m = \max(0, N - 1 - L)`: 190 cells at :math:`N = 40` and 12,497,500
+at :math:`N = 10000`. There is no tunable parameter.
+
+Five bands of the support, split by the waiting time :math:`s = i + j` so that
+each holds about a fifth of the cells, give the two descriptive variation
+numbers (the cut anti-diagonal belongs to the lower band):
+
+``block_mad_ratio``
+    Largest band scatter divided by the smallest.
+
+``block_median_drift_over_scatter``
+    Largest band median minus smallest band median, divided by the overall
+    scatter.
+
+Both are ``NaN`` unless the series is ``"ok"`` and every band holds at least 30
+finite cells. The ratio is also ``NaN`` when the smallest band scatter is 0, and
+both are ``NaN`` when a band median or scatter is not finite (values near the
+float64 limit). Each is also ``NaN`` when its own quotient (largest over smallest
+band scatter; band-median range over the overall scatter) overflows float64,
+even if every band median and scatter is finite, so one can be ``NaN`` while the
+other is finite.
+
+Statuses and reasons
+~~~~~~~~~~~~~~~~~~~~
+
+``status`` of a series:
+
+``"ok"``
+    Scatter and median are finite and the scatter is above 0.
+
+``"insufficient"``
+    Fewer than 30 finite cells in the support (this includes any matrix with
+    :math:`N < 3`, whose support is empty). The numbers are ``NaN``; the counts
+    stay numeric. This takes precedence over ``"constant"`` and
+    ``"degenerate"``.
+
+``"constant"``
+    Every retained cell is equal; the scatter is 0. The band numbers and
+    ``residual_to_data_ratio`` are ``NaN``, as for ``"degenerate"``.
+
+``"degenerate"``
+    The scatter is 0 but the retained cells are not all equal (quantized or
+    photon-starved data). The scatter is 0, the band numbers are ``NaN`` and
+    ``residual_to_data_ratio`` is ``NaN``.
+
+``"unavailable"``
+    The series was not computed; ``reason`` says why.
+
+``reason`` of an unavailable series, for either series:
+
+``"shape_mismatch"``
+    The observed matrix is not a square 2-D array (both series), or the fitted
+    surface has a different shape from the data (residual only).
+
+``"memory_guard"``
+    The diagnostic budgets :math:`3 M \times 8` bytes plus O(:math:`N`) of
+    working memory (:math:`M` is the support size) and that exceeds 1 GiB, which
+    happens above about 18,900 frames. When the residual is available both
+    series are marked; nothing is subsampled.
+
+``"computation_failed"``
+    The computation raised, the matrix has a complex or non-numeric dtype, or
+    the overall median or scatter is not finite (values near the float64
+    limit). When the residual series is in this state the data series is
+    recomputed on its own finite cells (``support`` is ``"data_finite"``).
+
+For the residual only:
+
+``"evaluation_failed"``
+    The fit-time model could not be evaluated for that angle. The data series
+    is still reported.
+
+``"pairing_unverified"``
+    The row of the fitted surface could not be matched to its angle with
+    certainty. The data series is still reported. See the note on
+    ``two_component`` below.
+
+``"no_finite_residual"``
+    The fitted surface has the right shape but no cell of the support is
+    finite in both arrays. The data series is then computed on its own finite
+    cells (``support`` is ``"data_finite"``) and the ratio is ``NaN``.
+
+For the homodyne family (``static_*`` and ``laminar_flow``) the evaluator maps
+each row to its sorted angle slot, so the residual is always paired. For
+``two_component`` the residual is reported only when ``phi_angles_list`` is
+finite and strictly increasing; for any other order (unsorted, repeated or
+non-finite angles) the residual is ``unavailable`` with reason
+``"pairing_unverified"``, because the route may have restored the input order in
+a layout this check cannot verify.
+
+What the numbers can and cannot mean
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Data scatter is the scatter of the measured tail, not of the noise alone.
+  Heterodyne and slowly decaying tails carry signal in the data series, so the
+  data scatter can exceed the noise there.
+* Residual scatter moves with model misfit (a residual that still holds the
+  signal is larger) and with fit-absorbed noise (parameters that follow the
+  noise make it smaller). Neither a ratio below 1 nor one above 1 identifies
+  which.
+* The bands differ in lag composition, so a large ``block_mad_ratio`` or
+  ``block_median_drift_over_scatter`` is not evidence of non-stationarity by
+  itself.
+* These numbers are not the fit's :math:`\sigma`. They are not calibrated, and
+  they must not be used to normalize :math:`\chi^2`; ``sigma_source`` and
+  ``device_info["sigma_basis"]`` remain the record of what the fit divided by.
+
 The diagnostics dictionaries
 ----------------------------
 

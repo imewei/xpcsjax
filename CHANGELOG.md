@@ -11,6 +11,30 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Added
+
+- **Far-lag noise-scale diagnostic in `fit_quality`**
+  (`xpcsjax/service/noise_scale.py`, hooked into
+  `xpcsjax/service/fit_quality.py`). Per angle, `nlsq_diagnostics["fit_quality"]["noise_scale"]`
+  reports the scatter (`1.4826 * median(|x - median(x)|)`) of the far-lag tail of the
+  data and of the fit residual `c2_exp - fitted surface` on the same cells, their
+  `residual_to_data_ratio`, the `support` used (`common_finite` / `data_finite`) and,
+  per series, `block_mad_ratio` and `block_median_drift_over_scatter` over five
+  waiting-time bands. The support is the strict upper triangle with `i >= 1` and lag
+  `>= max(1, N // 2)` (frame 0 and the diagonal band excluded). A series reports one of
+  `ok` / `insufficient` (fewer than 30 finite cells) / `constant` / `degenerate` /
+  `unavailable`, with reasons `shape_mismatch`, `memory_guard` (working memory above
+  1 GiB, N above about 18,900), `computation_failed`, and for the residual
+  `evaluation_failed`, `pairing_unverified` and `no_finite_residual`. The
+  `two_component` residual is reported only when `phi_angles_list` is finite and
+  strictly increasing. Advisory and read-only: it is not the fit's sigma, must not
+  normalize chi-squared, and changes no weight, sigma, `quality_flag`, `nrmse` or gate.
+  It runs under its own error boundary: a setup, import or assembly failure drops the
+  key, a failure computing one angle's series marks that series `computation_failed`,
+  and a failure of the summary log line leaves the assembled block intact; none of them
+  changes the rest of `fit_quality`. See "Far-lag noise scale (advisory)" in the
+  interpreting-results guide.
+
 ### Fixed
 
 - **`sigma_source` names what hybrid streaming and the adapter divided by** (#110).
