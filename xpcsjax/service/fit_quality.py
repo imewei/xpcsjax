@@ -31,6 +31,13 @@ parameters and the data only::
 ``nrmse`` reads as "RMS misfit as a fraction of the data's own spread": 0.05 =
 residuals are 5 % of the c2 dynamic range. It is advisory and does not drive
 ``quality_flag`` (that stays on ``reduced_chi_squared``).
+
+The block also carries ``noise_scale`` (see :mod:`xpcsjax.service.noise_scale`): the
+per-angle far-lag MAD scatter of the data and of the fit residual. It is advisory
+and descriptive, not the fit's ``sigma``, and nothing reads it back as an input. It
+is computed under its own error boundary: any failure drops the key (or marks one
+angle ``computation_failed``) and leaves every other key, counter and warning of
+this block exactly as they would be without it.
 """
 
 from __future__ import annotations
@@ -100,6 +107,28 @@ def _off_diagonal_mask(n_t: int) -> np.ndarray:
     return m
 
 
+def _phi_pairing_verified(mode: str, phi_angles: np.ndarray) -> bool:
+    """Whether row ``i`` of the fitted surfaces is known to belong to ``phi_angles[i]``.
+
+    The homodyne family maps rows to its sorted angle slots inside the evaluator, so
+    the pairing always holds. ``two_component`` is trusted only for finite, strictly
+    increasing angles: other orders may be restored by the fit route in a layout this
+    module cannot verify (conservative; widening it needs a per-route audit).
+    """
+    if mode != "two_component":
+        return True
+    return bool(np.all(np.isfinite(phi_angles)) and np.all(np.diff(phi_angles) > 0))
+
+
+def _log_noise_summary(summary: dict[str, float]) -> None:
+    """Log the median far-lag scatter of the data and of the residual (one INFO line)."""
+    logger.info(
+        "Far-lag scatter (advisory, not the fit's sigma): median data=%.4g, median residual=%.4g",
+        summary["data_scatter_median"],
+        summary["residual_scatter_median"],
+    )
+
+
 def compute_fit_quality(
     result: OptimizationResult,
     data: dict[str, Any],
@@ -112,6 +141,11 @@ def compute_fit_quality(
     whose model evaluation raises are skipped (counted in
     ``n_angles_failed``, warned once); if none evaluate, ``nrmse`` is ``NaN``
     and a warning names the failure.
+
+    When the advisory far-lag scatter diagnostic succeeds the dict also carries
+    ``noise_scale`` (:func:`xpcsjax.service.noise_scale.build_noise_scale_block`).
+    That key is absent when its setup or assembly failed; the failure is logged at
+    debug level and no other key, counter or warning changes.
 
     Raises
     ------
@@ -160,6 +194,45 @@ def compute_fit_quality(
             dtype=np.float64,
         )
 
+    # Far-lag scatter diagnostic (advisory). It only consumes the outcomes of the loop
+    # below; its own error boundary keeps any failure away from the metric.
+    noise_records: dict[str, dict[str, Any]] | None = None
+    pairing_ok = True
+    try:
+        from xpcsjax.service.noise_scale import (
+            build_noise_scale_block,
+            far_lag_pair,
+            unavailable,
+        )
+
+        pairing_ok = _phi_pairing_verified(mode, phi_angles)
+        noise_records = {}
+    except Exception:
+        logger.debug("fit_quality: noise_scale setup failed; block dropped", exc_info=True)
+
+    def _noise_record(i: int, residual: np.ndarray | None, reason: str | None) -> None:
+        """Store the scatter record of angle ``i``; never raises, never touches the metric."""
+        nonlocal noise_records
+        if noise_records is None:
+            return
+        try:
+            try:
+                record = far_lag_pair(c2_exp[i], residual, residual_reason=reason)
+            except Exception:
+                logger.debug("fit_quality: noise_scale failed for angle %d", i, exc_info=True)
+                failed = unavailable("computation_failed")
+                record = {
+                    "support": "data_finite",
+                    "data": failed,
+                    "residual": dict(failed),
+                    "residual_to_data_ratio": float("nan"),
+                }
+            record["phi_deg"] = float(phi_angles[i])
+            noise_records[str(i)] = record
+        except Exception:
+            logger.debug("fit_quality: noise_scale record failed; block dropped", exc_info=True)
+            noise_records = None
+
     ssr = 0.0
     obs_vals: list[np.ndarray] = []  # masked data values, for the pooled std
     n_failed = 0
@@ -170,6 +243,7 @@ def compute_fit_quality(
         except Exception as exc:  # best-effort: one bad angle must not kill the metric
             n_failed += 1
             first_failure = first_failure or f"angle {i} (phi={phi_angles[i]:.2f}): {exc!r}"
+            _noise_record(i, None, "evaluation_failed")
             continue
         obs = c2_exp[i]
         if c2_fit.shape != obs.shape or obs.ndim != 2 or obs.shape[0] != obs.shape[1]:
@@ -178,9 +252,14 @@ def compute_fit_quality(
                 f"angle {i} (phi={phi_angles[i]:.2f}): fitted surface shape "
                 f"{c2_fit.shape} != data shape {obs.shape}"
             )
+            _noise_record(i, None, "shape_mismatch")
             continue
         mask = _off_diagonal_mask(obs.shape[0])
         r = obs - c2_fit
+        if pairing_ok:
+            _noise_record(i, r, None)
+        else:
+            _noise_record(i, None, "pairing_unverified")
         mask &= np.isfinite(r)
         if not mask.any():
             continue
@@ -223,6 +302,13 @@ def compute_fit_quality(
         float(result.reduced_chi_squared),
         block["sigma_source"],
     )
+    if noise_records is not None:
+        try:
+            noise_block = build_noise_scale_block(noise_records)
+            _log_noise_summary(noise_block["summary"])
+            block["noise_scale"] = noise_block  # only after the whole block assembled
+        except Exception:
+            logger.debug("fit_quality: noise_scale assembly failed; block dropped", exc_info=True)
     return block
 
 
