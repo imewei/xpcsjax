@@ -138,6 +138,27 @@ def _lists_in(value: Any) -> list[Any]:
     return []
 
 
+def _strict_json(text: str) -> Any:
+    """Parse JSON, refusing the non-standard NaN / Infinity tokens."""
+
+    def _reject(token: str) -> None:
+        raise AssertionError(f"non-standard JSON constant {token!r} was written")
+
+    return json.loads(text, parse_constant=_reject)
+
+
+def _written_noise_scale(result: OptimizationResult, directory) -> tuple[Any, Any]:
+    """Write ``result`` through the real JSON and NPZ writers; read the noise block back."""
+    from xpcsjax.service.persist import save_results_json, save_results_npz
+
+    json_path = save_results_json(result, directory)
+    from_json = _strict_json(json_path.read_text())["metadata"]["nlsq_diagnostics"]["fit_quality"]
+    npz_path = save_results_npz(result, directory)
+    with np.load(npz_path, allow_pickle=False) as npz:
+        from_npz = _strict_json(str(npz["metadata_json"]))["nlsq_diagnostics"]["fit_quality"]
+    return from_json["noise_scale"], from_npz["noise_scale"]
+
+
 @pytest.mark.parametrize("mode", ["laminar_flow", "two_component"])
 def test_block_present_for_homodyne_and_two_component(monkeypatch, stub_heterodyne_model, mode):
     c2, fit = _synthetic()
@@ -312,6 +333,222 @@ def test_homodyne_unsorted_phi_still_pairs(monkeypatch):
     assert angles["0"]["phi_deg"] == 90.0
 
 
+# --- Pairing through the REAL evaluator (spec section 4, test 8) -------------------------
+# The tests above stub ``_evaluate_c2_per_angle``; these run it. The result is built by hand
+# (no solve), the reference surfaces are built row by row with a separate route, and the
+# block must match ``far_lag_scatter`` of the per-angle reference residual.
+
+N_REAL = 40  # N = 40 has 190 far-lag cells, so every series reaches status "ok"
+CLAMPED_FRAMES = 5  # frames the loader cut off the end of the configured window
+Q_REAL = 0.0237  # wavevector of the laminar_flow test config
+LAMINAR_TRUE = np.array([1000.0, 0.5, 10.0, 0.05, 0.0, 0.0, 0.0])
+# (contrast, offset) of each angle value; distinct, so a slot swapped between angles moves the
+# median and the scatter of the residual.
+SCALING = {0.0: (0.25, 0.90), 45.0: (0.40, 1.00), 90.0: (0.55, 1.10)}
+FILLER_SCALING = (0.30, 1.00)  # rows the angle filter drops are never fitted
+
+
+def _real_result(parameters: np.ndarray) -> OptimizationResult:
+    n = parameters.size
+    return OptimizationResult(
+        parameters=parameters,
+        uncertainties=np.full(n, 0.1),
+        covariance=np.eye(n) * 0.01,
+        chi_squared=1.0,
+        reduced_chi_squared=1.0,
+        convergence_status="converged",
+        iterations=1,
+        execution_time=0.0,
+        device_info={},
+        sigma_is_default=False,
+    )
+
+
+def _roll_scaling(phi_rows: np.ndarray) -> dict[float, tuple[float, float]]:
+    """Map each angle value to the scaling of the NEXT angle value (a swapped slot)."""
+    values = sorted({float(p) for p in phi_rows})
+    return {v: SCALING[values[(k + 1) % len(values)]] for k, v in enumerate(values)}
+
+
+def _assert_pairs_with_reference(
+    block: dict[str, Any], phi_rows: np.ndarray, obs: np.ndarray, expected: np.ndarray, swapped
+) -> None:
+    """Every row's record equals ``far_lag_scatter`` of its own reference (and not a swapped one)."""
+    assert block["n_angles_failed"] == 0
+    angles = block["noise_scale"]["angles"]
+    assert set(angles) == {str(i) for i in range(len(phi_rows))}
+    for i in range(len(phi_rows)):
+        rec = angles[str(i)]
+        want = {
+            "data": ns.far_lag_scatter(obs[i]),
+            "residual": ns.far_lag_scatter(obs[i] - expected[i]),
+        }
+        assert rec["phi_deg"] == phi_rows[i]
+        assert rec["support"] == "common_finite"
+        for series, ref in want.items():
+            assert rec[series]["status"] == ref["status"] == "ok"
+            assert rec[series]["n_cells"] == ref["n_cells"] == ns.far_lag_support_size(N_REAL)
+            for key in ("scatter", "median"):
+                np.testing.assert_allclose(rec[series][key], ref[key], rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(
+            rec["residual_to_data_ratio"],
+            want["residual"]["scatter"] / want["data"]["scatter"],
+            rtol=1e-12,
+        )
+        # The fixture can tell a swapped slot apart (the residual median moves by ~ the offset gap).
+        swapped_median = ns.far_lag_scatter(obs[i] - swapped[i])["median"]
+        assert abs(swapped_median - want["residual"]["median"]) > 0.01
+
+
+def _laminar_pairing(raw_phi, *, extra_frames: int = 0, phi_range=None, first_q: float = Q_REAL):
+    """Run ``compute_fit_quality`` on laminar_flow data with the real evaluator.
+
+    ``raw_phi`` are the rows the loader delivered; ``phi_range`` (min, max) runs the real
+    optimization angle filter first, so the fit sees only the kept rows. ``extra_frames`` makes
+    the configured window longer than the data, as when the loader clamped the end of the window.
+    The expected surfaces use a model whose window equals the data length and each angle's own
+    (contrast, offset); the fit's scaling slots are in sorted-unique angle order.
+    """
+    from tests.optimization.test_phase5_standard_resolver import _laminar_cfg
+    from xpcsjax.core.homodyne_model import HomodyneModel
+    from xpcsjax.data.angle_filtering import apply_angle_filtering_for_optimization
+
+    cfg = _laminar_cfg("auto", N_REAL + extra_frames)
+    reference = HomodyneModel(_laminar_cfg("auto", N_REAL).config)
+
+    def surfaces(phi_rows, scaling_of) -> np.ndarray:
+        return np.stack(
+            [
+                reference.compute_c2(LAMINAR_TRUE, np.array([p]), contrast=c, offset=o)[0]
+                for p in phi_rows
+                for c, o in [scaling_of(float(p))]
+            ]
+        )
+
+    raw_phi = np.asarray(raw_phi, dtype=np.float64)
+    rng = np.random.default_rng(11)
+    scale = (0.02 + 0.015 * np.arange(raw_phi.size))[:, None, None]
+    raw_c2 = surfaces(raw_phi, lambda p: SCALING.get(p, FILLER_SCALING))
+    raw_c2 = raw_c2 + rng.normal(0.0, 1.0, size=raw_c2.shape) * scale
+    dt = float(cfg.config["analyzer_parameters"]["dt"])
+    t = np.linspace(0.0, dt * (N_REAL - 1), N_REAL)
+    q_rows = np.full(raw_phi.size, Q_REAL)
+    q_rows[0] = first_q
+    data: dict[str, Any] = {
+        "phi_angles_list": raw_phi,
+        "c2_exp": raw_c2,
+        "t1": t,
+        "t2": t.copy(),
+        "wavevector_q_list": q_rows,
+    }
+    if extra_frames:
+        data["frames_clamped_at_end"] = extra_frames
+    if phi_range is not None:
+        cfg.config["phi_filtering"] = {
+            "enabled": True,
+            "target_ranges": [{"min_angle": phi_range[0], "max_angle": phi_range[1]}],
+        }
+        data = apply_angle_filtering_for_optimization(data, cfg)
+        assert len(data["phi_angles_list"]) < raw_phi.size  # the filter really dropped rows
+        assert data["wavevector_q_list"][0] == Q_REAL  # and the q list followed the kept rows
+
+    phi_rows, obs = np.asarray(data["phi_angles_list"]), np.asarray(data["c2_exp"])
+    slots = np.unique(phi_rows)  # the fit stores scaling per sorted-unique angle
+    parameters = np.concatenate(
+        [[SCALING[float(p)][0] for p in slots], [SCALING[float(p)][1] for p in slots], LAMINAR_TRUE]
+    )
+    block = fq.compute_fit_quality(_real_result(parameters), data, cfg)
+    expected = surfaces(phi_rows, lambda p: SCALING[p])
+    swapped = surfaces(phi_rows, _roll_scaling(phi_rows).__getitem__)
+    return block, phi_rows, obs, expected, swapped
+
+
+def test_homodyne_unsorted_angles_pair_through_the_real_evaluator():
+    block, phi_rows, obs, expected, swapped = _laminar_pairing([90.0, 0.0, 45.0])
+    assert list(phi_rows) != sorted(phi_rows)
+    _assert_pairs_with_reference(block, phi_rows, obs, expected, swapped)
+
+
+def test_homodyne_repeated_angle_pairs_through_the_real_evaluator():
+    block, phi_rows, obs, expected, swapped = _laminar_pairing([90.0, 0.0, 90.0])
+    # Rows 0 and 2 share one scaling slot and one reference; their data differ.
+    np.testing.assert_array_equal(expected[0], expected[2])
+    assert not np.array_equal(obs[0], obs[2])
+    _assert_pairs_with_reference(block, phi_rows, obs, expected, swapped)
+
+
+def test_homodyne_filtered_rows_pair_through_the_real_evaluator():
+    # Five rows loaded; the filter keeps [90, 0, 45] (rows 1, 3, 4) and the q list follows them.
+    block, phi_rows, obs, expected, swapped = _laminar_pairing(
+        [150.0, 90.0, 120.0, 0.0, 45.0], phi_range=(-10.0, 100.0), first_q=0.05
+    )
+    np.testing.assert_array_equal(phi_rows, [90.0, 0.0, 45.0])
+    _assert_pairs_with_reference(block, phi_rows, obs, expected, swapped)
+
+
+def test_homodyne_clamped_window_pairs_through_the_real_evaluator():
+    # The configured window is CLAMPED_FRAMES longer than the data; the surface lives on the
+    # data's own time axis, so it still matches the data shape and the per-angle reference.
+    block, phi_rows, obs, expected, swapped = _laminar_pairing(
+        [90.0, 0.0, 45.0], extra_frames=CLAMPED_FRAMES
+    )
+    _assert_pairs_with_reference(block, phi_rows, obs, expected, swapped)
+
+
+def test_two_component_increasing_phi_pairs_through_the_real_evaluator():
+    from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
+    from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
+
+    phi_rows = np.array([0.0, 45.0, 90.0])
+    # The configured window is CLAMPED_FRAMES longer than the data (the loader cut them off the
+    # end); the reference model's window equals the data length, so it needs no time-axis sync.
+    cfg, _ = make_cfgmgr_and_data(n_phi=3, n_t=N_REAL + CLAMPED_FRAMES)
+    exact_cfg, _ = make_cfgmgr_and_data(n_phi=3, n_t=N_REAL)
+    reference = HeterodyneModel.from_config(exact_cfg.config)
+    physics = reference.get_params()
+    scaling = np.array([SCALING[float(p)] for p in phi_rows])  # (contrast, offset) per row
+
+    def surfaces(model, scaling_rows) -> np.ndarray:
+        return np.stack(
+            [
+                np.asarray(
+                    model.compute_correlation(
+                        phi_angle=float(p), params=physics, contrast=c, offset=o, angle_idx=i
+                    )
+                )
+                for i, (p, (c, o)) in enumerate(zip(phi_rows, scaling_rows, strict=True))
+            ]
+        )
+
+    expected = surfaces(reference, scaling)
+    swapped = surfaces(reference, np.roll(scaling, -1, axis=0))
+    rng = np.random.default_rng(12)
+    obs = (
+        expected
+        + rng.normal(0.0, 1.0, size=expected.shape) * (0.02 + 0.03 * np.arange(3))[:, None, None]
+    )
+    # Individual layout [contrasts | offsets | physics]: one (contrast, offset) pair per row.
+    result = _real_result(np.concatenate([scaling[:, 0], scaling[:, 1], physics]))
+    data = {"c2_exp": obs, "phi_angles_list": phi_rows, "frames_clamped_at_end": CLAMPED_FRAMES}
+    block = fq.compute_fit_quality(result, data, cfg)
+    _assert_pairs_with_reference(block, phi_rows, obs, expected, swapped)
+
+    # The tail clamp is read: without it the model trims LEADING frames, which shifts every
+    # surface, and the real path then reports exactly the leading-trim reference instead.
+    leading = HeterodyneModel.from_config(cfg.config)
+    leading.sync_time_axis(np.arange(N_REAL, dtype=np.float64))
+    shifted = surfaces(leading, scaling)
+    assert np.abs(shifted - expected).max() > 1e-2
+    unclamped = fq.compute_fit_quality(result, {**data, "frames_clamped_at_end": 0}, cfg)
+    for i in range(3):
+        got = unclamped["noise_scale"]["angles"][str(i)]["residual"]
+        want = ns.far_lag_scatter(obs[i] - shifted[i])
+        clamped = block["noise_scale"]["angles"][str(i)]["residual"]
+        np.testing.assert_allclose(got["scatter"], want["scatter"], rtol=1e-12)
+        np.testing.assert_allclose(got["median"], want["median"], rtol=1e-12, atol=1e-14)
+        assert abs(got["scatter"] / clamped["scatter"] - 1.0) > 1e-5
+
+
 def _boom(*args, **kwargs):
     raise RuntimeError("noise boom")
 
@@ -348,7 +585,9 @@ def _spy_log_handler(name: str, *, raising: bool):
 # A log handler that raises on the fallback debug line must not change the outcome either.
 @pytest.mark.parametrize("raising_log", [False, True], ids=["plain_log", "raising_log"])
 @pytest.mark.parametrize("where", ["import", "setup", "pair", "build", "log", "outer"])
-def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where, raising_log):
+def test_noise_failures_never_touch_existing_keys(
+    monkeypatch, caplog, tmp_path, where, raising_log
+):
     c2, fit = _synthetic()
     (baseline, base_warnings), (clean, _) = _run_baseline_and_variant(
         monkeypatch, caplog, c2, fit, fail={1}
@@ -403,6 +642,12 @@ def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where, ra
     elif where == "log":
         # A failing summary log line has its own boundary: the assembled block stays.
         assert _nan_to_none(block["noise_scale"]) == _nan_to_none(clean["noise_scale"])
+        # ...and that block (NaN ratio of the failed angle included) still goes through the
+        # real JSON and NPZ writers unchanged.
+        result = _result()
+        result.nlsq_diagnostics = {"fit_quality": block}
+        for saved in _written_noise_scale(result, tmp_path):
+            assert saved == _nan_to_none(block["noise_scale"])
     else:
         assert "noise_scale" not in block
 
@@ -420,8 +665,6 @@ def test_memory_guard_reason_reaches_block(monkeypatch):
 
 
 def test_persistence_round_trip_with_nan(monkeypatch, tmp_path):
-    from xpcsjax.service.persist import save_results_json, save_results_npz
-
     c2, fit = _synthetic()
     _patch_eval(monkeypatch, fit, fail={1})  # angle 1: residual unavailable, ratio NaN
     result = _result()
@@ -430,15 +673,71 @@ def test_persistence_round_trip_with_nan(monkeypatch, tmp_path):
     assert math.isnan(noise["angles"]["1"]["residual_to_data_ratio"])
     expected = _nan_to_none(noise)  # NaN is written as null
 
-    json_path = save_results_json(result, tmp_path)
-    saved = json.loads(json_path.read_text())["metadata"]["nlsq_diagnostics"]["fit_quality"]
-    assert saved["noise_scale"] == expected
-    assert saved["noise_scale"]["angles"]["1"]["residual_to_data_ratio"] is None
+    from_json, from_npz = _written_noise_scale(result, tmp_path)
+    assert from_json == expected
+    assert from_json["angles"]["1"]["residual_to_data_ratio"] is None
+    assert from_npz == expected
 
-    npz_path = save_results_npz(result, tmp_path)
-    with np.load(npz_path, allow_pickle=False) as npz:
-        meta = json.loads(str(npz["metadata_json"]))
-    assert meta["nlsq_diagnostics"]["fit_quality"]["noise_scale"] == expected
+
+def _scalar_block(n_angles: int) -> dict[str, Any]:
+    """A noise block of hand-written scalar records: finite numbers, NaN, None, unavailable."""
+
+    def ok(scatter: float) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "scatter": scatter,
+            "median": -scatter / 7.0,
+            "n_cells": 190,
+            "n_excluded_nonfinite": 0,
+            "block_mad_ratio": 1.0 + scatter,
+            "block_median_drift_over_scatter": 0.25,
+        }
+
+    angles: dict[str, dict[str, Any]] = {}
+    for i in range(n_angles):
+        data, residual = ok(0.01 * (i + 1)), ok(0.004 * (i + 1))
+        ratio, support = 0.4, "common_finite"
+        if i % 4 == 1:  # evaluation failed: no residual, the ratio is undefined
+            residual, ratio, support = ns.unavailable("evaluation_failed"), math.nan, "data_finite"
+        elif i % 4 == 2:  # undefined band statistics: NaN and None
+            data["block_mad_ratio"] = math.nan
+            data["block_median_drift_over_scatter"] = None
+        elif i % 4 == 3:  # not a square matrix: nothing computable
+            data, residual = ns.unavailable("shape_mismatch"), ns.unavailable("shape_mismatch")
+            ratio, support = math.nan, "data_finite"
+        angles[str(i)] = {
+            "phi_deg": 180.0 * i / n_angles,
+            "support": support,
+            "data": data,
+            "residual": residual,
+            "residual_to_data_ratio": ratio,
+        }
+    return ns.build_noise_scale_block(angles)
+
+
+@pytest.mark.parametrize("n_angles", [3, 23, 200])
+def test_scalar_block_round_trips_through_real_writers(tmp_path, n_angles):
+    block = _scalar_block(n_angles)
+    assert _lists_in(block) == []
+    result = _result()
+    result.nlsq_diagnostics = {
+        "fit_quality": {"nrmse": 0.1, "sigma_source": "data", "noise_scale": block}
+    }
+    expected = _nan_to_none(block)  # NaN is written as null, None stays null
+
+    from_json, from_npz = _written_noise_scale(result, tmp_path)
+    for saved in (from_json, from_npz):
+        assert saved == expected  # finite numbers come back exactly
+        assert list(saved["angles"]) == [str(i) for i in range(n_angles)]  # string keys, in order
+        # No list at all, so none anywhere near json_safe's 1000-entry limit.
+        assert _lists_in(saved) == []
+        rows = saved["angles"]
+        assert rows["1"]["residual_to_data_ratio"] is None
+        assert rows["1"]["residual"] == {"status": "unavailable", "reason": "evaluation_failed"}
+        assert rows["2"]["data"]["block_mad_ratio"] is None
+        assert rows["2"]["data"]["block_median_drift_over_scatter"] is None
+        assert rows["0"]["data"]["scatter"] == block["angles"]["0"]["data"]["scatter"]
+        assert rows["0"]["residual_to_data_ratio"] == 0.4
 
 
 def test_block_has_no_lists_at_23_and_200_angles(monkeypatch):
