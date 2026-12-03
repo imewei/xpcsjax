@@ -35,13 +35,16 @@ residuals are 5 % of the c2 dynamic range. It is advisory and does not drive
 The block also carries ``noise_scale`` (see :mod:`xpcsjax.service.noise_scale`): the
 per-angle far-lag MAD scatter of the data and of the fit residual. It is advisory
 and descriptive, not the fit's ``sigma``, and nothing reads it back as an input. It
-is computed under its own error boundary: any failure drops the key (or marks one
-angle ``computation_failed``) and leaves every other key, counter and warning of
-this block exactly as they would be without it.
+is computed under its own error boundary: a setup, import or assembly failure drops
+the key; a failure computing one angle's series marks that series
+``computation_failed``; a failure of the summary log line leaves the assembled block
+intact. None of them changes any other key, counter or warning of this block, and the
+debug lines that record them cannot raise.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import TYPE_CHECKING, Any
 
@@ -118,6 +121,16 @@ def _phi_pairing_verified(mode: str, phi_angles: np.ndarray) -> bool:
     if mode != "two_component":
         return True
     return bool(np.all(np.isfinite(phi_angles)) and np.all(np.diff(phi_angles) > 0))
+
+
+def _debug_trace(message: str, *args: Any) -> None:
+    """Log a debug line with the active traceback; a failing log handler must not escape.
+
+    Called from the noise-scale error boundaries, whose contract is that nothing in
+    them can raise into the metric.
+    """
+    with contextlib.suppress(Exception):
+        logger.debug(message, *args, exc_info=True)
 
 
 def _log_noise_summary(summary: dict[str, float]) -> None:
@@ -208,7 +221,7 @@ def compute_fit_quality(
         pairing_ok = _phi_pairing_verified(mode, phi_angles)
         noise_records = {}
     except Exception:
-        logger.debug("fit_quality: noise_scale setup failed; block dropped", exc_info=True)
+        _debug_trace("fit_quality: noise_scale setup failed; block dropped")
 
     def _noise_record(i: int, residual: np.ndarray | None, reason: str | None) -> None:
         """Store the scatter record of angle ``i``; never raises, never touches the metric."""
@@ -219,7 +232,7 @@ def compute_fit_quality(
             try:
                 record = far_lag_pair(c2_exp[i], residual, residual_reason=reason)
             except Exception:
-                logger.debug("fit_quality: noise_scale failed for angle %d", i, exc_info=True)
+                _debug_trace("fit_quality: noise_scale failed for angle %d", i)
                 failed = unavailable("computation_failed")
                 record = {
                     "support": "data_finite",
@@ -230,7 +243,8 @@ def compute_fit_quality(
             record["phi_deg"] = float(phi_angles[i])
             noise_records[str(i)] = record
         except Exception:
-            logger.debug("fit_quality: noise_scale record failed; block dropped", exc_info=True)
+            # Drop the block rather than publish a partial angle set.
+            _debug_trace("fit_quality: noise_scale record failed; block dropped")
             noise_records = None
 
     ssr = 0.0
@@ -306,13 +320,13 @@ def compute_fit_quality(
         try:
             noise_block = build_noise_scale_block(noise_records)
         except Exception:
-            logger.debug("fit_quality: noise_scale assembly failed; block dropped", exc_info=True)
+            _debug_trace("fit_quality: noise_scale assembly failed; block dropped")
         else:
             block["noise_scale"] = noise_block  # only after the whole block assembled
             try:  # the summary line has its own boundary: a log failure keeps the block
                 _log_noise_summary(noise_block["summary"])
             except Exception:
-                logger.debug("fit_quality: noise_scale summary log failed", exc_info=True)
+                _debug_trace("fit_quality: noise_scale summary log failed")
     return block
 
 

@@ -7,6 +7,7 @@ reported before it existed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -315,8 +316,39 @@ def _boom(*args, **kwargs):
     raise RuntimeError("noise boom")
 
 
-@pytest.mark.parametrize("where", ["import", "setup", "pair", "build", "log"])
-def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where):
+class _SpyHandler(logging.Handler):
+    """Keep every record; with ``raising`` also fail for messages that mention ``noise_scale``."""
+
+    def __init__(self, raising: bool) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.raising = raising
+        self.seen: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.seen.append(record)
+        if self.raising and "noise_scale" in record.getMessage():
+            raise RuntimeError("handler boom")
+
+
+@contextlib.contextmanager
+def _spy_log_handler(name: str, *, raising: bool):
+    """Install a spy handler (DEBUG level) on the named logger."""
+    target = logging.getLogger(name)
+    handler = _SpyHandler(raising)
+    level = target.level
+    target.addHandler(handler)
+    target.setLevel(logging.DEBUG)
+    try:
+        yield handler
+    finally:
+        target.removeHandler(handler)
+        target.setLevel(level)
+
+
+# A log handler that raises on the fallback debug line must not change the outcome either.
+@pytest.mark.parametrize("raising_log", [False, True], ids=["plain_log", "raising_log"])
+@pytest.mark.parametrize("where", ["import", "setup", "pair", "build", "log", "outer"])
+def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where, raising_log):
     c2, fit = _synthetic()
     (baseline, base_warnings), (clean, _) = _run_baseline_and_variant(
         monkeypatch, caplog, c2, fit, fail={1}
@@ -324,7 +356,15 @@ def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where):
     assert "noise_scale" in clean  # the unbroken run carries the block
 
     _patch_eval(monkeypatch, fit, {1})
-    with monkeypatch.context() as mp, caplog.at_level(logging.DEBUG, logger=LOGGER):
+    with (
+        monkeypatch.context() as mp,
+        caplog.at_level(logging.DEBUG, logger=LOGGER),
+        contextlib.ExitStack() as stack,
+    ):
+        handlers = [
+            stack.enter_context(_spy_log_handler(n, raising=raising_log))
+            for n in (LOGGER, NS_MODULE)
+        ]
         if where == "import":
             mp.setitem(sys.modules, NS_MODULE, None)
         elif where == "setup":
@@ -333,19 +373,25 @@ def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where):
             mp.setattr(ns, "far_lag_pair", _boom)
         elif where == "build":
             mp.setattr(ns, "build_noise_scale_block", _boom)
+        elif where == "outer":
+            mp.setattr(ns, "far_lag_pair", lambda *args, **kwargs: 42)  # record cannot be stored
         else:
             mp.setattr(fq, "_log_noise_summary", _boom)
         caplog.clear()
         block = _compute(c2, PHI3)
         records = list(caplog.records)
+        seen = [r for handler in handlers for r in handler.seen]
 
     warnings = [r.getMessage() for r in records if r.levelno >= logging.WARNING]
     _assert_same_blocks(_non_noise(block), baseline)
     assert block["n_angles_evaluated"] == 2
     assert block["n_angles_failed"] == 1
     assert warnings == base_warnings
-    # The failure is logged below warning level, with its traceback.
-    assert any(r.levelno == logging.DEBUG and r.exc_info for r in records)
+    # The failure is logged below warning level, with its traceback (the handlers see it even
+    # when they then fail on it and the record never reaches the capture handler).
+    assert any(
+        r.levelno == logging.DEBUG and r.exc_info for r in (seen if raising_log else records)
+    )
 
     if where == "pair":
         angles = block["noise_scale"]["angles"]

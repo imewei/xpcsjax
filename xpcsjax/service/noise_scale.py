@@ -23,7 +23,9 @@ chi-squared. The module is NumPy-only (no JAX) so the GUI process may import it.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 from typing import Any
 
 import numpy as np
@@ -39,6 +41,8 @@ _MAD_TO_SIGMA = 1.4826
 _N_BANDS = 5
 _NAN = float("nan")
 _FAILED = "computation_failed"
+# Kinds of array dtype the diagnostic reads: bool, signed/unsigned int, float.
+_REAL_KINDS = "biuf"
 # O(N) bookkeeping (anti-diagonal histogram and per-row temporaries) budgeted per row.
 _SCRATCH_BYTES_PER_ROW = 64
 
@@ -147,11 +151,28 @@ def _median_mad(x: np.ndarray) -> tuple[float, float]:
     """Return ``(median, raw MAD)`` of a 1-D array, reordering it in place.
 
     On return ``x`` holds the absolute deviations from the median (permuted).
+    Values near the float64 limit can overflow the median's midpoint or a
+    deviation; that is silent here and surfaces as an infinite result, which the
+    caller turns into ``unavailable``.
     """
-    median = float(np.median(x, overwrite_input=True))
-    np.subtract(x, median, out=x)
-    np.abs(x, out=x)
-    return median, float(np.median(x, overwrite_input=True))
+    with np.errstate(over="ignore", invalid="ignore"):
+        median = float(np.median(x, overwrite_input=True))
+        np.subtract(x, median, out=x)
+        np.abs(x, out=x)
+        return median, float(np.median(x, overwrite_input=True))
+
+
+def _finite_or_nan(value: float) -> float:
+    """Return ``value`` unless it is infinite or NaN, in which case return NaN."""
+    return value if math.isfinite(value) else _NAN
+
+
+def _check_real_numeric(array: np.ndarray, name: str) -> None:
+    """Raise ``ValueError`` unless ``array`` holds bool, integer or float values."""
+    if array.dtype.kind not in _REAL_KINDS:
+        raise ValueError(
+            f"{name} must have a real numeric dtype (bool, int or float), got {array.dtype}"
+        )
 
 
 def _series(
@@ -204,11 +225,16 @@ def far_lag_scatter(matrix: np.ndarray, *, valid_with: np.ndarray | None = None)
         cells in every band; the ratio also needs a positive smallest band
         scatter.
 
+        A result whose overall median or scatter is not finite (values near the
+        float64 limit) is ``unavailable`` with reason ``computation_failed``. A
+        non-finite band statistic leaves both band metrics NaN.
+
     Raises
     ------
     ValueError
-        If ``matrix`` is not a square 2-D array or ``valid_with`` has a different
-        shape.
+        If ``matrix`` is not a square 2-D array, ``valid_with`` has a different
+        shape, or either has a complex or non-numeric dtype (only bool, int and
+        float are read).
 
     Notes
     -----
@@ -218,9 +244,14 @@ def far_lag_scatter(matrix: np.ndarray, *, valid_with: np.ndarray | None = None)
     arr = np.asarray(matrix)
     if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
         raise ValueError(f"matrix must be a square 2-D array, got shape {arr.shape}")
+    _check_real_numeric(arr, "matrix")
     other = None if valid_with is None else np.asarray(valid_with)
-    if other is not None and other.shape != arr.shape:
-        raise ValueError(f"valid_with shape {other.shape} differs from matrix shape {arr.shape}")
+    if other is not None:
+        if other.shape != arr.shape:
+            raise ValueError(
+                f"valid_with shape {other.shape} differs from matrix shape {arr.shape}"
+            )
+        _check_real_numeric(other, "valid_with")
 
     n = arr.shape[0]
     total = far_lag_support_size(n)
@@ -256,18 +287,22 @@ def far_lag_scatter(matrix: np.ndarray, *, valid_with: np.ndarray | None = None)
 
     x = packed[:retained]
     median, mad = _median_mad(x)
+    if not (math.isfinite(median) and math.isfinite(mad)):
+        return unavailable(_FAILED)
     if mad == 0.0:
         status = "degenerate" if x.any() else "constant"
         return _series(status, retained, excluded, scatter=0.0, median=median)
 
     scatter = _MAD_TO_SIGMA * mad
+    if not math.isfinite(scatter):
+        return unavailable(_FAILED)
     ratio = drift = _NAN
-    if band_stats is not None:
+    if band_stats is not None and all(math.isfinite(v) for stat in band_stats for v in stat):
         band_scatter = [s for s, _ in band_stats]
         band_median = [m for _, m in band_stats]
         if min(band_scatter) > 0.0:
-            ratio = max(band_scatter) / min(band_scatter)
-        drift = (max(band_median) - min(band_median)) / scatter
+            ratio = _finite_or_nan(max(band_scatter) / min(band_scatter))
+        drift = _finite_or_nan((max(band_median) - min(band_median)) / scatter)
     return _series(
         "ok",
         retained,
@@ -284,17 +319,21 @@ def _safe_scatter(matrix: np.ndarray, valid_with: np.ndarray | None = None) -> d
     try:
         return far_lag_scatter(matrix, valid_with=valid_with)
     except Exception:
-        logger.debug(
-            "noise_scale: far-lag scatter failed; series marked unavailable", exc_info=True
-        )
+        # Best effort: a failing log handler must not escape the never-raises contract.
+        with contextlib.suppress(Exception):
+            logger.debug(
+                "noise_scale: far-lag scatter failed; series marked unavailable", exc_info=True
+            )
         return unavailable(_FAILED)
 
 
 def _pair(support: str, data: dict[str, Any], residual: dict[str, Any]) -> dict[str, Any]:
     """Assemble a pair record with the residual-to-data scatter ratio."""
     ratio = _NAN
-    if data["status"] == "ok" and residual["status"] == "ok" and data["scatter"] > 0.0:
-        ratio = residual["scatter"] / data["scatter"]
+    if data["status"] == "ok" and residual["status"] == "ok":
+        d, r = data["scatter"], residual["scatter"]
+        if math.isfinite(d) and math.isfinite(r) and d > 0.0:
+            ratio = _finite_or_nan(r / d)
     return {
         "support": support,
         "data": data,
@@ -331,11 +370,16 @@ def far_lag_pair(
     dict
         ``support``, ``data`` and ``residual`` series records and
         ``residual_to_data_ratio`` (``residual.scatter / data.scatter`` only when
-        both series are ``ok``, else NaN). A non-square ``observed`` makes both
-        series ``unavailable("shape_mismatch")``, as does a differently shaped
-        ``residual`` for the residual series. An empty common-finite intersection
-        makes the residual ``unavailable("no_finite_residual")`` and recomputes
-        the data series on its own finite cells.
+        both series are ``ok`` and the quotient is finite, else NaN). A
+        non-square ``observed`` makes both series ``unavailable("shape_mismatch")``,
+        as does a differently shaped ``residual`` for the residual series. An empty
+        common-finite intersection makes the residual
+        ``unavailable("no_finite_residual")``. Whenever the residual series ends
+        up unavailable (including a failed paired or residual pass) the data
+        series is recomputed on its own finite cells and ``support`` is
+        ``"data_finite"``; a ``memory_guard`` on the paired call is the exception
+        and keeps both series ``unavailable("memory_guard")`` under
+        ``"common_finite"``.
     """
     try:
         obs = np.asarray(observed)
@@ -351,10 +395,15 @@ def far_lag_pair(
 
     data = _safe_scatter(obs, res)
     if data["status"] == "unavailable":
-        return _pair("common_finite", data, dict(data))
+        if data["reason"] == "memory_guard":
+            return _pair("common_finite", data, dict(data))
+        return _pair("data_finite", _safe_scatter(obs), unavailable(_FAILED))
     if data["n_cells"] == 0 and far_lag_support_size(obs.shape[0]) > 0:
         return _pair("data_finite", _safe_scatter(obs), unavailable("no_finite_residual"))
-    return _pair("common_finite", data, _safe_scatter(res, obs))
+    residual_series = _safe_scatter(res, obs)
+    if residual_series["status"] == "unavailable":
+        return _pair("data_finite", _safe_scatter(obs), residual_series)
+    return _pair("common_finite", data, residual_series)
 
 
 def build_noise_scale_block(angles: dict[str, dict[str, Any]]) -> dict[str, Any]:

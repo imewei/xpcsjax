@@ -6,6 +6,7 @@ plain ``np.median`` / MAD, independently of the module's row-slice gather.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -70,6 +71,54 @@ def _symmetric_noise(n: int, sigma: float, rng, mean: float = 1.0) -> np.ndarray
 
 def _is_nan(value) -> bool:
     return isinstance(value, float) and math.isnan(value)
+
+
+def _has_inf(value) -> bool:
+    """Whether a (nested) record holds an infinite number anywhere."""
+    if isinstance(value, dict):
+        return any(_has_inf(v) for v in value.values())
+    return isinstance(value, float) and math.isinf(value)
+
+
+class _RaisingHandler(logging.Handler):
+    """Keep every record, then fail for messages that mention ``noise_scale``."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.seen: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.seen.append(record)
+        if "noise_scale" in record.getMessage():
+            raise RuntimeError("handler boom")
+
+
+@contextlib.contextmanager
+def _raising_log_handler(name: str):
+    """Install a log handler whose ``emit`` raises on the named logger (DEBUG level)."""
+    target = logging.getLogger(name)
+    handler = _RaisingHandler()
+    level = target.level
+    target.addHandler(handler)
+    target.setLevel(logging.DEBUG)
+    try:
+        yield handler
+    finally:
+        target.removeHandler(handler)
+        target.setLevel(level)
+
+
+def _fail_on_calls(real, failing: set[int], exc: type[Exception] = MemoryError):
+    """Wrap ``far_lag_scatter`` so the numbered calls (1-based) raise ``exc``."""
+    calls = {"n": 0}
+
+    def wrapper(matrix, **kwargs):
+        calls["n"] += 1
+        if calls["n"] in failing:
+            raise exc("simulated")
+        return real(matrix, **kwargs)
+
+    return wrapper
 
 
 # --- geometry ------------------------------------------------------------------------
@@ -292,6 +341,20 @@ def test_constant_and_quantized_tails_have_no_warnings():
     assert _is_nan(pair["residual_to_data_ratio"])
 
 
+def test_fewer_than_min_cells_beats_degenerate():
+    n = 20
+    m = np.full((n, n), np.nan)
+    cells = _support_cells(n)[:20]  # 20 retained cells < MIN_CELLS
+    assert len(cells) < noise_scale.MIN_CELLS
+    for k, cell in enumerate(cells):
+        m[cell] = 1.0 if k < 13 else 1.0 + 0.1 * k  # 65 % equal: the MAD would be zero
+    result = far_lag_scatter(m)
+    assert result["status"] == "insufficient"
+    assert result["n_cells"] == len(cells)
+    assert _is_nan(result["scatter"])
+    assert _is_nan(result["median"])
+
+
 def test_zero_mad_band_makes_only_ratio_undefined():
     n = 100
     m = _symmetric_noise(n, 0.1, np.random.default_rng(51))
@@ -311,6 +374,67 @@ def test_invalid_inputs_raise_value_error():
         far_lag_scatter(np.zeros((4, 5)))
     with pytest.raises(ValueError):
         far_lag_scatter(np.zeros((6, 6)), valid_with=np.zeros((5, 5)))
+
+
+def test_complex_and_non_numeric_dtypes_are_rejected_with_value_error():
+    m = _symmetric_noise(41, 0.1, np.random.default_rng(131))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no ComplexWarning from a discarded imaginary part
+        with pytest.raises(ValueError, match="dtype"):
+            far_lag_scatter(m + 1j * m)
+        with pytest.raises(ValueError, match="dtype"):
+            far_lag_scatter(m, valid_with=m + 1j * m)
+        with pytest.raises(ValueError, match="dtype"):
+            far_lag_scatter(np.full((41, 41), "a"))
+        with pytest.raises(ValueError, match="dtype"):
+            far_lag_scatter(m, valid_with=np.full((41, 41), "a"))
+        with pytest.raises(ValueError, match="dtype"):
+            far_lag_scatter(m.astype(object))
+        # bool, int and float stay accepted.
+        for ok in (m > 1.0, np.round(m * 100).astype(np.int64), m.astype(np.float32)):
+            assert far_lag_scatter(ok)["status"] in {"ok", "constant", "degenerate"}
+            assert far_lag_scatter(m, valid_with=ok)["status"] == "ok"
+
+
+def test_overflowing_tails_are_unavailable_never_inf():
+    n = 40
+    cells = _support_cells(n)
+    constant = np.full((n, n), 1.2e308)  # the middle pair's midpoint overflows
+    mixed = np.full((n, n), 1e308)  # 60 % at +1e308: the middle pair overflows again
+    for i, j in cells:
+        if (i + j) % 5 < 2:
+            mixed[i, j] = -1e308
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        records = [far_lag_scatter(constant), far_lag_scatter(mixed)]
+        pair = far_lag_pair(constant, mixed)
+
+    for record in records:
+        assert record == unavailable("computation_failed")
+    assert pair["data"] == unavailable("computation_failed")
+    assert pair["residual"] == unavailable("computation_failed")
+    assert _is_nan(pair["residual_to_data_ratio"])
+    assert not _has_inf(pair)
+
+
+def test_nonfinite_band_statistics_make_the_band_metrics_nan_not_inf():
+    n = 40
+    m = np.random.default_rng(141).normal(0.0, 0.1, (n, n))
+    bands = _band_of_cells(n)
+    last = max(bands.values())
+    assert _brute_band_counts(n)[last] % 2 == 0  # an even count: the midpoint overflows
+    for cell, band in bands.items():
+        if band == last:
+            m[cell] = 1.2e308
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = far_lag_scatter(m)
+
+    assert result["status"] == "ok"  # the overall median and MAD are finite
+    assert math.isfinite(result["scatter"])
+    assert _is_nan(result["block_mad_ratio"])
+    assert _is_nan(result["block_median_drift_over_scatter"])
+    assert not _has_inf(result)
 
 
 def test_memory_guard_records_unavailable(monkeypatch):
@@ -395,6 +519,95 @@ def test_pair_scatter_failure_is_marked_unavailable_and_traced_at_debug(monkeypa
     ]
     assert traced
     assert not [r for r in caplog.records if r.levelno > logging.DEBUG]
+
+
+def test_pair_never_raises_when_the_log_handler_itself_raises(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(noise_scale, "far_lag_scatter", boom)
+    n = 41
+    observed = _symmetric_noise(n, 0.1, np.random.default_rng(97))
+    with _raising_log_handler("xpcsjax.service.noise_scale") as handler:
+        pair = far_lag_pair(observed, observed * 0.5)
+
+    assert pair["data"] == unavailable("computation_failed")
+    assert pair["residual"] == unavailable("computation_failed")
+    # The handler did see the debug trace (and failed on it); nothing escaped.
+    assert any(r.levelno == logging.DEBUG and r.exc_info for r in handler.seen)
+
+
+def _paired_pass_fixture(n: int = 40):
+    """Fully finite observed matrix plus a residual with one non-finite tail cell."""
+    observed = _symmetric_noise(n, 0.1, np.random.default_rng(111))
+    residual = _symmetric_noise(n, 0.02, np.random.default_rng(112), 0.0)
+    cells = _support_cells(n)
+    residual[cells[0]] = np.nan  # common support: M - 1 cells; the data's own support: M
+    return observed, residual, cells
+
+
+@pytest.mark.parametrize("failing_call", [1, 2], ids=["paired_data_pass", "residual_pass"])
+def test_pair_pass_failure_falls_back_to_the_data_own_cells(monkeypatch, failing_call):
+    observed, residual, cells = _paired_pass_fixture()
+    assert len(cells) == 190
+    real = noise_scale.far_lag_scatter
+    monkeypatch.setattr(noise_scale, "far_lag_scatter", _fail_on_calls(real, {failing_call}))
+
+    pair = far_lag_pair(observed, residual)
+
+    expected_scatter, expected_median = _mad_scatter([observed[c] for c in cells])
+    assert pair["support"] == "data_finite"
+    assert pair["data"]["status"] == "ok"
+    assert pair["data"]["n_cells"] == len(cells)  # not the 189 common cells
+    assert pair["data"]["scatter"] == pytest.approx(expected_scatter, rel=1e-12)
+    assert pair["data"]["median"] == pytest.approx(expected_median, rel=1e-12)
+    assert pair["residual"] == unavailable("computation_failed")
+    assert _is_nan(pair["residual_to_data_ratio"])
+
+
+def test_pair_memory_guard_on_the_paired_call_keeps_the_common_label(monkeypatch):
+    observed, residual, _ = _paired_pass_fixture()
+    monkeypatch.setattr(noise_scale, "MEMORY_GUARD_BYTES", 1)
+    pair = far_lag_pair(observed, residual)
+    assert pair["support"] == "common_finite"
+    assert pair["data"] == unavailable("memory_guard")
+    assert pair["residual"] == unavailable("memory_guard")
+
+
+def test_pair_complex_residual_leaves_the_data_series_on_its_own_cells():
+    observed, _, cells = _paired_pass_fixture()
+    residual = 0.1 * observed + 1j * observed
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pair = far_lag_pair(observed, residual)
+
+    assert pair["support"] == "data_finite"
+    assert pair["data"]["status"] == "ok"
+    assert pair["data"]["n_cells"] == len(cells)
+    assert pair["data"] == far_lag_scatter(observed)
+    assert pair["residual"] == unavailable("computation_failed")
+    assert _is_nan(pair["residual_to_data_ratio"])
+
+
+def test_pair_complex_observed_fails_both_series_without_raising():
+    observed, residual, _ = _paired_pass_fixture()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")  # a discarded imaginary part would warn, not raise
+        pair = far_lag_pair(observed + 1j * observed, residual)
+    assert not caught
+    assert pair["data"] == unavailable("computation_failed")
+    assert pair["residual"] == unavailable("computation_failed")
+    assert _is_nan(pair["residual_to_data_ratio"])
+
+
+def test_pair_ratio_overflow_is_nan_not_inf():
+    n = 40
+    quiet = 1e-300 * _symmetric_noise(n, 0.1, np.random.default_rng(121), 0.0)
+    loud = 1e300 * _symmetric_noise(n, 0.1, np.random.default_rng(122), 0.0)
+    pair = far_lag_pair(quiet, loud)
+    assert pair["data"]["status"] == pair["residual"]["status"] == "ok"
+    assert _is_nan(pair["residual_to_data_ratio"])
+    assert not _has_inf(pair)
 
 
 # --- block assembly and persistence ---------------------------------------------------
