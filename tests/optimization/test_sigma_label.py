@@ -250,3 +250,57 @@ def test_cmaes_labels_the_sigma_both_of_its_solves_divide_by(sigma, nlsq, expect
     result = fit_nlsq_cmaes(data, config)
     assert result.device_info["method"] == "cmaes"
     assert sigma_source(result, _MODE) == expected
+
+
+# --- hybrid streaming and the opt-in adapter ----------------------------------------
+
+
+def _streaming_fit(monkeypatch, sigma, drop_data_sigma=False):
+    """A real hybrid-streaming laminar fit whose stratified copy carries ``sigma``."""
+    data, config = base._hybrid_streaming_fake_stratify_and_config(monkeypatch=monkeypatch, n_phi=3)
+    if drop_data_sigma:
+        del data["sigma"]
+    stratify = NLSQWrapper._apply_stratification_if_needed
+
+    def with_sigma(self, *args, **kwargs):
+        stratified = stratify(self, *args, **kwargs)
+        stratified.sigma = sigma
+        return stratified
+
+    monkeypatch.setattr(NLSQWrapper, "_apply_stratification_if_needed", with_sigma)
+    result = fit_nlsq_jax(data, config, use_adapter=False)
+    assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("sigma", "drop_data_sigma", "expected"),
+    [
+        (np.full((3, 10, 10), 1e-4), False, "data"),
+        (np.full((3, 10, 10), 0.01), True, "default_constant_0.01"),
+        (None, False, "none_unweighted"),
+    ],
+    ids=["supplied_sigma", "placeholder_sigma", "unit_sigma"],
+)
+def test_hybrid_streaming_labels_the_sigma_it_divided_by(
+    monkeypatch, sigma, drop_data_sigma, expected
+):
+    result = _streaming_fit(monkeypatch, sigma, drop_data_sigma)
+    assert result.device_info["sigma_basis"] == expected
+    assert sigma_source(result, _MODE) == expected
+
+
+@pytest.mark.parametrize(
+    ("sigma", "expected"),
+    [
+        (None, "none_unweighted"),
+        (1e-4, "data_uniform_dropped"),
+        ("heteroscedastic", "data_dropped"),
+    ],
+    ids=["no_sigma", "uniform_sigma", "heteroscedastic_sigma"],
+)
+def test_adapter_labels_the_sigma_it_ignored(sigma, expected):
+    config = ConfigManager(config_override=base._config(_MODE))
+    result = fit_nlsq_jax(_data(sigma), config, use_adapter=True)
+    assert result.device_info["fallback_occurred"] is False
+    assert sigma_source(result, _MODE) == expected

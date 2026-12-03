@@ -581,6 +581,16 @@ def fit_nlsq_jax(
             # T023: Add fallback_occurred to device_info (adapter succeeded)
             result.device_info["fallback_occurred"] = False
             result.device_info["fallback_reason"] = None
+            # The adapter never divides by sigma, so say what it dropped.
+            from xpcsjax.optimization.nlsq.results import sigma_basis_of
+
+            result.device_info["sigma_basis"] = (
+                "data_dropped"
+                if _has_sigma
+                else sigma_basis_of(
+                    _sigma_arr, bool(getattr(data, "sigma_is_default", False)), dropped_uniform=True
+                )
+            )
             logger.info("NLSQAdapter optimization succeeded")
 
         except (

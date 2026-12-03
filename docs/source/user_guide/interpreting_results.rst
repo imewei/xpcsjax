@@ -196,8 +196,19 @@ route and about 0.155 on the sequential route (#110, cause not established).
 Compare :math:`\chi^2` between fits on one route, or compare raw sums of
 squares evaluated on the same rows.
 
-Hybrid-streaming results carry no ``sigma_basis``; they keep the earlier rule,
-which labels by whether a :math:`\sigma` was supplied, until #110 is closed.
+``"data_dropped"``
+    A :math:`\sigma` that varies from point to point was supplied and the
+    opt-in ``NLSQAdapter`` (``use_adapter=True``) ignored it, so
+    :math:`\chi^2` is the raw sum of squares. The adapter logs a warning when
+    this happens; a uniform or placeholder :math:`\sigma` it ignores is
+    labelled ``"none_unweighted"`` or ``"data_uniform_dropped"``.
+
+Hybrid streaming divides by the same :math:`\sigma` as stratified least
+squares (the per-row values when an angle repeats, else the grid), so its
+label follows the same rules as that route.
+
+Whether a uniform :math:`\sigma` should be dropped, or divided by, on every
+route is not decided: it would change fit results (#110).
 
 The sequential route sets ``quality_flag`` from the share of angles that were
 solved (``device_info["quality_flag_basis"] == "angle_success_rate"``), not from
@@ -208,19 +219,22 @@ Quality flag triage
 -------------------
 
 The ``quality_flag`` is a coarse four-level summary driven by the
-reduced :math:`\chi^2` band and the number of parameters pinned at a
-bound:
+reduced :math:`\chi^2` band (``quality_flag_from_reduced_chi2`` in
+``results.py``). The bands are on the :math:`\chi^2` scale of the route that
+produced the fit, so read them together with ``sigma_source`` above; the
+multistart ranking and the validation helpers use their own cut-offs
+(``< 2`` / ``< 10`` and ``<= 2`` / ``<= 5``). The number of parameters at a
+bound does not enter the flag.
 
 ``"good"``
-    Reduced :math:`\chi^2 < 2.0` and no parameter ended up at a bound.
+    Reduced :math:`\chi^2 < 1.5`.
 
 ``"marginal"``
-    Reduced :math:`\chi^2 < 5.0` with at most two parameters at a bound
-    — converged, but worth a second look at the diagnostics.
+    Reduced :math:`\chi^2 < 3.0` — converged, but worth a second look at the
+    diagnostics.
 
 ``"poor"``
-    Reduced :math:`\chi^2 \ge 5.0`, several parameters pinned at bounds,
-    or the solve failed / was forced. Do not use the parameter values
+    Reduced :math:`\chi^2 \ge 3.0`. Do not use the parameter values
     for scientific reporting without re-inspecting the diagnostics.
 
 ``"unknown"``

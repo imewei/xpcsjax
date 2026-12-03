@@ -68,6 +68,31 @@ def _laminar_observed_rows(
     return n_observed
 
 
+def _stratified_sigma_basis(data: Any, stratified_data: Any) -> str:
+    """Name the ``sigma`` that stratified least squares and hybrid streaming divide by.
+
+    Both read ``sigma_rows`` when it is set, else the stratified copy's grid sigma. The
+    placeholder flag lives on ``data`` and describes the grid; rows count as the
+    placeholder only when they are the placeholder value (repeated angles build them
+    from it), not when they override it.
+    """
+    from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
+
+    is_default = bool(getattr(data, "sigma_is_default", False))
+    divisor = getattr(stratified_data, "sigma_rows", None)
+    if divisor is None:
+        divisor = getattr(stratified_data, "sigma", None)
+    else:
+        # The placeholder is created in the observation dtype (float32 -> 0.00999999977648),
+        # so match exactly the values it can take, never a tolerance window.
+        g2_dtype = np.asarray(getattr(data, "g2", 0.0)).dtype
+        placeholders = {_DEFAULT_SIGMA}
+        if g2_dtype.kind == "f":
+            placeholders.add(float(g2_dtype.type(_DEFAULT_SIGMA)))
+        is_default = is_default and bool(np.isin(np.asarray(divisor), list(placeholders)).all())
+    return sigma_basis_of(divisor, is_default)
+
+
 def _result_step_chunks(wrapper: NLSQWrapper, data: Any, target_chunk_size: int) -> tuple[Any, str]:
     """Chunk the rows of the streaming result step; return the chunks and how they were cut.
 
@@ -527,6 +552,7 @@ def run_stratified_ls_route(
                     covariance_is_placeholder=_info_cov_placeholder(info),
                     n_data_observed=n_observed,
                 )
+                result.device_info["sigma_basis"] = _stratified_sigma_basis(data, stratified_data)
 
                 # A fixed physical parameter's true covariance diagonal is
                 # exactly 0 -- `fit_with_stratified_hybrid_streaming`
@@ -709,25 +735,7 @@ def run_stratified_ls_route(
             result.device_info["fallback_occurred"] = True
             result.device_info["fallback_reason"] = streaming_fallback_reason
 
-        # Both evaluators divide by sigma_rows when it is set, else by the stratified
-        # copy's grid sigma. The placeholder flag lives on `data` and describes the grid;
-        # rows count as the placeholder only when they are the placeholder value (repeated
-        # angles build them from it), not when they override it.
-        from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
-
-        is_default = bool(getattr(data, "sigma_is_default", False))
-        divisor = getattr(stratified_data, "sigma_rows", None)
-        if divisor is None:
-            divisor = getattr(stratified_data, "sigma", None)
-        else:
-            # The placeholder is created in the observation dtype (float32 -> 0.00999999977648),
-            # so match exactly the values it can take, never a tolerance window.
-            g2_dtype = np.asarray(getattr(data, "g2", 0.0)).dtype
-            placeholders = {_DEFAULT_SIGMA}
-            if g2_dtype.kind == "f":
-                placeholders.add(float(g2_dtype.type(_DEFAULT_SIGMA)))
-            is_default = is_default and bool(np.isin(np.asarray(divisor), list(placeholders)).all())
-        result.device_info["sigma_basis"] = sigma_basis_of(divisor, is_default)
+        result.device_info["sigma_basis"] = _stratified_sigma_basis(data, stratified_data)
 
         logger.info("=" * 80)
         logger.info("STRATIFIED LEAST-SQUARES COMPLETE")
