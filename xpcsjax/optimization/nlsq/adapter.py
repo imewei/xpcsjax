@@ -1669,12 +1669,14 @@ class NLSQAdapter(NLSQAdapterBase):
 
         # This adapter never divides by sigma, so chi-squared is the raw sum of squares.
         # Any difference between values is a weighting it ignored (exact, no tolerance).
-        sigma = getattr(data, "sigma", None)
+        sigma = self._get_attr(data, "sigma")
+        if sigma is not None and np.size(sigma) == 0:
+            sigma = None
         opt_result.device_info["sigma_basis"] = (
             "data_dropped"
             if sigma is not None and np.min(sigma) != np.max(sigma)
             else sigma_basis_of(
-                sigma, bool(getattr(data, "sigma_is_default", False)), dropped_uniform=True
+                sigma, bool(self._get_attr(data, "sigma_is_default", False)), dropped_uniform=True
             )
         )
 

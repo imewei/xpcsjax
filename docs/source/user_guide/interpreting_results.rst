@@ -225,8 +225,9 @@ the reduced :math:`\chi^2` (``quality_flag_from_reduced_chi2`` in
 ``results.py``). The bands are on the :math:`\chi^2` scale of the route that
 produced the fit, so read them together with ``sigma_source`` above. The number
 of parameters at a bound does not enter the flag. Other classifiers exist: a
-``two_component`` fit grades with ``<= 2`` good and ``<= 5`` marginal
-(``validation.py``), and the multistart final bands are ``< 2`` and ``< 10``.
+``two_component`` fit that is graded by ``validation.py`` uses ``<= 2`` good and
+``<= 5`` marginal (some of its joint routes grade from the solver's success
+instead), and the multistart final bands are ``< 2`` and ``< 10``.
 
 ``"good"``
     Reduced :math:`\chi^2 < 1.5`.
@@ -237,8 +238,8 @@ of parameters at a bound does not enter the flag. Other classifiers exist: a
     status as well as the band.
 
 ``"poor"``
-    Reduced :math:`\chi^2 \ge 3.0`, or one that is not a number (no degrees of
-    freedom left on a static fit). Do not use the parameter values for
+    Reduced :math:`\chi^2 \ge 3.0`, or not finite (``inf`` when no degrees of
+    freedom are left on a static fit). Do not use the parameter values for
     scientific reporting without re-inspecting the diagnostics.
 
 ``"unknown"``

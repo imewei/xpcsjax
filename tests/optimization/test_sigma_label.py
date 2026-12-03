@@ -319,3 +319,39 @@ def test_adapter_chi_squared_is_the_raw_sum_of_squares_whatever_sigma_is_supplie
     ]
     assert chi2[1] == pytest.approx(chi2[0], rel=1e-9)
     assert chi2[2] == pytest.approx(chi2[0], rel=1e-9)
+
+
+def _direct_adapter_result(sigma):
+    """``NLSQAdapter.fit`` called directly on the normalised data object."""
+    from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
+
+    config = ConfigManager(config_override=base._config(_MODE))
+    raw = _data(sigma if sigma != "empty" else None)
+    obj = _normalize_data_to_object(raw, config, logging.getLogger(__name__))
+    if sigma == "empty":
+        obj.sigma = np.empty(0)
+    initial, scaling = _load_initial_params_from_config(config, _MODE, raw)
+    x0 = np.array([initial[name] for name in _get_param_names(_MODE)])
+    width = 0.5 * np.abs(x0) + 1e-3
+    return NLSQAdapter().fit(
+        obj,
+        config,
+        x0,
+        (x0 - width, x0 + width),
+        analysis_mode=_MODE,
+        per_angle_scaling_initial=scaling,
+    )
+
+
+@pytest.mark.parametrize(
+    ("sigma", "expected"),
+    [
+        ("heteroscedastic", "data_dropped"),
+        (1e-4, "data_uniform_dropped"),
+        ("empty", "none_unweighted"),
+    ],
+    ids=["heteroscedastic_sigma", "uniform_sigma", "empty_sigma"],
+)
+def test_a_direct_adapter_call_labels_the_sigma_it_ignored(sigma, expected):
+    result = _direct_adapter_result(sigma)
+    assert result.device_info["sigma_basis"] == expected
