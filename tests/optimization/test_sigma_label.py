@@ -320,10 +320,12 @@ def test_adapter_labels_the_sigma_it_ignored(sigma, expected):
 
 def test_adapter_chi_squared_is_the_raw_sum_of_squares_whatever_sigma_is_supplied():
     config = ConfigManager(config_override=base._config(_MODE))
-    chi2 = [
-        fit_nlsq_jax(_data(s), config, use_adapter=True).chi_squared
-        for s in (None, 1e-4, "heteroscedastic")
+    results = [
+        fit_nlsq_jax(_data(s), config, use_adapter=True) for s in (None, 1e-4, "heteroscedastic")
     ]
+    assert all(r.device_info.get("fallback_occurred") is not True for r in results)
+    chi2 = [r.chi_squared for r in results]
+    assert chi2[0] > 0
     assert chi2[1] == pytest.approx(chi2[0], rel=1e-9)
     assert chi2[2] == pytest.approx(chi2[0], rel=1e-9)
 
@@ -361,6 +363,8 @@ def test_hybrid_streaming_chi_squared_follows_the_labelled_sigma(monkeypatch):
     unit = _streaming_fit(monkeypatch, None)
     scaled = _streaming_fit(monkeypatch, np.full((3, 10, 10), 0.01))
     assert unit.device_info["sigma_basis"] == "none_unweighted"
+    assert scaled.device_info["sigma_basis"] == "data"
+    assert unit.chi_squared > 0
     # chi-squared divides by sigma**2: 1e4 times the unit-weight value, up to the
     # small shift of the optimum between two solves.
     assert scaled.chi_squared == pytest.approx(1e4 * unit.chi_squared, rel=0.25)
