@@ -354,6 +354,9 @@ def test_noise_failures_never_touch_existing_keys(monkeypatch, caplog, where):
             assert rec["data"] == ns.unavailable("computation_failed")
             assert rec["residual"] == ns.unavailable("computation_failed")
             assert rec["phi_deg"] == PHI3[int(i)]
+    elif where == "log":
+        # A failing summary log line has its own boundary: the assembled block stays.
+        assert _nan_to_none(block["noise_scale"]) == _nan_to_none(clean["noise_scale"])
     else:
         assert "noise_scale" not in block
 

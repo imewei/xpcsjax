@@ -305,10 +305,14 @@ def compute_fit_quality(
     if noise_records is not None:
         try:
             noise_block = build_noise_scale_block(noise_records)
-            _log_noise_summary(noise_block["summary"])
-            block["noise_scale"] = noise_block  # only after the whole block assembled
         except Exception:
             logger.debug("fit_quality: noise_scale assembly failed; block dropped", exc_info=True)
+        else:
+            block["noise_scale"] = noise_block  # only after the whole block assembled
+            try:  # the summary line has its own boundary: a log failure keeps the block
+                _log_noise_summary(noise_block["summary"])
+            except Exception:
+                logger.debug("fit_quality: noise_scale summary log failed", exc_info=True)
     return block
 
 
