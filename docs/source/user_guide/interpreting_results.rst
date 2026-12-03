@@ -233,9 +233,7 @@ instead), and the multistart final bands are ``< 2`` and ``< 10``.
     Reduced :math:`\chi^2 < 1.5`.
 
 ``"marginal"``
-    Reduced :math:`\chi^2 < 3.0`. A fit that ran out of iterations
-    (``convergence_status == "max_iter"``) can also be marginal, so check the
-    status as well as the band.
+    Reduced :math:`\chi^2 < 3.0`.
 
 ``"poor"``
     Reduced :math:`\chi^2 \ge 3.0`, or not finite (``inf`` when no degrees of
@@ -243,9 +241,16 @@ instead), and the multistart final bands are ``< 2`` and ``< 10``.
     scientific reporting without re-inspecting the diagnostics.
 
 ``"unknown"``
-    No degrees of freedom were left from the observed rows, or chunks were
-    dropped (``laminar_flow``), or the reduced :math:`\chi^2` was missing
-    (``two_component``).
+    On a ``laminar_flow`` fit, no degrees of freedom were left from the
+    observed rows. On any fit graded by ``NLSQWrapper``, chunks were dropped
+    from the fit. On a ``two_component`` fit, the reduced :math:`\chi^2` was
+    missing or the masked data left no degrees of freedom. A static fit with no
+    degrees of freedom is ``"poor"``, not ``"unknown"``.
+
+``quality_flag`` is graded on the reduced :math:`\chi^2` alone. A fit that ran
+out of iterations (``convergence_status == "max_iter"``) keeps the flag its
+:math:`\chi^2` earns, ``"good"`` included, so read ``convergence_status`` as
+well as the flag.
 
 Always inspect ``recovery_actions`` when ``quality_flag`` is
 ``"marginal"``, ``"poor"``, or ``"unknown"``. The structured trail
