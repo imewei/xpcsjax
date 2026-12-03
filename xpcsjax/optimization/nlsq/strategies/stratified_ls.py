@@ -276,6 +276,10 @@ def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any
             f"Polish restart lowered the cost {best['cost']:.8e} -> {polish['cost']:.8e} "
             f"(status {best['status']} stop was early)"
         )
+        # The superseded solve is never returned. Its residual and Jacobian are dense
+        # (rows x parameters), so release them before the next restart builds its own.
+        for dense in ("fun", "jac"):
+            best.pop(dense, None)
         best = polish
     return best
 

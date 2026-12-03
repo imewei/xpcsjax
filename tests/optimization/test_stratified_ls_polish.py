@@ -133,6 +133,25 @@ def test_the_restarts_stop_at_the_cap_even_when_each_still_gains():
     assert result["cost"] == costs[_MAX_POLISH_RESTARTS - 1]
 
 
+def test_a_superseded_solve_releases_its_dense_residual_and_jacobian():
+    first = {**_solve(3, 100.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
+    second = {**_solve(3, 50.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
+    third = {**_solve(1, 25.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
+
+    result = _polish_early_stop(_ls(second, third), {}, first, _FTOL, _LOG)
+
+    assert result is third and "jac" in third and "fun" in third  # the one returned is whole
+    assert "jac" not in first and "fun" not in first
+    assert "jac" not in second and "fun" not in second
+
+
+def test_a_result_that_is_returned_keeps_its_dense_arrays():
+    first = {**_solve(3, 100.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
+
+    assert _polish_early_stop(_ls(_solve(3, 100.0)), {}, first, _FTOL, _LOG) is first
+    assert "jac" in first and "fun" in first
+
+
 def test_a_later_restart_error_keeps_the_best_solve_so_far(caplog):
     first = _solve(3, 100.0)
     better = _solve(3, 50.0)
