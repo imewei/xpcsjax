@@ -14,6 +14,7 @@ and solves physics-only (n_scaling = 0).
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -581,9 +582,6 @@ def fit_heterodyne_stratified_least_squares(
         laminar-parity controller banners; ``None`` disables the banner
         side-effect.
     """
-    from xpcsjax.optimization.nlsq.parameter_utils import reject_held_scaling_bounds
-
-    reject_held_scaling_bounds(model.param_manager, "stratified least-squares route (>= 1M points)")
     from xpcsjax.optimization.nlsq import heterodyne_logging as _hlog
     from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
     from xpcsjax.optimization.nlsq.heterodyne_core import _resolve_effective_mode
@@ -698,6 +696,13 @@ def fit_heterodyne_stratified_least_squares(
     contrast_pa = np.asarray(contrast_pa, dtype=np.float64)
     offset_pa = np.asarray(offset_pa, dtype=np.float64)
     _hlog.log_quantile_scaling(contrast_pa, offset_pa)
+
+    # Equal bounds hold a scaling value: it is never a solver parameter and its uncertainty is 0.
+    _hold_c, _hold_o = float(_cb[0]) == float(_cb[1]), float(_ob[0]) == float(_ob[1])
+    if _hold_c:
+        contrast_pa = np.full_like(contrast_pa, float(_cb[0]))
+    if _hold_o:
+        offset_pa = np.full_like(offset_pa, float(_ob[0]))
 
     frozen: tuple[np.ndarray, np.ndarray] | None = None
     if mode == "constant":
@@ -834,7 +839,44 @@ def fit_heterodyne_stratified_least_squares(
     # adapter and (Fix 4) threaded to the result builder so the diagnostics
     # ``parameter_names`` align 1:1 with the full popt length.
     joint_param_names = [*scaling_names, *model.param_manager.varying_names]
-    adapter = NLSQAdapter(parameter_names=joint_param_names)
+
+    # Held scaling slots (equal bounds) leave the solver vector: the solver sees only the free
+    # entries and every held value is put back around the residual and into the result. The
+    # head is [contrast x n_blk | offset x n_blk] with n_blk = n_phi (individual) or 1 (averaged).
+    _n_blk = n_scaling // 2
+    vec_free = np.ones(p0_full.size, dtype=bool)
+    vec_free[:_n_blk] = not _hold_c
+    vec_free[_n_blk:n_scaling] = not _hold_o
+    _any_held = not bool(vec_free.all())
+    _n_held_dof = n_phi_dedup * (int(_hold_c) + int(_hold_o)) if n_scaling else 0
+    if _any_held:
+        _free_idx = jnp.asarray(np.where(vec_free)[0])
+        _template = jnp.asarray(p0_full)
+
+        @jax.jit
+        def _reduced_residual(x_free: jnp.ndarray) -> jnp.ndarray:
+            return residual_fn(_template.at[_free_idx].set(x_free))  # type: ignore[arg-type]
+
+        def _expand(x_free: np.ndarray) -> np.ndarray:
+            full = np.array(p0_full, dtype=np.float64)
+            full[vec_free] = np.asarray(x_free, dtype=np.float64)
+            return full
+
+        def _expand_cov(cov_free: np.ndarray) -> np.ndarray:
+            full = np.zeros((p0_full.size, p0_full.size), dtype=np.float64)
+            full[np.ix_(vec_free, vec_free)] = cov_free
+            return full
+
+    _solver_residual: Callable[..., Any] = _reduced_residual if _any_held else residual_fn
+    _free_names = [n for n, keep in zip(joint_param_names, vec_free, strict=True) if keep]
+    adapter = NLSQAdapter(parameter_names=_free_names if _any_held else joint_param_names)
+    _solve_config = config
+    if _any_held and isinstance(config.x_scale, (np.ndarray, list, tuple)):
+        # A numeric x_scale is per joint slot: cut it like the seed and the bounds.
+        if np.size(config.x_scale) == vec_free.size:
+            _solve_config = dataclasses.replace(
+                config, x_scale=np.asarray(config.x_scale, dtype=np.float64)[vec_free]
+            )
 
     # Gradient sanity check (laminar-parity, pre-solve diagnostic). Mirrors the
     # homodyne/laminar ``fit_with_stratified_least_squares`` block: perturb the
@@ -920,7 +962,13 @@ def fit_heterodyne_stratified_least_squares(
     _execute_layers_on = bool(getattr(config, "execute_layers", False))
     _enable_hier = bool(getattr(config, "enable_hierarchical", False))
     _use_constant = mode == "averaged"
-    _hier_can_rescue = _execute_layers_on and _enable_hier and n_scaling > 0 and not _use_constant
+    _hier_can_rescue = (
+        _execute_layers_on
+        and _enable_hier
+        and n_scaling > 0
+        and not _use_constant
+        and not _any_held
+    )
     _mem_decision = select_nlsq_strategy(int(meta["n_data_points"]), int(p0_full.size))
     if _hier_can_rescue and _mem_decision.strategy is not NLSQStrategy.STANDARD:
         from xpcsjax.utils.logging import get_logger as _get_mem_logger
@@ -949,13 +997,15 @@ def fit_heterodyne_stratified_least_squares(
             # residual_fn returns a jnp Array; NLSQAdapter types its residual as
             # numpy-returning. JAX arrays are numpy-compatible at runtime, so this is
             # a typing-only impedance at the JAX/numpy boundary.
-            residual_fn=residual_fn,  # type: ignore[arg-type]
-            initial_params=p0_full,
-            bounds=(lower, upper),
-            config=config,
+            residual_fn=_solver_residual,  # type: ignore[arg-type]
+            initial_params=p0_full[vec_free],
+            bounds=(lower[vec_free], upper[vec_free]),
+            config=_solve_config,
         )
 
     popt = np.asarray(fit.parameters, dtype=np.float64)
+    if _any_held and popt.size == int(vec_free.sum()):
+        popt = _expand(popt)
 
     # Post-solve bounds clip (parity with laminar strategies/stratified_ls.py).
     # ``trf`` already respects bounds, so in the normal case popt is already
@@ -1022,7 +1072,11 @@ def fit_heterodyne_stratified_least_squares(
     execute_layers_on = bool(getattr(config, "execute_layers", False))
     execute_layers_status = "off"
 
-    if execute_layers_on:
+    if execute_layers_on and _any_held:
+        # L2 assumes the full per-angle layout and L3 penalises per-angle spread; neither is
+        # defined with a head slot held, so the single baseline solve is the result.
+        execute_layers_status = "skipped_held_scaling"
+    elif execute_layers_on:
         from xpcsjax.utils.logging import get_logger as _get_el_logger
 
         _el_log = _get_el_logger(__name__)
@@ -1277,11 +1331,13 @@ def fit_heterodyne_stratified_least_squares(
             np.empty(0),
             n_rows_solver=int(meta["n_data_points"]),
             n_valid=_n_obs,
-            n_params=int(popt.size),
+            n_params=int(vec_free.sum()),
         )[0]
+        if _any_held:
+            pcov = _expand_cov(pcov)
         _cov_placeholder = _cov_placeholder or not bool(np.all(np.isfinite(pcov)))
     else:
-        n_params = int(popt.size)
+        n_params = int(vec_free.sum())
         n_data = int(meta["n_data_points"])
         _dense_j_gb = n_data * n_params * 8 / 1e9
         try:
@@ -1307,7 +1363,7 @@ def fit_heterodyne_stratified_least_squares(
             # jax.jacfwd(residual_fn)(popt) but caps the live AD-tangent width at
             # _COV_JACFWD_COL_BLOCK instead of n_params, cutting the dominant
             # post-solve memory spike at >=1M points (see _chunked_jacfwd_dense).
-            J = _chunked_jacfwd_dense(residual_fn, popt)
+            J = _chunked_jacfwd_dense(_solver_residual, popt[vec_free])
             pcov = gauss_newton_covariance(
                 final_residual,
                 J,
@@ -1315,9 +1371,11 @@ def fit_heterodyne_stratified_least_squares(
                 n_params=n_params,
                 loss=str(config.loss),
                 check_rank=True,
-                pair=labelled_pair(joint_param_names),
+                pair=labelled_pair(_free_names),
             )
             del J
+            if _any_held:
+                pcov = _expand_cov(pcov)
         except (MemoryError, np.linalg.LinAlgError, ValueError, RuntimeError) as _exc:
             from xpcsjax.utils.logging import get_logger as _get_logger
 
@@ -1327,7 +1385,7 @@ def fit_heterodyne_stratified_least_squares(
                 type(_exc).__name__,
                 _exc,
             )
-            pcov = np.full((n_params, n_params), np.nan)
+            pcov = np.full((int(popt.size), int(popt.size)), np.nan)
             _cov_placeholder = True
 
     phi_idx_flat = np.asarray(x_data[:, 0], dtype=np.int64)
@@ -1376,6 +1434,7 @@ def fit_heterodyne_stratified_least_squares(
     # (n_scaling=0 -> n_physics); individual is already dense (== popt.size).
     _n_phys_meta = int(meta["n_physics"])
     _n_params_dof = _n_phys_meta if int(meta["n_scaling"]) == 0 else 2 * n_phi_meta + _n_phys_meta
+    _n_params_dof -= _n_held_dof
     _n_dof = max(1, _n_obs - _n_params_dof)
     _reduced_chi2 = ssr / (_sigma2_noise * _n_dof) if _sigma2_noise > 1e-12 else ssr / _n_dof
     if _n_obs != int(meta["n_data_points"]) and _n_obs <= _n_params_dof:
@@ -1441,6 +1500,8 @@ def fit_heterodyne_stratified_least_squares(
         "wall_time": _eff_wall,
         "n_data_points": _n_obs,  # the reduced-chi2 dof count in the result builder
         "n_data_rows": int(meta["n_data_points"]),  # masked rows included
+        "n_held_scaling": _n_held_dof,  # held scaling slots are not parameters in the DOF
+        "held_scaling_slots": ~vec_free[:n_scaling],  # their uncertainty is exactly 0
         "sigma2_noise": float(_sigma2_noise),
         "stratification_memory": mem_estimate,
     }

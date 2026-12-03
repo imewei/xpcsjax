@@ -341,67 +341,98 @@ def parse_per_angle_scaling_overrides(
     return contrast_result, offset_result
 
 
-def reject_held_scaling(resolved_physical: ResolvedPhysicalParameters | None, route: str) -> None:
-    """Raise when equal contrast/offset bounds reach a route that cannot hold them.
+def held_dense_head(
+    bounds: tuple[np.ndarray, np.ndarray] | None,
+    n_phi: int,
+    n_physical: int,
+    resolved_physical: "ResolvedPhysicalParameters | None" = None,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Scaling slots held by equal bounds in a dense ``[contrast x n | offset x n | physical]`` vector.
 
-    The hybrid streaming and stratified least-squares (>= 1M points) routes cannot strip a
-    scaling slot from their solve, and would silently fit it.
+    Returns ``(held, values)`` over the ``2 * n_phi`` head slots, or ``None`` when nothing is
+    held or the bounds are not in that layout. Large-tier routes read the hold from the bounds
+    they are given, so a direct strategy call holds exactly as a ``NLSQWrapper.fit`` call does.
+    Without bounds, the resolved scaling head (``resolved_physical``) is the source.
+    """
+    if bounds is None:
+        hold = None if resolved_physical is None else resolved_physical.head_hold(2 * n_phi)
+        return None if hold is None else (~hold[0], np.asarray(hold[1], dtype=np.float64))
+    lower, upper = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
+    n_head = 2 * n_phi
+    if lower.size != n_head + n_physical:
+        return None
+    held = lower[:n_head] == upper[:n_head]
+    return (held, lower[:n_head].copy()) if held.any() else None
+
+
+def shared_head_hold(
+    held: np.ndarray, values: np.ndarray, n_phi: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Collapse a dense hold onto the ``[contrast, offset]`` pair that ``averaged`` mode shares.
+
+    Returns ``(free, values)`` over the two shared slots. A shared slot is held only when every
+    angle holds it at one value.
 
     Raises
     ------
-    NLSQHeldScalingNotSupportedError
-        If ``resolved_physical`` holds contrast or offset.
+    ValueError
+        If some angles hold a slot and others do not, or they hold different values: one shared
+        parameter cannot honour a per-angle hold.
     """
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    free = np.ones(2, dtype=bool)
+    shared = np.zeros(2, dtype=np.float64)
+    for k, name in enumerate(("contrast", "offset")):
+        block, block_values = held[k * n_phi : (k + 1) * n_phi], values[k * n_phi : (k + 1) * n_phi]
+        if not block.any():
+            continue
+        if not (block.all() and np.all(block_values == block_values[0])):
+            raise ValueError(
+                f"A held (equal-bounds) {name} must be held at one value on every angle in "
+                "'averaged' per-angle mode: the angles share one pair. Hold it on all angles at "
+                "the same value, or use per_angle_mode 'individual' or 'constant'."
+            )
+        free[k], shared[k] = False, block_values[0]
+    return free, shared
 
-    if resolved_physical is not None and resolved_physical.has_held_scaling:
-        raise NLSQHeldScalingNotSupportedError(resolved_physical.held_scaling_names, route)
 
+def zero_held_covariance(pcov: Any, held: Any) -> Any:
+    """Return ``pcov`` with the held scaling slots' rows and columns set to exact zeros.
 
-def reject_held_scaling_in_bounds(
-    bounds: tuple[np.ndarray, np.ndarray] | None, n_vector: int, n_physical: int, route: str
-) -> None:
-    """Refuse equal contrast/offset bounds a direct caller gave without resolved metadata.
-
-    Same rule as :func:`reject_held_scaling`, read off the ``[scaling head | physical]``
-    bounds. A bounds array that does not match the parameter vector (physical slots already
-    stripped) is left alone.
-
-    Raises
-    ------
-    NLSQHeldScalingNotSupportedError
-        If a contrast or offset slot has equal bounds.
+    The averaged expansion of a NaN placeholder covariance turns the held rows into NaN
+    (0 * NaN); a held value is known exactly, so they are reset here. ``held`` is the mask
+    over the leading dense scaling head, or ``None``.
     """
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
+    if held is None or pcov is None:
+        return pcov
+    idx = np.flatnonzero(np.asarray(held, dtype=bool))
+    cov = np.array(pcov, dtype=np.float64)
+    if idx.size == 0 or cov.ndim != 2 or cov.shape[0] <= idx.max():
+        return pcov
+    cov[idx, :] = 0.0
+    cov[:, idx] = 0.0
+    return cov
 
-    if bounds is None or np.asarray(bounds[0]).size != n_vector:
+
+def zero_held_scaling_slots(result: Any, held: Any) -> None:
+    """Report held scaling slots as exact zeros: uncertainty and covariance row and column.
+
+    A held value is known exactly, also when the rest of the covariance is a NaN placeholder.
+    ``held`` is the strategy's mask over the leading (dense scaling head) slots, or ``None``.
+    """
+    if held is None:
         return
-    n_head = n_vector - n_physical
-    equal = np.asarray(bounds[0])[:n_head] == np.asarray(bounds[1])[:n_head]
-    half = n_head // 2
-    held = [
-        name
-        for name, block in (("contrast", equal[:half]), ("offset", equal[half:]))
-        if block.any()
-    ]
-    if held:
-        raise NLSQHeldScalingNotSupportedError(held, route)
-
-
-def reject_held_scaling_bounds(param_manager: Any, route: str) -> None:
-    """Heterodyne counterpart of :func:`reject_held_scaling`, read off the manager's bounds.
-
-    Raises
-    ------
-    NLSQHeldScalingNotSupportedError
-        If contrast or offset has equal bounds.
-    """
-    from xpcsjax.optimization.exceptions import NLSQHeldScalingNotSupportedError
-
-    pairs = param_manager.get_bounds_as_tuples(["contrast", "offset"])
-    held = [name for name, (lo, hi) in zip(("contrast", "offset"), pairs, strict=True) if lo == hi]
-    if held:
-        raise NLSQHeldScalingNotSupportedError(held, route)
+    idx = np.flatnonzero(np.asarray(held, dtype=bool))
+    if idx.size == 0:
+        return
+    if result.uncertainties is not None and np.size(result.uncertainties) > idx.max():
+        unc = np.array(result.uncertainties, dtype=float)
+        unc[idx] = 0.0
+        result.uncertainties = unc
+    cov = None if result.covariance is None else np.array(result.covariance, dtype=float)
+    if cov is not None and cov.ndim == 2 and cov.shape[0] > idx.max():
+        cov[idx, :] = 0.0
+        cov[:, idx] = 0.0
+        result.covariance = cov
 
 
 def zero_fixed_uncertainties(

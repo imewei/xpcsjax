@@ -428,7 +428,9 @@ def run_stratified_ls_route(
 
                 # Compute final residuals for result creation
                 residual_data = stratified_data
-                if info.get("whitened") and getattr(stratified_data, "sigma", None) is None:
+                if (info.get("whitened") or info.get("n_held_scaling")) and getattr(
+                    stratified_data, "sigma", None
+                ) is None:
                     # The solve used unit weights, but the evaluator masks every
                     # residual when sigma is None.
                     residual_data = copy.copy(stratified_data)
@@ -493,6 +495,12 @@ def run_stratified_ls_route(
                     )
                 if _hs_n_params_effective is None and _hs_n_fixed_physical > 0:
                     _hs_n_params_effective = len(popt) - _hs_n_fixed_physical
+                # A held contrast/offset is not a degree of freedom either.
+                _hs_n_held = int(info.get("n_held_scaling", 0))
+                if _hs_n_held:
+                    if _hs_n_params_effective is None:
+                        _hs_n_params_effective = len(popt) - _hs_n_fixed_physical
+                    _hs_n_params_effective -= _hs_n_held
 
                 # Create result
                 result = wrapper._create_fit_result(
@@ -532,8 +540,10 @@ def run_stratified_ls_route(
                 # re-zero for the plain/out-of-core/stratified-LS tiers.
                 from xpcsjax.optimization.nlsq.parameter_utils import (
                     zero_fixed_uncertainties,
+                    zero_held_scaling_slots,
                 )
 
+                zero_held_scaling_slots(result, info.get("held_scaling_slots"))
                 result.uncertainties = zero_fixed_uncertainties(
                     result.uncertainties, resolved_physical
                 )
@@ -687,9 +697,11 @@ def run_stratified_ls_route(
         # re-zero for the plain/out-of-core tiers.
         from xpcsjax.optimization.nlsq.parameter_utils import (
             zero_fixed_uncertainties,
+            zero_held_scaling_slots,
         )
 
         result.uncertainties = zero_fixed_uncertainties(result.uncertainties, resolved_physical)
+        zero_held_scaling_slots(result, info.get("held_scaling_slots"))
 
         # shortcut: if this solve fails too, the standard path below drops the
         # reason; carry it through NLSQWrapper.fit if that double failure matters.
