@@ -323,9 +323,9 @@ def test_adapter_chi_squared_is_the_raw_sum_of_squares_whatever_sigma_is_supplie
     results = [
         fit_nlsq_jax(_data(s), config, use_adapter=True) for s in (None, 1e-4, "heteroscedastic")
     ]
-    assert all(r.device_info.get("fallback_occurred") is not True for r in results)
+    assert all(r.device_info.get("fallback_occurred") is False for r in results)
     chi2 = [r.chi_squared for r in results]
-    assert chi2[0] > 0
+    assert np.isfinite(chi2[0]) and chi2[0] > 0
     assert chi2[1] == pytest.approx(chi2[0], rel=1e-9)
     assert chi2[2] == pytest.approx(chi2[0], rel=1e-9)
 
@@ -364,7 +364,7 @@ def test_hybrid_streaming_chi_squared_follows_the_labelled_sigma(monkeypatch):
     scaled = _streaming_fit(monkeypatch, np.full((3, 10, 10), 0.01))
     assert unit.device_info["sigma_basis"] == "none_unweighted"
     assert scaled.device_info["sigma_basis"] == "data"
-    assert unit.chi_squared > 0
+    assert np.isfinite(unit.chi_squared) and unit.chi_squared > 0
     # chi-squared divides by sigma**2: 1e4 times the unit-weight value, up to the
     # small shift of the optimum between two solves.
     assert scaled.chi_squared == pytest.approx(1e4 * unit.chi_squared, rel=0.25)

@@ -239,18 +239,19 @@ below describe a fit graded by ``quality_flag_from_reduced_chi2`` with no overri
     Reduced :math:`\chi^2 < 3.0`.
 
 ``"poor"``
-    Reduced :math:`\chi^2 \ge 3.0`, or not finite (the standard route and the
-    adapter report ``inf`` when no degrees of freedom are left on a static fit; the
-    out-of-core route instead divides by at least one degree of freedom, so it grades
-    a finite number). Do not use the parameter values for
-    scientific reporting without re-inspecting the diagnostics.
+    Reduced :math:`\chi^2 \ge 3.0`, or not finite. Do not use the parameter values
+    for scientific reporting without re-inspecting the diagnostics.
 
 ``"unknown"``
-    On a ``laminar_flow`` fit, no degrees of freedom were left from the
-    observed rows. On any fit graded by ``NLSQWrapper``, chunks were dropped
-    from the fit. On a ``two_component`` fit, the reduced :math:`\chi^2` was
-    missing or the masked data left no degrees of freedom. A static fit with no degrees of
-    freedom on the standard route or the adapter is ``"poor"``, not ``"unknown"``.
+    The route could not grade the fit: for example chunks were dropped from it
+    (``NLSQWrapper``), the reduced :math:`\chi^2` was missing, or the data left no
+    degrees of freedom on a route that reports that case explicitly.
+
+When no degrees of freedom are left, the flag depends on the route. Some routes
+report ``"unknown"``; others (the standard route without dropped chunks, the
+adapter, CMA-ES) report an infinite reduced :math:`\chi^2` and ``"poor"``, and the
+out-of-core route divides by at least one degree of freedom and grades that finite
+number.
 
 A fit that ran out of iterations (``convergence_status == "max_iter"``) keeps the
 flag its :math:`\chi^2` earns, ``"good"`` included, so read ``convergence_status``
