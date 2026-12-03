@@ -251,11 +251,11 @@ def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any
     Those statuses stop on a small step or cost change, which a collapsed trust radius also
     produces away from a minimum (#117). A restart is kept only when it succeeded and its
     cost is lower by more than ``ftol * cost``. A kept restart that again ends on status 2, 3
-    or 4 is restarted in turn, at most ``_MAX_POLISH_RESTARTS`` times in all (one restart
-    left a 1.2 M-row fit 2e-5 above its minimum; each further one is two or three
-    evaluations). The first result is returned unchanged when no restart is kept. An
-    ordinary error in a restart keeps the best result so far; typed optimization failures
-    and ``MemoryError`` propagate.
+    or 4 is restarted in turn, at most ``_MAX_POLISH_RESTARTS`` times in all (a single
+    restart was not enough on a 1.2 M-row fit, #117). The first result is returned unchanged
+    when no restart is kept. An ordinary error in a restart keeps the best result so far;
+    typed optimization failures and ``MemoryError`` propagate. A solve that a kept restart
+    replaces loses its ``fun`` and ``jac`` entries in place; the caller never sees it again.
     """
     best = result
     for _ in range(_MAX_POLISH_RESTARTS):

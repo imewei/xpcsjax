@@ -14,7 +14,10 @@ from nlsq import LeastSquares
 
 from tests.optimization import test_observed_row_count as observed
 from xpcsjax.optimization.exceptions import NLSQNumericalError
-from xpcsjax.optimization.nlsq.strategies.stratified_ls import _polish_early_stop
+from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
+    _MAX_POLISH_RESTARTS,
+    _polish_early_stop,
+)
 
 _FTOL = 1e-8  # the default of ``fit_with_stratified_least_squares``
 _LOG = logging.getLogger(__name__)
@@ -122,8 +125,6 @@ def test_a_kept_restart_that_stops_early_again_is_restarted_until_it_gains_nothi
 
 
 def test_the_restarts_stop_at_the_cap_even_when_each_still_gains():
-    from xpcsjax.optimization.nlsq.strategies.stratified_ls import _MAX_POLISH_RESTARTS
-
     costs = [100.0 / 2 ** (k + 1) for k in range(_MAX_POLISH_RESTARTS + 3)]
     ls = _ls(*[_solve(3, c) for c in costs])
 
@@ -138,18 +139,32 @@ def test_a_superseded_solve_releases_its_dense_residual_and_jacobian():
     second = {**_solve(3, 50.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
     third = {**_solve(1, 25.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
 
-    result = _polish_early_stop(_ls(second, third), {}, first, _FTOL, _LOG)
+    # a status 1 stop ends the chain: the cheaper fourth outcome is never asked for
+    ls = _ls(second, third, _solve(3, 10.0))
 
-    assert result is third and "jac" in third and "fun" in third  # the one returned is whole
+    result = _polish_early_stop(ls, {}, first, _FTOL, _LOG)
+
+    assert result is third and len(ls.calls) == 2
+    assert "jac" in third and "fun" in third  # the one returned is whole
     assert "jac" not in first and "fun" not in first
     assert "jac" not in second and "fun" not in second
 
 
-def test_a_result_that_is_returned_keeps_its_dense_arrays():
+def test_a_rejected_restart_after_a_kept_one_returns_the_kept_solve_whole():
     first = {**_solve(3, 100.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
+    kept = {**_solve(3, 50.0), "fun": np.zeros(4), "jac": np.zeros((4, 2))}
+    ls = _ls(kept, _solve(0, 10.0))  # cheaper but success is False
 
-    assert _polish_early_stop(_ls(_solve(3, 100.0)), {}, first, _FTOL, _LOG) is first
-    assert "jac" in first and "fun" in first
+    assert _polish_early_stop(ls, {}, first, _FTOL, _LOG) is kept
+    assert len(ls.calls) == 2
+    assert "jac" in kept and "fun" in kept
+    assert "jac" not in first and "fun" not in first
+
+
+@pytest.mark.parametrize("error", [NLSQNumericalError("nan"), MemoryError()])
+def test_a_typed_error_on_a_later_restart_propagates(error):
+    with pytest.raises(type(error)):
+        _polish_early_stop(_ls(_solve(3, 50.0), error), {}, _solve(3, 100.0), _FTOL, _LOG)
 
 
 def test_a_later_restart_error_keeps_the_best_solve_so_far(caplog):
