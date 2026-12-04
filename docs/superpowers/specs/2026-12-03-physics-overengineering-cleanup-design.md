@@ -109,19 +109,19 @@ Exact line ranges (re-grep before each delete; numbers above are from `bfb1ef3`)
 
 ## Outcome (2026-12-04)
 
-Implemented natively, one commit per task, on `chore/physics-overengineering-cleanup` (not pushed or merged).
+Implemented natively, one commit per task, on `chore/physics-overengineering-cleanup`; pushed as PR #136 (open, not merged).
 
 | Task | Commit | Result |
 |---|---|---|
-| 1 (A1) heterodyne dead helpers | `80af5ea` | done, -175 lines |
-| 2 (A3) test-only optimization modules | `8197ecd` | done, -871 lines; `test_recovery_and_numerical.py` held only `NumericalValidator` cases and was deleted whole |
-| 3 (A4) unused validators/helpers | `a293445` | done, -536 lines |
-| 4 (A5) gradient-monitor response API | `934aa5a` | done; docs wording now says `response_mode` is logged/reported only |
-| 5 (A6) unread QC template keys | `1330be3` | done, new `tests/config/test_template_keys_are_read.py` |
-| 6 (A7) duplicate diagonal code | `49a0461` | done, -257 lines |
-| 7 (A8) trapezoid reuse | `338e229` | done; matrix and gradient bit-identical (n=1, 2, 1000, mixed scale) |
+| 1 (A1) heterodyne dead helpers | `80af5ea` | done, +0/-175 |
+| 2 (A3) test-only optimization modules | `8197ecd` | done, +16/-871; `test_recovery_and_numerical.py` held only `NumericalValidator` cases and was deleted whole |
+| 3 (A4) unused validators/helpers | `a293445` | done, +2/-536 |
+| 4 (A5) gradient-monitor response API | `934aa5a` | done, +7/-89; docs wording now says `response_mode` is logged/reported only |
+| 5 (A6) unread QC template keys | `1330be3` | done, +62/-87 (includes the new `tests/config/test_template_keys_are_read.py`) |
+| 6 (A7) duplicate diagonal code | `49a0461` | done, +18/-257 |
+| 7 (A8) trapezoid reuse | `338e229` | done, +1/-3; matrix and gradient bit-identical (n=1, 2, 1000, mixed scale) |
 
-Net (source, tests, docs/source, excluding graph and the spec/plan): 33 files, +100/-2005 lines. Gates: `make verify` 3961 passed, `make test-full-local` 3964 passed (forced golden compare, goldens unregenerated), `uv run mypy xpcsjax` clean, `make docs` zero warnings. The `F` seen on `bfb1ef3` did not recur.
+Net (everything except `graphify-out/` and the spec/plan; includes `pyproject.toml` and `docs/source`): 36 files, +106/-2018 lines. Gates: `make verify` 3961 passed, `make test-full-local` 3964 passed (forced golden compare, goldens unregenerated), `uv run mypy xpcsjax` clean, `make docs` zero warnings. The `F` seen on `bfb1ef3` did not recur.
 
 Rulings: Task 3 and Task 5 also removed a stray blank line (formatting); Task 2 kept `docs/source/development/testing.rst:119` unchanged (its example test file survives); Task 4's docstring example keeps the `if` and replaces its body with a `break`.
 
