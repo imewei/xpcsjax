@@ -166,12 +166,12 @@ before fitting:
     Lower-level normalisation utilities (e.g. mapping angles into the
     canonical symmetric range, point-in-range queries). Used by the
     higher-level phi-filtering layer and inside the optimisation
-    pipeline when the configured analysis is anisotropic and only a
-    subset of phi-angle bins drive the fit.
+    pipeline whenever ``phi_filtering.enabled`` is true and only a subset
+    of phi-angle bins drive the fit.
 
-Concretely, when the configuration declares an anisotropic analysis
-mode (see :doc:`/user_guide/analysis_modes`), the optimisation
-pipeline consults the configured ``target_angle_ranges`` to subset the
+Concretely, when the configuration enables a phi filter (both static templates
+ship one; see :doc:`/user_guide/analysis_modes`), the optimisation
+pipeline consults the configured angle ranges to subset the
 loaded data; you do not need to apply the filter by hand. The filter
 modules are exposed so that you can preview which angles will survive
 the cut.

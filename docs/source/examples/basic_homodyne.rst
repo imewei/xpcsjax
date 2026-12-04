@@ -5,8 +5,9 @@ Basic Homodyne Fit (Static Isotropic)
 
 
 This page works through a minimal homodyne XPCS fit in the
-``static_isotropic`` analysis mode, which carries only three free
-parameters: ``D0``, ``alpha``, and ``D_offset``. The goal is to exercise
+``static_isotropic`` analysis mode, whose physical model has three
+parameters: ``D0``, ``alpha``, and ``D_offset`` (plus a contrast and offset for
+each selected angle). The goal is to exercise
 the public API end-to-end on a small problem and show how to read the
 :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult` that
 comes back.
@@ -62,9 +63,10 @@ this:
 
 .. note::
 
-   In ``static_isotropic`` mode the per-angle dependence collapses, so
-   the fit reduces to a single isotropic diffusion law parameterised by
-   the three coefficients listed above.
+   In ``static_isotropic`` mode the dynamics are angle-invariant, so the fit
+   uses a single isotropic diffusion law parameterised by the three
+   coefficients listed above. Contrast and offset are still fitted for each
+   selected angle.
 
 Running the fit
 ---------------

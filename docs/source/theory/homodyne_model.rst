@@ -9,8 +9,11 @@ intensity correlation function follows the Siegert relation
 three analysis modes, selected by the ``analysis_mode`` key of the
 ``config`` dict passed to the constructor:
 
-* ``static_isotropic`` -- static sample treated as :math:`\phi`-averaged,
-* ``static_anisotropic`` -- static sample with angle-resolved dynamics,
+* ``static_isotropic`` -- static sample; same kernel and parameters as
+  ``static_anisotropic``, with a shipped template that keeps a narrow window of
+  angles,
+* ``static_anisotropic`` -- static sample; same kernel, with a shipped template
+  that keeps wider angle ranges,
 * ``laminar_flow`` -- shear-flow geometry with gap integration.
 
 This page derives the per-mode kernels, lists the parameter sets, and shows
@@ -73,24 +76,25 @@ relation reduces to
    \;+\; \beta(\phi)\,
          \exp\!\left(-q^2\!\int_{t_1}^{t_2} J(t')\,dt'\right).
 
-The two static sub-modes differ only in how they treat the
-:math:`\phi`-dependence of the scaling parameters.
+The two static sub-modes evaluate the same kernel and both fit scaling per
+angle (``per_angle_mode`` is pinned to ``"individual"``); their templates
+differ mainly in the default phi filter, plus a few default tunables.
 
 ``static_isotropic`` mode
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Assumes the per-angle nuisance parameters are uniform across :math:`\phi`
-(single :math:`\beta` and single offset). This is the smallest model in the
-homodyne family and is the recommended starting point for quiescent samples
-when no per-angle inhomogeneity is expected. The physical parameter vector
-is again
+Intended for samples with no preferred orientation, where a narrow window of
+angles suffices; the model does not enforce angle invariance. The template's
+default phi filter keeps the window :math:`[-10^\circ, 10^\circ]`; if no angle
+falls inside it, every angle is kept. This is the recommended starting point for quiescent samples when no
+orientation dependence is expected. The physical parameter vector is again
 
 .. math::
 
    \theta_\mathrm{static\_iso} = (D_0, \alpha, D_\mathrm{offset}),
 
-and the per-angle scaling collapses to a single
-:math:`(\bar{\beta}, \bar{c}_\mathrm{offset})` pair.
+with one :math:`(\beta, c_\mathrm{offset})` pair for each angle kept by
+``phi_filtering``.
 
 ``static_anisotropic`` mode
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -251,8 +255,8 @@ Parameter sets per mode
        be non-negative).
    * -
      -
-     - ``static_isotropic`` forces per-angle scaling uniform;
-       ``static_anisotropic`` treats it per :doc:`anti_degeneracy` mode.
+     - both static modes pin per-angle scaling to ``individual``
+       (one pair per kept angle); their templates differ mainly in the default phi filter.
        These are the only two valid ``analysis_mode`` values for a
        static fit -- bare ``"static"`` is rejected by
        :meth:`~xpcsjax.config.parameter_registry.AnalysisMode.parse`

@@ -350,40 +350,6 @@ class HeterodyneModel:
             offset,
         )
 
-    def compute_g1_reference(self, params: np.ndarray | None = None) -> jnp.ndarray:
-        """Compute the reference g1 correlation.
-
-        Parameters
-        ----------
-        params : np.ndarray, optional
-            Parameter array; uses the stored values when ``None``.
-
-        Returns
-        -------
-        jnp.ndarray
-            Reference ``g1`` array, shape ``(N,)``.
-        """
-        if params is None:
-            params = self.get_params()
-        return self._model.compute_g1_reference(params, self.t, self.q)
-
-    def compute_g1_sample(self, params: np.ndarray | None = None) -> jnp.ndarray:
-        """Compute the sample g1 correlation.
-
-        Parameters
-        ----------
-        params : np.ndarray, optional
-            Parameter array; uses the stored values when ``None``.
-
-        Returns
-        -------
-        jnp.ndarray
-            Sample ``g1`` array, shape ``(N,)``.
-        """
-        if params is None:
-            params = self.get_params()
-        return self._model.compute_g1_sample(params, self.t, self.q)
-
     def compute_fraction(self, params: np.ndarray | None = None) -> jnp.ndarray:
         """Compute the sample fraction evolution.
 

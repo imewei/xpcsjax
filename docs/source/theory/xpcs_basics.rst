@@ -179,10 +179,10 @@ xpcsjax exposes the following analysis modes through
      - Physical regime
    * - ``static_isotropic``
      - HomodyneModel
-     - Equilibrium sample, :math:`g_1` averaged over :math:`\phi`.
+     - Equilibrium sample; template keeps a narrow phi window.
    * - ``static_anisotropic``
      - HomodyneModel
-     - Equilibrium sample, angle-resolved :math:`g_1`.
+     - Equilibrium sample; template keeps wider phi ranges.
    * - ``laminar_flow``
      - HomodyneModel
      - Sheared suspension; adds the sinc\ :sup:`2` modulation from gap

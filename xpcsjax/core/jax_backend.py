@@ -39,7 +39,6 @@ Relationship to ``xpcsjax.core.physics_nlsq``:
 import threading
 from collections import OrderedDict
 from functools import partial
-from typing import Any
 
 # jax>=0.8.2 is an unconditional hard dependency (pyproject.toml) imported
 # before this module by xpcsjax/__init__.py, so the ImportError fallback this
@@ -1261,30 +1260,6 @@ hessian_chi2 = jit(
 )  # Hessian of chi-squared
 
 
-def get_device_info() -> dict[str, Any]:
-    """Get comprehensive device and backend information."""
-    try:
-        devices = jax.devices()
-        return {
-            "available": True,
-            "devices": [str(d) for d in devices],
-            "backend": jax.default_backend(),
-            "device_count": len(devices),
-            "fallback_active": False,
-            "performance_impact": "optimal (native JAX)",
-            "recommendations": ["JAX is available and configured correctly"],
-        }
-    except Exception as e:
-        logger.warning(f"Could not get JAX device info: {e}")
-        return {
-            "available": True,
-            "devices": ["unknown"],
-            "backend": "unknown",
-            "error": str(e),
-            "fallback_active": False,
-        }
-
-
 # Export main functions
 __all__ = [
     "jax_available",
@@ -1297,5 +1272,4 @@ __all__ = [
     "hessian_g2",
     "gradient_chi2",
     "hessian_chi2",
-    "get_device_info",
 ]

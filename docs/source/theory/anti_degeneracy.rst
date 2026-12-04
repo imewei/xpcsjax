@@ -410,13 +410,13 @@ be relaxed when wall-time matters and the fit is well behaved.
      - L4 response
      - L5
    * - ``static_isotropic``
-     - ``constant`` (fixed)
+     - ``individual`` (pinned)
      - off
      - off
      - ``warn``
      - n/a
    * - ``static_anisotropic``
-     - ``auto``
+     - ``individual`` (pinned)
      - off
      - off
      - ``warn``
@@ -437,8 +437,8 @@ be relaxed when wall-time matters and the fit is well behaved.
 Notes on the recommendations:
 
 * **L1** is always the primary defense. For ``static_isotropic`` it is the
-  *only* one that matters (``per_angle_mode: "constant"`` freezes scaling; the
-  3-parameter problem is unimodal).
+  *only* one that matters (the static modes pin ``per_angle_mode`` to
+  ``"individual"``; the 3-parameter physics problem is unimodal).
 * **L2 and L4 are configured together.** ``gradient_response_mode:
   "hierarchical"`` records that collapse *should* escalate into Layer 2 --
   but see the Layer 4 note above: the production callback never actually

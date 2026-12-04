@@ -161,8 +161,9 @@ phi_filtering:
 
   target_ranges:                         # list of {min_angle, max_angle, description}
                                          # in DEGREES. Angles inside any range
-                                         # (with `tolerance` slack) are kept.
-                                         # Empty list = keep none (fallback may apply).
+                                         # are kept (exact edges, no slack). An
+                                         # empty or non-matching list keeps all
+                                         # angles with a warning.
     - min_angle: -10.0
       max_angle:  10.0
       description: "Primary axis"        # description is informational only
@@ -171,16 +172,17 @@ phi_filtering:
       max_angle:  95.0
       description: "Perpendicular"
 
-  fallback_to_all_angles: true           # true = if filter yields zero angles,
-                                         #        fall back to using all angles
-                                         # false = raise an error (strict mode)
+  fallback_to_all_angles: true           # not consulted by the angle filter that
+                                         # selects the fit angles: when nothing
+                                         # matches it always keeps all angles and
+                                         # never raises
 
   algorithm: "range_based"               # "range_based" is the only currently
                                          # supported algorithm.
 
-  tolerance: 3.0                         # Slack [degrees] applied to range edges.
-                                         # Angles within `tolerance` of a range
-                                         # boundary are still kept. 0 = strict edges.
+  tolerance: 3.0                         # not consulted by the angle filter that
+                                         # selects the fit angles: range edges
+                                         # are exact
 
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS
@@ -895,8 +897,8 @@ optimization:
   # ANGLE FILTERING — secondary filter applied at the optimizer layer
   # ---------------------------------------------------------------------------
   # NOT the same as the top-level phi_filtering block!
-  # phi_filtering (top-level) runs at LOAD time and selects what data is
-  # ever in the NLSQ input. optimization.angle_filtering runs INSIDE the
+  # phi_filtering (top-level) runs after loading, before the optimizer, and
+  # selects what data is ever in the NLSQ input. optimization.angle_filtering runs INSIDE the
   # optimizer and is an opt-in further restriction passed to nlsq.CurveFit.
   # Usually leave this off — top-level phi_filtering is enough.
   angle_filtering:
