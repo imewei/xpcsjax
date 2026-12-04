@@ -155,17 +155,6 @@ phi_filtering:
   algorithm: "range_based"               # only "range_based" supported
   tolerance: 3.0                         # slack [degrees] around range edges
 
-  quality_control:
-    min_angles_required: 2               # ≥2 for heterodyne — cross-term needs
-                                         # both phi0-aligned and orthogonal angles.
-                                         # CONSTRAINT: >= 1
-    max_angle_spread: 36.0               # max spread within each range. CONSTRAINT: > 0
-    validate_coverage: true              # true = warn if any range has no angles
-    require_orthogonal_angles: false     # NOT required for heterodyne (the cross-term
-                                         # is a phase factor, not a sign-flip like
-                                         # the homodyne shear gradient — orthogonality
-                                         # helps but isn't critical).
-
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS
 # -----------------------------------------------------------------------------
@@ -893,16 +882,6 @@ logging:
 # -----------------------------------------------------------------------------
 quality_control:
   enabled: true
-
-  angle_quality:
-    validate_angle_coverage: true
-    min_angles_per_range: 1
-    check_angle_distribution: true
-
-  multi_angle_validation:
-    check_correlation_consistency: true
-    validate_angle_dependencies: true
-    detect_anomalous_angles: true
 
 # -----------------------------------------------------------------------------
 # PLOTTING

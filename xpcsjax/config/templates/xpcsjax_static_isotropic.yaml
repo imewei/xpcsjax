@@ -127,12 +127,6 @@ phi_filtering:
                                          # Wider here than anisotropic (default 3.0)
                                          # because we don't need precise angle picks.
 
-  quality_control:
-    min_angles_required: 1               # static_isotropic accepts any n_phi >= 1
-    max_angle_spread: 90.0               # generous — isotropic ignores phi anyway
-    validate_coverage: false             # off — isotropic doesn't care about coverage
-    require_orthogonal_angles: false     # off — orthogonality only matters for flow
-
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS
 # -----------------------------------------------------------------------------
@@ -560,16 +554,6 @@ logging:
 # -----------------------------------------------------------------------------
 quality_control:
   enabled: false
-
-  angle_quality:
-    validate_angle_coverage: false   # isotropic doesn't depend on coverage
-    min_angles_per_range: 1
-    check_angle_distribution: false
-
-  multi_angle_validation:
-    check_correlation_consistency: false
-    validate_angle_dependencies: false
-    detect_anomalous_angles: true
 
 # -----------------------------------------------------------------------------
 # PLOTTING — visualization output (xpcsjax.viz)

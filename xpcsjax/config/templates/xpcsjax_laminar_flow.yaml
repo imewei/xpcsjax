@@ -125,7 +125,6 @@ experimental_data:
 # -----------------------------------------------------------------------------
 # Laminar flow REQUIRES angles spanning both parallel and perpendicular
 # directions so the shear coupling cos(phi−phi0) can be resolved.
-# require_orthogonal_angles is therefore set to true.
 phi_filtering:
   enabled: true                          # true = apply filter; false = use all
   target_ranges:                         # DEGREES; pick parallel + perpendicular
@@ -147,17 +146,6 @@ phi_filtering:
   fallback_to_all_angles: true           # true = use all if filter empties
   algorithm: "range_based"               # only "range_based" supported
   tolerance: 3.0                         # slack [degrees] around range edges
-
-  quality_control:
-    min_angles_required: 2               # ≥2 needed for flow-direction recovery.
-                                         # CONSTRAINT: >= 1
-                                         # Set to 4+ for densely-sampled rheo-XPCS.
-    max_angle_spread: 36.0               # max angular spread within each range.
-                                         # CONSTRAINT: > 0
-    validate_coverage: true              # true = warn if any range has no angles
-    require_orthogonal_angles: true      # ⚠ CRITICAL for laminar_flow.
-                                         # Without near-orthogonal angles, phi0
-                                         # is poorly identified and L5 weights collapse.
 
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS
@@ -782,16 +770,6 @@ logging:
 # -----------------------------------------------------------------------------
 quality_control:
   enabled: true                   # recommended for laminar flow
-
-  angle_quality:
-    validate_angle_coverage: true
-    min_angles_per_range: 1
-    check_angle_distribution: true
-
-  multi_angle_validation:
-    check_correlation_consistency: true
-    validate_angle_dependencies: true   # essential for shear coupling
-    detect_anomalous_angles: true
 
 # -----------------------------------------------------------------------------
 # PLOTTING

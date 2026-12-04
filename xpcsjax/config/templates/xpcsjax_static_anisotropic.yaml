@@ -182,24 +182,6 @@ phi_filtering:
                                          # Angles within `tolerance` of a range
                                          # boundary are still kept. 0 = strict edges.
 
-  quality_control:
-    min_angles_required: 1               # Minimum angles after filtering.
-                                         # Set to 2+ for laminar_flow; 1 is fine
-                                         # for static (even one angle gives a
-                                         # well-posed problem in static mode).
-
-    max_angle_spread: 36.0               # Max angular spread WITHIN each target
-                                         # range [degrees]. Prevents accidentally
-                                         # over-broad windows. Set higher (e.g. 90)
-                                         # for exploratory configs.
-
-    validate_coverage: true              # true = log a warning if any target_range
-                                         # has no data angles inside it.
-
-    require_orthogonal_angles: false     # true = require near-orthogonal pairs
-                                         # (essential for laminar_flow flow-angle
-                                         # recovery; off for static).
-
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS
 # -----------------------------------------------------------------------------
@@ -1034,16 +1016,6 @@ logging:
 # -----------------------------------------------------------------------------
 quality_control:
   enabled: false
-
-  angle_quality:
-    validate_angle_coverage: true
-    min_angles_per_range: 1
-    check_angle_distribution: true
-
-  multi_angle_validation:
-    check_correlation_consistency: true
-    validate_angle_dependencies: false   # less meaningful in static modes
-    detect_anomalous_angles: true
 
 # -----------------------------------------------------------------------------
 # PLOTTING — visualization output (xpcsjax.viz)
