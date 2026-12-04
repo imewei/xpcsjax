@@ -2,8 +2,8 @@
 
 ``phi_filtering.quality_control.*``, ``quality_control.angle_quality`` and
 ``quality_control.multi_angle_validation`` were never read by any reader in
-``xpcsjax/``; they promised checks that never ran. Only
-``quality_control.enabled`` is live (final-stage QC).
+``xpcsjax/``; they promised checks that never ran. The keys the quality
+controller does read (``quality_control.enabled`` and its siblings) are kept.
 """
 
 from __future__ import annotations
