@@ -125,9 +125,10 @@ Choosing n_starts
 -----------------
 
 Set ``optimization.nlsq.multi_start.n_starts`` in the config. A useful
-default scaling is ``n_starts = 4 * d`` for ``d`` free parameters,
-capped at ``32``. For the 7-parameter laminar-flow model this yields
-``n_starts = 28``. For static isotropic (3 parameters) ``n_starts = 12``
+default scaling is ``n_starts = 4 * d`` for ``d`` physical parameters
+(per-angle scaling parameters are not counted), capped at ``32``. For the
+7-parameter laminar-flow model this yields ``n_starts = 28``. For static
+isotropic (3 physical parameters) ``n_starts = 12``
 is usually enough.
 
 Larger values cost compute roughly linearly but the marginal benefit

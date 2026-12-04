@@ -4,7 +4,7 @@ Provides the ``xpcsjax-config`` console script for emitting populated
 YAML configurations from xpcsjax's four mode-specific templates:
 
 - ``static_anisotropic`` — 3-param diffusion with per-angle scaling
-- ``static_isotropic``   — 3-param diffusion, single global scaling
+- ``static_isotropic``   — 3-param diffusion, narrow default phi window
 - ``laminar_flow``       — 7-param diffusion + shear
 - ``two_component``      — heterodyne (sample + reference) 14-param model
 

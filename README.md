@@ -84,8 +84,8 @@ The YAML config's `analysis_mode` field selects the physics model and parameter 
 
 | `analysis_mode` | Lineage | Model | Physics params |
 |---|---|---|---|
-| `static_isotropic` | homodyne | Equilibrium diffusion, angle-collapsed | 3 |
-| `static_anisotropic` | homodyne | Same physics; angle-resolved data prep | 3 |
+| `static_isotropic` | homodyne | Equilibrium diffusion, narrow default phi window | 3 |
+| `static_anisotropic` | homodyne | Same physics; wider default phi ranges | 3 |
 | `laminar_flow` | homodyne | Diffusion + sinc-shear | 7 |
 | `two_component` (or `heterodyne`) | heterodyne | Two-component: reference + sample + velocity + mixing | 14 |
 

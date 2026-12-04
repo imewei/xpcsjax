@@ -1,28 +1,31 @@
 # =============================================================================
 # xpcsjax — STATIC ISOTROPIC TEMPLATE
 # =============================================================================
-# Three-parameter anomalous-diffusion model with a single, angle-averaged
-# scaling pair. Use this template when the sample is isotropic (no preferred
-# orientation) so that g2(t1, t2; phi) does not depend on phi, AND you do not
-# need per-angle contrast/offset to capture detector anisotropy.
+# Three-parameter anomalous-diffusion model, same kernel as static_anisotropic.
+# Use this template when you expect no preferred orientation, so a narrow phi
+# window is enough. The model does not enforce angle invariance: both static
+# modes evaluate the same kernel at every kept angle. The default phi filter
+# below keeps the window [-10, 10] degrees, usually one or a few angles. The
+# mode pins per_angle_mode "individual", so every kept angle gets its own
+# (contrast, offset) pair, exactly as in static_anisotropic.
 #
 # Physics model — identical to static_anisotropic:
 #   D(t) = D0 · t^alpha + D_offset
-#   c2(t1, t2) = offset + contrast · |g1|^2     [single (contrast, offset) pair]
+#   c2(t1, t2) = offset + contrast · |g1|^2     [one (contrast, offset) pair per angle]
 #
 # WHEN TO USE STATIC_ISOTROPIC vs STATIC_ANISOTROPIC:
 # ┌────────────────────────────────────────────────────┬──────────────────────┐
 # │ Situation                                          │ Pick                 │
 # ├────────────────────────────────────────────────────┼──────────────────────┤
-# │ Sample known isotropic, single q-ring, single phi  │ static_isotropic     │
-# │ Multiple phi angles but contrast varies negligibly │ static_isotropic     │
+# │ Sample known isotropic, single q-ring              │ static_isotropic     │
+# │ Only a narrow window of phi angles is needed       │ static_isotropic     │
 # │ Detector geometry imposes per-angle contrast       │ static_anisotropic   │
 # │ Sample has preferred orientation                   │ static_anisotropic   │
 # │ Not sure                                           │ static_anisotropic   │
 # └────────────────────────────────────────────────────┴──────────────────────┘
 # Total parameter count:
-#   anisotropic: 3 physical + 2·N_phi scaling
-#   isotropic:   3 physical + 2 (one shared) scaling
+#   both modes: 3 physical + 2·N_phi scaling, N_phi = number of angles kept
+#   by phi_filtering (the two templates ship different default filters)
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -30,7 +33,7 @@
 # -----------------------------------------------------------------------------
 metadata:
   config_version: "0.1.8"
-  description: "xpcsjax static isotropic — 3-param diffusion with angle-averaged scaling"
+  description: "xpcsjax static isotropic — 3-param diffusion, narrow default phi window"
   parameter_count: 3
   physics_model: "D(t) = D0 · t^alpha + D_offset"
   template_type: "production_ready"
@@ -110,22 +113,24 @@ experimental_data:
 # -----------------------------------------------------------------------------
 # PHI FILTERING — angle subset selection
 # -----------------------------------------------------------------------------
-# Isotropic mode treats c2 as angle-invariant, so you can either pin to
-# one representative angle or use all available (the shared scaling is
-# averaged either way).
+# For an isotropic sample a narrow window (or all angles) is enough. Each kept angle still gets its own contrast/offset pair
+# (per_angle_mode "individual").
 phi_filtering:
   enabled: true                          # true = filter angles per target_ranges
                                          # false = pass all angles through
-  target_ranges:                         # DEGREES; angles inside any range
-                                         # (with `tolerance` slack) are kept.
+  target_ranges:                         # DEGREES; angles inside any range are
+                                         # kept (exact edges, no slack). An empty
+                                         # or non-matching list keeps all angles
+                                         # with a warning.
     - min_angle: -10.0
       max_angle:  10.0
-      description: "Representative angle for isotropic sample"
-  fallback_to_all_angles: true           # true = use all angles if filter empties
+      description: "Narrow angle window for an isotropic sample"
+  fallback_to_all_angles: true           # not consulted by the angle filter that
+                                         # selects the fit angles (it always keeps
+                                         # all angles when nothing matches)
   algorithm: "range_based"               # only "range_based" is supported
-  tolerance: 5.0                         # slack [degrees] around target_range edges.
-                                         # Wider here than anisotropic (default 3.0)
-                                         # because we don't need precise angle picks.
+  tolerance: 5.0                         # not consulted by that angle filter either:
+                                         # range edges are exact
 
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS

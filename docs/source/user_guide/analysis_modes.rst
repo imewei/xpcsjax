@@ -69,23 +69,26 @@ same three active parameters:
      - Additive offset on the diffusion term, absorbing background
        structure.
 
-They differ only in **data preparation**, not in the kernel.
+They share the kernel; the shipped templates differ mainly in their default
+phi filter, plus a few default tunables.
 
 Static isotropic
 ~~~~~~~~~~~~~~~~
 
-Collapses the phi axis before the residual is computed, fitting against
-the angularly-averaged correlation. This is the default mode for
+Same kernel and parameters as static anisotropic; the template's default
+phi filter keeps a narrow window of angles (all angles if none falls inside
+it). Scaling is still fitted per kept angle. This is the default mode for
 textbook diffusive XPCS analyses where the sample has no directional
 structure.
 
 Static anisotropic
 ~~~~~~~~~~~~~~~~~~
 
-Subsets the phi-angle list according to ``target_angle_ranges`` from
-the configuration, then performs a stratified fit that retains angular
-resolution. Use this mode when the sample shows directional structure
-in :math:`g_2(q, \phi, t)` that an isotropic fit would average away.
+Same kernel and per-angle scaling; its template keeps wider angle ranges
+through ``phi_filtering.target_ranges``; how many angles enter the fit
+depends on the angles in the data.
+Use this mode when the sample shows directional structure in
+:math:`g_2(q, \phi, t)` and you want to keep several angular sectors.
 
 .. note::
 
@@ -162,10 +165,10 @@ Parameter inventory matrix
      - Active parameter family
    * - ``static_isotropic``
      - 3
-     - ``D0``, ``alpha``, ``D_offset``; isotropic data prep
+     - ``D0``, ``alpha``, ``D_offset``; default ``phi_filtering`` keeps a narrow window
    * - ``static_anisotropic``
      - 3
-     - same family; anisotropic data prep + ``target_angle_ranges``
+     - same family; default ``phi_filtering.target_ranges`` keeps wider ranges
    * - ``laminar_flow``
      - 7
      - diffusion family + 4 shear / geometry terms

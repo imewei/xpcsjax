@@ -54,7 +54,7 @@ difficulty of each analysis mode:
      - Rationale
    * - ``static_isotropic``
      - off
-     - 3 parameters, well-conditioned in practice; LM converges
+     - 3 physical parameters, well-conditioned in practice; LM converges
        cleanly.
    * - ``laminar_flow``
      - off

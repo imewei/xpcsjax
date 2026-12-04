@@ -151,9 +151,9 @@ phi_filtering:
     - min_angle:  85.0
       max_angle:  95.0
       description: "Perpendicular (sees only diffusion contributions)"
-  fallback_to_all_angles: true           # true = use all angles if filter empties
+  fallback_to_all_angles: true           # not consulted by the fit-angle filter (it keeps all angles on a miss)
   algorithm: "range_based"               # only "range_based" supported
-  tolerance: 3.0                         # slack [degrees] around range edges
+  tolerance: 3.0                         # not consulted by the fit-angle filter (edges are exact)
 
 # -----------------------------------------------------------------------------
 # INITIAL PARAMETERS

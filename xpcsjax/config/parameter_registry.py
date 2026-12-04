@@ -69,7 +69,7 @@ class AnalysisMode(StrEnum):
             raise ValueError(
                 f"analysis_mode={raw!r} is ambiguous and no longer accepted. "
                 "Use 'static_anisotropic' (angle-resolved; drop-in for legacy "
-                "'static') or 'static_isotropic' (angle-collapsed) explicitly."
+                "'static') or 'static_isotropic' (same kernel, narrow default phi window) explicitly."
             )
         raise ValueError(
             f"Unknown analysis mode: {raw!r}. Expected one of {[e.value for e in cls]}."
