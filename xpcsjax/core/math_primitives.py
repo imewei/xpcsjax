@@ -11,10 +11,6 @@ both paths inherit it.
 Intentionally **NOT** consolidated here (they differ for sound reasons — do not
 naively merge):
 
-- ``safe_sinc``: the homodyne version (``physics_utils.safe_sinc``) uses a
-  Taylor expansion ``1 - x²/6 + x⁴/120`` near zero for gradient continuity in
-  the Jacobian; the heterodyne version uses a plain guard. Merging would shift
-  the homodyne characterization baseline.
 - ``trapezoid_cumsum``: homodyne factors ``dt`` out into the wavevector
   prefactor and returns an unscaled cumsum; heterodyne folds ``dt`` into the
   returned values. Different contracts, different signatures.
