@@ -8,8 +8,6 @@ without hardcoded bounds.
 from dataclasses import dataclass, field
 from typing import Any
 
-import numpy as np
-
 from xpcsjax.config.parameter_manager import ParameterManager
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import PARAMETER_NAME_MAPPING, coerce_finite_float, dict_section
@@ -281,56 +279,6 @@ class ParameterSpace:
                 f"Available: {list(self.bounds.keys())}"
             )
         return self.bounds[param_name]
-
-    def validate_values(
-        self, values: dict[str, float], tolerance: float = 1e-10
-    ) -> tuple[bool, list[str]]:
-        """Validate parameter values against bounds.
-
-        Parameters
-        ----------
-        values : dict[str, float]
-            Parameter values to validate
-        tolerance : float
-            Tolerance for bounds checking
-
-        Returns
-        -------
-        is_valid : bool
-            True if all values are within bounds
-        violations : list[str]
-            List of violation messages (empty if valid)
-
-        Examples
-        --------
-        >>> param_space = ParameterSpace.from_defaults('static_anisotropic')
-        >>> values = {'D0': 1000.0, 'alpha': -1.2, 'D_offset': 0.0}
-        >>> is_valid, violations = param_space.validate_values(values)
-        >>> is_valid
-        True
-        """
-        violations = []
-
-        for param_name, value in values.items():
-            if param_name not in self.bounds:
-                violations.append(f"Unknown parameter '{param_name}' (not in parameter space)")
-                continue
-
-            min_val, max_val = self.bounds[param_name]
-
-            if np.isnan(value):
-                violations.append(f"{param_name} = {value} is NaN (not a valid value)")
-            elif value < min_val - tolerance:
-                violations.append(
-                    f"{param_name} = {value:.3e} < min ({min_val:.3e}) by {min_val - value:.3e}"
-                )
-            elif value > max_val + tolerance:
-                violations.append(
-                    f"{param_name} = {value:.3e} > max ({max_val:.3e}) by {value - max_val:.3e}"
-                )
-
-        is_valid = len(violations) == 0
-        return is_valid, violations
 
     def __repr__(self) -> str:
         """Return a concise string representation."""
