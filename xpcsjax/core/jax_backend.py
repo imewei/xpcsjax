@@ -297,6 +297,18 @@ jax_available = True
 numpy_gradients_available = False
 
 
+def _nearest_grid_index(time_grid: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
+    """Index of the grid point nearest to each ``t`` (clamped to the grid).
+
+    ``searchsorted(side="left")`` alone maps a time one ulp above ``k*dt`` to
+    ``k + 1`` (a one-step integral error), so pick the closer of the two
+    bracketing points. Valid for any monotonic grid; no division by ``dt``.
+    """
+    hi = jnp.clip(jnp.searchsorted(time_grid, t, side="left"), 0, time_grid.shape[0] - 1)
+    lo = jnp.maximum(hi - 1, 0)
+    return jnp.where(jnp.abs(t - time_grid[lo]) < jnp.abs(time_grid[hi] - t), lo, hi)
+
+
 # Core physics computations with discrete numerical integration
 # Note: _calculate_diffusion_coefficient_impl_jax, _calculate_shear_rate_impl_jax,
 # and _create_time_integral_matrix_impl_jax are now imported from physics_utils.py
@@ -383,16 +395,13 @@ def _compute_g1_diffusion_core(
             grid_indices = jnp.arange(FALLBACK_TIME_GRID_SIZE, dtype=jnp.result_type(dt))
             time_grid_used = grid_indices * dt
 
-        grid_size = time_grid_used.shape[0]
-
         # Compute D(t) on grid and build cumulative trapezoid
         D_grid = _calculate_diffusion_coefficient_impl_jax(time_grid_used, D0, alpha, D_offset)
         D_cumsum = _trapezoid_cumsum(D_grid)
 
-        # Map times to grid indices using searchsorted (FR-007: clamp to valid range)
-        max_index = grid_size - 1
-        idx1 = jnp.clip(jnp.searchsorted(time_grid_used, t1_arr, side="left"), 0, max_index)
-        idx2 = jnp.clip(jnp.searchsorted(time_grid_used, t2_arr, side="left"), 0, max_index)
+        # Map times to the nearest grid index (FR-007: clamped to valid range)
+        idx1 = _nearest_grid_index(time_grid_used, t1_arr)
+        idx2 = _nearest_grid_index(time_grid_used, t2_arr)
 
         # Lookup integrals with smooth abs for gradient stability (FR-008).
         # P0-2: epsilon_abs=1e-12 (was 1e-20, below float32 precision).
@@ -544,18 +553,15 @@ def _compute_g1_shear_core(
             grid_indices = jnp.arange(FALLBACK_TIME_GRID_SIZE, dtype=jnp.result_type(dt))
             time_grid_used = grid_indices * dt
 
-        grid_size = time_grid_used.shape[0]
-
         # Compute γ̇(t) on grid and build cumulative trapezoid
         gamma_grid = _calculate_shear_rate_impl_jax(
             time_grid_used, gamma_dot_0, beta, gamma_dot_offset
         )
         gamma_cumsum = _trapezoid_cumsum(gamma_grid)
 
-        # Map times to grid indices using searchsorted (FR-007: clamp to valid range)
-        max_index = grid_size - 1
-        idx1 = jnp.clip(jnp.searchsorted(time_grid_used, t1_arr, side="left"), 0, max_index)
-        idx2 = jnp.clip(jnp.searchsorted(time_grid_used, t2_arr, side="left"), 0, max_index)
+        # Map times to the nearest grid index (FR-007: clamped to valid range)
+        idx1 = _nearest_grid_index(time_grid_used, t1_arr)
+        idx2 = _nearest_grid_index(time_grid_used, t2_arr)
 
         # Lookup integrals with smooth abs for gradient stability (FR-008).
         # P0-2: epsilon_abs=1e-12 (was 1e-20, below float32 precision).
