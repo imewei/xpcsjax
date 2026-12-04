@@ -18,7 +18,11 @@ import argparse
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from xpcsjax.cli.config_handling import load_and_merge_config, resolve_output_dir
+from xpcsjax.cli.config_handling import (
+    load_and_merge_config,
+    resolve_output_dir,
+    validate_output_dir,
+)
 from xpcsjax.cli.data_pipeline import load_and_validate_data, resolve_phi_angles
 from xpcsjax.cli.optimization_runner import run_nlsq
 from xpcsjax.cli.plot_dispatch import dispatch_plots
@@ -59,6 +63,10 @@ def dispatch_command(args: argparse.Namespace) -> int:
     - Default: load config + data, run NLSQ, save, then plot.
     """
     cfg_manager = load_and_merge_config(args.config, args)
+
+    # Fail on an unusable output directory (e.g. a ``..`` traversal) before any
+    # logging file / data load / fit, not after an expensive run has finished.
+    validate_output_dir(resolve_output_dir(args, cfg_manager))
 
     # The bootstrap configure_logging() in main() runs before the config file
     # is parsed, so the config's `logging:` section — including file output —
@@ -159,6 +167,7 @@ def _dispatch_fit(
                 output_format=args.output_format,
                 config_manager=cfg_manager,
                 args=args,
+                phi_angles=data.get("phi_angles_list") if isinstance(data, dict) else None,
             )
         except Exception as exc:
             exc.xpcsjax_phase = "save_results"  # type: ignore[attr-defined]

@@ -25,6 +25,7 @@ import yaml as _yaml
 from xpcsjax.config.manager import ConfigManager
 from xpcsjax.service.config import load_config as _service_load_config
 from xpcsjax.utils.logging import get_logger
+from xpcsjax.utils.path_validation import PathValidationError, _has_traversal_component
 
 logger = get_logger(__name__)
 
@@ -86,6 +87,30 @@ def resolve_output_dir(
         if raw:
             return Path(str(raw))
     return None
+
+
+def validate_output_dir(output_dir: Path | None) -> None:
+    """Reject an unusable output directory WITHOUT creating it.
+
+    Applies the same rules :func:`~xpcsjax.utils.path_validation.get_safe_output_dir`
+    enforces after a run (no null bytes, no ``..`` component, not an existing
+    non-directory), so a bad ``--output`` fails before the fit rather than
+    after it. ``..`` is rejected, never normalized away.
+
+    Raises
+    ------
+    PathValidationError
+        If the path is unsafe or exists as a non-directory.
+    """
+    if output_dir is None:
+        return
+    shown = repr(str(output_dir))
+    if "\x00" in str(output_dir):
+        raise PathValidationError(f"Null bytes not allowed in path: {shown}")
+    if _has_traversal_component(output_dir):
+        raise PathValidationError(f"Path traversal detected in output directory: {shown}")
+    if output_dir.exists() and not output_dir.is_dir():
+        raise PathValidationError(f"Output path exists but is not a directory: {shown}")
 
 
 def load_and_merge_config(
@@ -318,4 +343,5 @@ __all__ = [
     "load_and_merge_config",
     "apply_cli_overrides",
     "resolve_output_dir",
+    "validate_output_dir",
 ]

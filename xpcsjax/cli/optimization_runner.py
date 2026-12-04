@@ -26,11 +26,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from xpcsjax import OptimizationResult
-from xpcsjax.cli.config_handling import resolve_output_dir
+from xpcsjax.cli.config_handling import resolve_output_dir, validate_output_dir
 from xpcsjax.io.nlsq_writers import save_nlsq_json_files
 from xpcsjax.service.fit import FitOverrides, run_fit
+from xpcsjax.service.persist import _resolve_parameter_names
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
+from xpcsjax.utils.path_validation import PathValidationError
 
 if TYPE_CHECKING:
     from xpcsjax.config import ConfigManager
@@ -81,7 +83,24 @@ def format_nlsq_summary(result: OptimizationResult) -> str:
     return "\n".join(lines)
 
 
-def _warn_nlsq_bound_saturation(result: OptimizationResult) -> None:
+def _parameter_names_for(
+    result: OptimizationResult, config_manager: ConfigManager | None
+) -> list[str] | None:
+    """Label list for ``result.parameters``: optimizer names, else config-derived.
+
+    Homodyne fits carry no ``nlsq_diagnostics["parameter_names"]``; the config
+    (mode + vector length) names them. The list is returned only when its length
+    matches the parameter vector, so callers keep their ``param_i`` fallback.
+    """
+    names = _resolve_parameter_names(config_manager, result)
+    if names is not None and len(names) == np.asarray(result.parameters).size:
+        return [str(n) for n in names]
+    return None
+
+
+def _warn_nlsq_bound_saturation(
+    result: OptimizationResult, config_manager: ConfigManager | None = None
+) -> None:
     """Warn for parameters with zero/near-zero uncertainty.
 
     Mirrors the upstream heterodyne diagnostic. Bound saturation here is
@@ -97,12 +116,7 @@ def _warn_nlsq_bound_saturation(result: OptimizationResult) -> None:
     except ImportError:
         registry = None
 
-    param_names: list[str] | None = None
-    diagnostics = result.nlsq_diagnostics or {}
-    if isinstance(diagnostics, dict):
-        names = diagnostics.get("parameter_names")
-        if isinstance(names, (list, tuple)):
-            param_names = [str(n) for n in names]
+    param_names = _parameter_names_for(result, config_manager)
 
     values = np.asarray(result.parameters).ravel()
     uncertainties = np.asarray(result.uncertainties).ravel()
@@ -149,7 +163,9 @@ def _warn_nlsq_bound_saturation(result: OptimizationResult) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _build_param_dict(result: OptimizationResult) -> dict[str, Any]:
+def _build_param_dict(
+    result: OptimizationResult, config_manager: ConfigManager | None = None
+) -> dict[str, Any]:
     """Pack (parameters, uncertainties) into the JSON shape writers expect."""
     values = np.asarray(result.parameters).ravel()
     uncerts = (
@@ -157,14 +173,10 @@ def _build_param_dict(result: OptimizationResult) -> dict[str, Any]:
         if result.uncertainties is not None
         else np.full(values.shape, np.nan)
     )
-    names: list[str] = []
     diagnostics = result.nlsq_diagnostics or {}
-    if isinstance(diagnostics, dict):
-        cand = diagnostics.get("parameter_names")
-        if isinstance(cand, (list, tuple)):
-            names = [str(n) for n in cand]
-    if len(names) != values.size:
-        names = [f"param_{i}" for i in range(values.size)]
+    names = _parameter_names_for(result, config_manager) or [
+        f"param_{i}" for i in range(values.size)
+    ]
 
     unidentified = unidentified_parameter_names(diagnostics)
     out: dict[str, Any] = {}
@@ -230,11 +242,16 @@ def _save_results(
     output_dir: Path,
 ) -> None:
     """Persist parameters, analysis summary, and convergence diagnostics."""
+    try:
+        validate_output_dir(output_dir)  # before mkdir: a rejected path is never created
+    except PathValidationError as exc:
+        logger.error("Not writing NLSQ JSON outputs: %s", exc)
+        return
     output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         save_nlsq_json_files(
-            _build_param_dict(result),
+            _build_param_dict(result, config_manager),
             _build_analysis_dict(result, config_manager, data),
             _build_convergence_dict(result),
             output_dir,
@@ -292,7 +309,7 @@ def run_nlsq(
     # not logged three times on the way up (audit C18).
     result = run_fit(config_manager, data, overrides=_overrides_from_args(args))
 
-    _warn_nlsq_bound_saturation(result)
+    _warn_nlsq_bound_saturation(result, config_manager)
 
     logger.info(
         "NLSQ Results\n%s\n%s\n%s",
