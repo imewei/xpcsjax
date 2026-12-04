@@ -51,6 +51,11 @@ from xpcsjax.utils.logging import get_logger, log_performance
 logger = get_logger(__name__)
 
 
+def _writable(arr: np.ndarray) -> np.ndarray:
+    """Return ``arr`` itself if writable, else a writable copy (JAX views are read-only)."""
+    return arr if arr.flags.writeable else arr.copy()
+
+
 class QualityControlStage(Enum):
     """Quality control stage enumeration."""
 
@@ -209,7 +214,7 @@ class QualityControlConfig:
     # filling non-finite values fabricates data indistinguishable from
     # measured values once it reaches the fit; opt in explicitly.
     repair_nan_values: bool = False
-    repair_infinite_values: bool = True
+    repair_infinite_values: bool = False
     repair_negative_correlations: bool = False  # Conservative default
     repair_format_inconsistencies: bool = True
 
@@ -258,7 +263,7 @@ class QualityControlConfig:
             ),
             enable_final_validation=quality_config.get("enable_final_validation", True),
             repair_nan_values=quality_config.get("repair_nan_values", False),
-            repair_infinite_values=quality_config.get("repair_infinite_values", True),
+            repair_infinite_values=quality_config.get("repair_infinite_values", False),
             repair_negative_correlations=quality_config.get(
                 "repair_negative_correlations",
                 False,
@@ -1281,6 +1286,8 @@ class DataQualityController:
                     key_modified = False
 
                     if np.any(nan_mask):
+                        # np.asarray(jax_array) is a read-only view; copy only now.
+                        arr = _writable(arr)
                         if key == "c2_exp" and arr.ndim >= 2:
                             # For correlation matrices, interpolate from neighbors.
                             # ndim==2 is a single matrix (repair once); ndim>2 is a
@@ -1356,6 +1363,7 @@ class DataQualityController:
                     if np.any(inf_mask):
                         finite_values = arr[np.isfinite(arr)]
                         if len(finite_values) > 0:
+                            arr = _writable(arr)  # read-only for JAX input
                             # Replace with max/min of finite values
                             pos_inf_mask = np.isposinf(arr)
                             neg_inf_mask = np.isneginf(arr)
@@ -1368,6 +1376,10 @@ class DataQualityController:
                             data[key] = jnp.asarray(arr) if is_jax_input else arr
                             data_modified = True
                             repairs_applied.append(f"Repaired infinite values in {key}")
+                            logger.warning(
+                                f"repair_infinite_values replaced {int(np.sum(inf_mask))} "
+                                f"infinite value(s) in '{key}' with the finite max/min"
+                            )
                 except (AttributeError, TypeError, IndexError, ValueError) as e:
                     logger.debug(f"Could not repair infinite values in {key}: {e}")
 
@@ -1399,6 +1411,7 @@ class DataQualityController:
         c2_exp = data.get("c2_exp")
         if c2_exp is not None:
             try:
+                is_jax_input = _is_jax_array(c2_exp)
                 arr = np.asarray(c2_exp)
                 negative_mask = arr < 0
                 normalized_mask = data.get("_normalized_mask")
@@ -1425,8 +1438,9 @@ class DataQualityController:
                     # _correct_diagonal_enhanced / _normalize_data / _reduce_noise).
                     if not np.issubdtype(arr.dtype, np.floating):
                         arr = arr.astype(np.float64)
+                    arr = _writable(arr)  # read-only for JAX input
                     arr[effective_mask] = 1e-6
-                    data["c2_exp"] = arr
+                    data["c2_exp"] = jnp.asarray(arr) if is_jax_input else arr
                     data_modified = True
                     if normalized_mask is not None:
                         n_skipped_matrices = int(np.sum(normalized_mask[:n_marked]))
@@ -1436,7 +1450,7 @@ class DataQualityController:
                         )
                     else:
                         repairs_applied.append("Repaired negative correlation values")
-            except (AttributeError, TypeError, IndexError) as e:
+            except (AttributeError, TypeError, IndexError, ValueError) as e:
                 logger.debug(f"Could not repair negative correlation values: {e}")
 
         return data_modified
