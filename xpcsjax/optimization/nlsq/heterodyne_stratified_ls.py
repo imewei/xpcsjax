@@ -1392,6 +1392,17 @@ def fit_heterodyne_stratified_least_squares(
     n_phi_meta = int(meta["n_phi"])
     chi2_per_angle = np.zeros(n_phi_meta, dtype=np.float64)
     np.add.at(chi2_per_angle, phi_idx_flat, final_residual**2)
+    # Per-angle slots are in sorted-phi order but the result is labelled with the
+    # caller's row-order phi; distinct angles map back with the inverse argsort.
+    # Duplicate angles share a slot (labelled by np.unique(phi) below): left as is.
+    _phi_rows = np.asarray(phi, dtype=np.float64)
+    _slot_to_row = (
+        np.argsort(np.argsort(_phi_rows, kind="stable"))
+        if len(np.unique(_phi_rows)) == len(_phi_rows)
+        else None
+    )
+    if _slot_to_row is not None:
+        chi2_per_angle = chi2_per_angle[_slot_to_row]
 
     # Effective fit-outcome fields (Fix 3): when an execute_layers candidate was
     # accepted, popt came from the LAYER, so success / iterations / message must
@@ -1530,8 +1541,9 @@ def fit_heterodyne_stratified_least_squares(
         # heterodyne_views.reconstruct_per_angle_scaling(mode="constant") can
         # read it from this path's nlsq_diagnostics, matching
         # heterodyne_constant_mode.py's key names.
-        _ad_block["contrast_per_angle_fixed"] = frozen[0]
-        _ad_block["offset_per_angle_fixed"] = frozen[1]
+        _row = slice(None) if _slot_to_row is None else _slot_to_row
+        _ad_block["contrast_per_angle_fixed"] = np.asarray(frozen[0])[_row]
+        _ad_block["offset_per_angle_fixed"] = np.asarray(frozen[1])[_row]
     if execute_layers_on:
         _ad_block["execute_layers"] = True
         _ad_block["execute_layers_status"] = execute_layers_status

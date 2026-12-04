@@ -2610,6 +2610,17 @@ def fit_nlsq_cmaes(
                     fixed_contrast_jax = jnp.asarray(fixed_contrast_per_angle[_row_to_sorted])
                     fixed_offset_jax = jnp.asarray(fixed_offset_per_angle[_row_to_sorted])
 
+        # Per-angle scaling slots are stored in SORTED-unique phi order (every other
+        # homodyne path, viz and fit_quality assume it); phi_indices index data rows.
+        # Duplicate angles keep the row-indexed slots (one slot per row).
+        from xpcsjax.optimization.nlsq.data_prep import rows_to_sorted_phi_index
+
+        scaling_slot_indices = (
+            jnp.asarray(rows_to_sorted_phi_index(phi_angles))[phi_indices]
+            if len(np.unique(np.asarray(phi_angles))) == n_phi
+            else phi_indices
+        )
+
         def model_for_cmaes(xdata_unused: Any, *params: Any) -> Any:
             """JAX-traceable model function wrapper for CMA-ES.
 
@@ -2651,8 +2662,12 @@ def fit_nlsq_cmaes(
                 physical = params_array[2:]
 
             # Map per-angle contrast/offset to each data point
-            contrast_per_point = contrasts[phi_indices]
-            offset_per_point = offsets[phi_indices]
+            # Only optimizer-owned per-angle slots (individual) are sorted-phi ordered;
+            # frozen (constant) arrays were already remapped to data-row order above, and
+            # averaged scaling is a broadcast scalar.
+            _slot_idx = scaling_slot_indices if effective_per_angle_scaling else phi_indices
+            contrast_per_point = contrasts[_slot_idx]
+            offset_per_point = offsets[_slot_idx]
 
             # Use element-wise g1 computation (triggered when len > 2000)
             # This is a pure JAX function that can be JIT-traced.

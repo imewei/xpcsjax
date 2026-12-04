@@ -344,6 +344,11 @@ def attach_fit_quality(
     except Exception as exc:
         logger.warning("fit_quality: metric unavailable (%s: %s)", type(exc).__name__, exc)
         return
+    if getattr(result, "convergence_status", None) == "failed":
+        # A failed solve leaves a meaningless parameter vector; a finite NRMSE of it
+        # would read as a quality score. Keep the block, withhold the number.
+        block["nrmse"] = float("nan")
+        logger.warning("fit_quality: fit failed; NRMSE withheld (reported as NaN).")
     if result.nlsq_diagnostics is None:
         result.nlsq_diagnostics = {}
     result.nlsq_diagnostics["fit_quality"] = block

@@ -458,6 +458,46 @@ if TYPE_CHECKING:
     from xpcsjax.config import ConfigManager
 
 
+# Data-dict aliases for the correlation stack, time axes and angles (homodyne
+# loader, heterodyne cache and synthetic-test spellings).
+_FINITE_REQUIRED_KEYS = (
+    "c2_exp",
+    "c2",
+    "g2",
+    "t1",
+    "t2",
+    "phi_angles_list",
+    "phi_angles",
+    "phi",
+)
+
+
+def _require_finite_arrays(data: Any) -> None:
+    """Raise ``ValueError`` naming the first correlation/time/angle array with NaN/inf.
+
+    Same rule as the loader's ``_validate_loaded_arrays`` (``xpcs_loader.py``): these
+    arrays must be finite. ``wavevector_q_list`` is deliberately not checked there
+    (NaN is a legitimate masked-pair sentinel). Weights/sigma are not checked: a
+    zero weight is a legitimate mask.
+    """
+    import numpy as _np
+
+    if not hasattr(data, "get"):
+        return
+    for key in _FINITE_REQUIRED_KEYS:
+        value = data.get(key)
+        if value is None:
+            continue
+        try:
+            arr = _np.asarray(value, dtype=_np.float64)
+        except (TypeError, ValueError):
+            continue
+        if arr.size and not _np.all(_np.isfinite(arr)):
+            raise ValueError(
+                f"fit_nlsq: data[{key!r}] contains NaN/inf values; refusing to fit corrupt data."
+            )
+
+
 def fit_nlsq(
     data: dict[str, Any],
     config: "ConfigManager | str | _Path",
@@ -506,6 +546,8 @@ def fit_nlsq(
 
     Raises
     ------
+    ValueError
+        If ``c2_exp`` / ``c2`` / ``g2``, a time axis or an angle array contains NaN/inf.
     KeyError
         If the heterodyne path is selected but the ``data`` dict lacks a
         correlation stack (``c2_exp`` / ``c2``) or an angle array
@@ -537,6 +579,8 @@ def fit_nlsq(
     >>> result.reduced_chi_squared  # doctest: +SKIP
     1.07
     """
+    _require_finite_arrays(data)
+
     if isinstance(config, (str, _Path)):
         from xpcsjax.config import ConfigManager
 
@@ -904,6 +948,8 @@ def _fit_nlsq_heterodyne(
             )
             from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
                 build_hybrid_streaming_result,
+                restore_input_angle_order,
+                sorted_angle_inputs,
             )
             from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
                 build_heterodyne_stratified_data,
@@ -913,7 +959,16 @@ def _fit_nlsq_heterodyne(
             )
 
             _log_strategy("hybrid_streaming", f"memory tier {decision.strategy.name}")
-            strat = build_heterodyne_stratified_data(model, c2, phi, weights)
+            # The solve keeps per-angle scaling in SORTED-phi slots. Present sorted
+            # data (distinct, non-ascending phi only), then map the result back to
+            # the caller's row order below.
+            _sorted_in = sorted_angle_inputs(c2, phi, weights)
+            _order = None
+            if _sorted_in is not None:
+                _order, _c2_h, _phi_h, _w_h = _sorted_in
+            else:
+                _c2_h, _phi_h, _w_h = c2, phi, weights
+            strat = build_heterodyne_stratified_data(model, _c2_h, _phi_h, _w_h)
             lower, upper = model.param_manager.get_bounds()
             popt, pcov, info = fit_with_stratified_hybrid_streaming_heterodyne(
                 stratified_data=strat,
@@ -928,13 +983,23 @@ def _fit_nlsq_heterodyne(
                     nlsq_dict.get("anti_degeneracy", {}) if isinstance(nlsq_dict, dict) else {}
                 ),
             )
+            _ad = info.get("anti_degeneracy") or {}
+            _hs_mode = _ad.get("per_angle_mode")
+            if _order is not None and _hs_mode != "individual":
+                # constant: frozen scaling slots are sorted-phi; averaged has none.
+                _inv = _np.argsort(_order)
+                for _k in ("contrast_per_angle_fixed", "offset_per_angle_fixed"):
+                    if _k in _ad:
+                        _ad[_k] = _np.asarray(_ad[_k])[_inv]
             result = build_hybrid_streaming_result(
                 model=model,
                 popt=popt,
                 pcov=pcov,
                 info=info,
-                phi_angles=phi,
+                phi_angles=_phi_h if _hs_mode == "individual" else phi,
             )
+            if _order is not None and _hs_mode == "individual":
+                result = restore_input_angle_order(result, _order)
             _safe_log_heterodyne_completion(result, model, len(phi))
             return result
         _logger.debug(

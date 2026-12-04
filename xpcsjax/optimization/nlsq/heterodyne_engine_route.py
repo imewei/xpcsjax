@@ -558,12 +558,17 @@ def fit_two_component_via_engine(
         offset_frozen = np.asarray(meta["offset_arr"], dtype=np.float64)
 
     # -- Engine (canonical mode tokens) -------------------------------------
+    # The engine indexes frozen per-angle scaling by SORTED phi; the quantile
+    # estimate above is in input-row order. phi is distinct here (duplicates were
+    # declined), so a stable argsort is a valid permutation.
+    _ord = np.argsort(phi_arr, kind="stable")
+    _inv = np.argsort(_ord)
     engine = _build_engine(
         mode=mode,
         chunked=chunked,
         phys_names=phys_names,
-        contrast_arr=contrast_frozen,
-        offset_arr=offset_frozen,
+        contrast_arr=contrast_frozen[_ord],
+        offset_arr=offset_frozen[_ord],
         q=q,
         dt=dt,
     )
@@ -753,8 +758,9 @@ def fit_two_component_via_engine(
         n_phi=n_phi,
         contrast_used=contrast_used,
         offset_used=offset_used,
-        contrast_quantile=np.asarray(meta["contrast_arr"], dtype=np.float64),
-        offset_quantile=np.asarray(meta["offset_arr"], dtype=np.float64),
+        # meta arrays are in sorted-phi order; the diagnostics sit beside row-order phi.
+        contrast_quantile=np.asarray(meta["contrast_arr"], dtype=np.float64)[_inv],
+        offset_quantile=np.asarray(meta["offset_arr"], dtype=np.float64)[_inv],
         res=res,
         wall_time=wall_time,
         build_diag=_build_heterodyne_diagnostics,
