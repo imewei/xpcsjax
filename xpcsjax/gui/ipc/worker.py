@@ -63,7 +63,14 @@ def run_worker(job: FitJob, event_queue: Any) -> None:
             # writes each file via temp + os.replace (Plan B2 Step 2b), and the
             # Finished event below is emitted only AFTER save_results returns — so the
             # GUI never loads a half-written result. No extra worker code is needed.
-            save_results(result, out_dir, job.output_format, config_manager, None)
+            save_results(
+                result,
+                out_dir,
+                job.output_format,
+                config_manager,
+                None,
+                phi_angles=data.get("phi_angles_list") if isinstance(data, dict) else None,
+            )
             if job.make_plots:
                 from xpcsjax.service.plots import generate_plots
 

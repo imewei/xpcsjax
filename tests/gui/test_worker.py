@@ -84,3 +84,47 @@ def test_run_worker_emits_failed_on_exception(monkeypatch, tmp_path):
     events = _drain(q)
     assert isinstance(events[-1], Failed)
     assert "fit blew up" in events[-1].traceback
+
+
+def test_run_worker_passes_phi_angles_to_save_results(monkeypatch, tmp_path):
+    """R1: scaling_phi_deg must land in the saved JSON (descending data phi)."""
+    import json
+
+    import numpy as np
+
+    from xpcsjax.optimization.nlsq.results import OptimizationResult
+    from xpcsjax.service.persist import save_results as real_save_results
+
+    _install_fake_services(monkeypatch)
+    sys.modules["xpcsjax.service.data"].load_dataset = lambda cm, **_kw: {
+        "phi_angles_list": np.array([80.0, 40.0, 0.0])
+    }
+    result = OptimizationResult(
+        parameters=np.arange(9.0),  # contrast(3) | offset(3) | physics(3)
+        uncertainties=None,
+        covariance=None,
+        chi_squared=1.0,
+        reduced_chi_squared=1.0,
+        convergence_status="converged",
+        iterations=1,
+        execution_time=0.01,
+        device_info={"device": "cpu"},
+    )
+    sys.modules["xpcsjax.service.fit"].run_fit = lambda *a, **k: result
+    sys.modules["xpcsjax.service.config"].load_config = lambda path, **_kw: types.SimpleNamespace(
+        config={"analysis_mode": "static_anisotropic"},
+        config_file="c.yaml",
+        get_active_parameters=lambda: ["D0", "alpha", "D_offset"],
+    )
+    sys.modules["xpcsjax.service.persist"].save_results = real_save_results
+    from xpcsjax.gui.ipc.worker import run_worker
+
+    q = queue_mod.Queue()
+    run_worker(
+        FitJob(run_id="r1", config_path="c.yaml", output_dir=str(tmp_path), output_format="json"),
+        q,
+    )
+
+    assert isinstance(_drain(q)[-1], Finished)
+    payload = json.loads((tmp_path / "nlsq_result.json").read_text())
+    assert payload["scaling_phi_deg"] == [0.0, 40.0, 80.0]
