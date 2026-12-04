@@ -6,7 +6,7 @@ tests pin the same behavior without needing a QApplication/qtbot.
 """
 
 from xpcsjax.gui.comparison import format_comparison
-from xpcsjax.gui.result_loader import ResultSummary
+from xpcsjax.gui.result_loader import ResultSummary, load_result_summary
 
 
 def _summary(chi2):
@@ -74,3 +74,50 @@ def test_nan_parameter_renders_distinct_from_absent():
     text = format_comparison([("run A", _summary(1.0)), ("run B", diverged)])
     assert "NaN" in text
     assert "—" not in text.split("D0")[1].split("\n")[0]  # D0 row has no "absent" cell
+
+
+def test_comparison_aligns_scaling_at_shared_angles(tmp_path):
+    import json
+
+    summaries = []
+    for i, (angles, values) in enumerate((([0, 40], [1, 2]), ([40, 80], [2, 3]))):
+        output = tmp_path / str(i)
+        output.mkdir()
+        payload = {
+            "scaling_phi_deg": angles,
+            "parameters": {f"contrast_{j}": {"value": value} for j, value in enumerate(values)},
+        }
+        (output / "nlsq_result.json").write_text(json.dumps(payload), encoding="utf-8")
+        summaries.append((f"run {i + 1}", load_result_summary(output)))
+
+    lines = format_comparison(summaries).splitlines()
+    matching = [line for line in lines if "contrast @ 40.0°" in line]
+    assert len(matching) == 1
+    assert matching[0].split("°")[1].split() == ["2", "2"]
+    assert any("contrast @ 0.0°" in line and "—" in line for line in lines)
+    assert any("contrast @ 80.0°" in line and "—" in line for line in lines)
+
+
+def test_repeated_angles_stay_separate_across_runs():
+    from dataclasses import replace
+
+    repeated = replace(
+        _summary(1.0),
+        parameters={"offset_0": 1.0, "offset_1": 2.0},
+        scaling_phi_deg=(0.0, 0.0),
+    )
+    lines = format_comparison([("run 1", repeated), ("run 2", repeated)]).splitlines()
+    rows = [line for line in lines if "offset_" in line]
+    assert len(rows) == 4
+    assert all("—" in line for line in rows)
+
+
+def test_signed_zero_angles_share_a_comparison_row():
+    from dataclasses import replace
+
+    run = replace(_summary(1.0), parameters={"offset_0": 1.0}, scaling_phi_deg=(0.0,))
+    other = replace(run, scaling_phi_deg=(-0.0,))
+    text = format_comparison([("run 1", run), ("run 2", other)])
+    rows = [line for line in text.splitlines() if "offset @" in line]
+    assert len(rows) == 1
+    assert "—" not in rows[0]

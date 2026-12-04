@@ -7,6 +7,7 @@ outcome without touching the worker-side numerical stack.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,6 +36,7 @@ class ResultSummary:
     # NLSQ diagnostics block (anti-degeneracy layer activations, etc.). Defaulted so
     # existing direct ResultSummary(...) constructions stay valid.
     diagnostics: dict = field(default_factory=dict)
+    scaling_phi_deg: tuple[float, ...] = ()
 
 
 def _as_float(value: object) -> float | None:
@@ -42,7 +44,10 @@ def _as_float(value: object) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:
+            return None
     return None
 
 
@@ -86,6 +91,11 @@ def load_result_summary(result_dir: str | Path) -> ResultSummary | None:
     # yields a non-dict diagnostics that crashes the inspector on iteration.
     diag_raw = meta.get("nlsq_diagnostics", {})
     diagnostics = diag_raw if isinstance(diag_raw, dict) else {}
+    axis_raw = payload.get("scaling_phi_deg")
+    axis = tuple(map(_as_float, axis_raw)) if isinstance(axis_raw, list) else ()
+    scaling_phi_deg = tuple(value for value in axis if value is not None and math.isfinite(value))
+    if len(scaling_phi_deg) != len(axis):
+        scaling_phi_deg = ()
     return ResultSummary(
         result_dir=result_dir,
         success=bool(meta.get("success", False)),
@@ -96,4 +106,5 @@ def load_result_summary(result_dir: str | Path) -> ResultSummary | None:
         parameters=parameters,
         uncertainties=uncertainties,
         diagnostics=diagnostics,
+        scaling_phi_deg=scaling_phi_deg,
     )

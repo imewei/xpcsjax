@@ -76,6 +76,16 @@ def test_c2_preview_nested_group_at_key_returns_none(tmp_path):
     assert read_c2_preview(p, "unused", data_type="aps_u", phi_index=0) is None
 
 
+def test_c2_preview_preserves_integer_diagonal(tmp_path):
+    path = tmp_path / "integer.h5"
+    with h5py.File(path, "w") as f:
+        f["xpcs/twotime/correlation_map/c2_00001"] = np.array(
+            [[200, 250], [0, 200]], dtype=np.uint8
+        )
+    preview = read_c2_preview(path, "unused", data_type="aps_u")
+    np.testing.assert_array_equal(preview, [[200, 250], [250, 200]])
+
+
 def test_c2_preview_unknown_type_group_path_returns_none(tmp_path):
     # The data_type=None best-effort branch reads f[dataset] directly; if that path
     # resolves to a GROUP rather than a Dataset, it must return None, not raise.

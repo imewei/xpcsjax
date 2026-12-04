@@ -61,10 +61,9 @@ def _reconstruct_c2(half: np.ndarray) -> np.ndarray:
     with equal-stride decimation — ``_reconstruct_c2(half[::s, ::s])`` equals
     ``_reconstruct_c2(half)[::s, ::s]`` — so a bounded strided read stays correct.
     """
-    # Promote to float BEFORE the in-place halving: an integer-dtype `half`
-    # (e.g. a raw HDF5 C2 half-matrix) would otherwise make `full` an integer
-    # array too, and `/=` raises UFuncOutputCastingError trying to write a
-    # true-division result back into an integer buffer.
+    # Promote integer and Boolean bins before addition so stored values cannot wrap.
+    if half.dtype.kind in "iub":
+        half = half.astype(np.float64)
     full = (half + half.T).astype(np.float64, copy=False)
     full[np.diag_indices(full.shape[0])] /= 2
     return full

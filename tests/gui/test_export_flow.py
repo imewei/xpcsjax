@@ -74,6 +74,21 @@ def test_export_disambiguates_same_name_files(tmp_path: Path) -> None:
     assert len(contents) == 2, "file contents must differ — one must not have clobbered the other"
 
 
+def test_export_avoids_an_existing_directory(tmp_path: Path) -> None:
+    from xpcsjax.gui.export import export_figures
+
+    run = tmp_path / "run"
+    (run / "plots").mkdir(parents=True)
+    (run / "plots" / "plot.png").write_bytes(b"figure")
+    dest = tmp_path / "export"
+    (dest / "plot.png").mkdir(parents=True)
+
+    [copied] = export_figures(run, dest)
+    assert copied.parent == dest
+    assert copied.read_bytes() == b"figure"
+    assert list((dest / "plot.png").iterdir()) == []
+
+
 def test_export_returns_empty_when_plots_dir_absent(tmp_path: Path) -> None:
     """export_figures must return [] and NOT raise when there is no plots/ dir."""
     from xpcsjax.gui.export import export_figures
@@ -92,7 +107,10 @@ def test_export_returns_empty_when_plots_dir_absent(tmp_path: Path) -> None:
 pytest.importorskip("PySide6")
 
 
-def test_on_export_figure_routes_through_run_controller(qtbot, monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("copy_error", [False, True])
+def test_on_export_figure_routes_through_run_controller(
+    qtbot, monkeypatch, tmp_path: Path, copy_error: bool
+) -> None:
     """_on_export_figure shim delegates to RunController; export_figures is called."""
     import xpcsjax.gui.views.main_window_support.run_controller as rc
     from xpcsjax.gui.views.main_window import MainWindow
@@ -101,9 +119,15 @@ def test_on_export_figure_routes_through_run_controller(qtbot, monkeypatch, tmp_
     monkeypatch.setattr(rc.QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path))
     monkeypatch.setattr(rc.QMessageBox, "information", lambda *a, **k: None)
     called: dict[str, bool] = {}
+    warnings = []
+    monkeypatch.setattr(
+        rc.QMessageBox, "warning", lambda _parent, _title, msg: warnings.append(msg)
+    )
 
     def _fake_export(*a, **k):
         called["ran"] = True
+        if copy_error:
+            raise OSError("disk full")
         return []
 
     monkeypatch.setattr(rc, "export_figures", _fake_export)
@@ -129,3 +153,6 @@ def test_on_export_figure_routes_through_run_controller(qtbot, monkeypatch, tmp_
     assert called.get("ran"), (
         "export_figures was not called — shim did not route through RunController"
     )
+    assert bool(warnings) == copy_error
+    if copy_error:
+        assert "disk full" in warnings[0]

@@ -8,10 +8,33 @@ one-line wrapper: ``self._text.setPlainText(format_comparison(summaries))``.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from xpcsjax.gui.result_loader import ResultSummary
+
+
+def _comparison_parameters(
+    summary: ResultSummary | None, run_number: int
+) -> dict[str, float | None]:
+    if summary is None:
+        return {}
+    if not summary.scaling_phi_deg:
+        return summary.parameters
+
+    counts = Counter(summary.scaling_phi_deg)
+    angle_names = {}
+    for index, phi in enumerate(summary.scaling_phi_deg):
+        phi = 0.0 if phi == 0.0 else phi
+        for kind in ("contrast", "offset"):
+            name = f"{kind}_{index}"
+            if counts[phi] == 1:
+                angle_names[name] = f"{kind} @ {phi}°"
+            else:
+                # Repeated angles lack a common bin identifier across runs.
+                angle_names[name] = f"{name} @ {phi}° (run {run_number})"
+    return {angle_names.get(name, name): value for name, value in summary.parameters.items()}
 
 
 def format_comparison(summaries: list[tuple[str, ResultSummary | None]]) -> str:
@@ -38,7 +61,9 @@ def format_comparison(summaries: list[tuple[str, ResultSummary | None]]) -> str:
 
     labels = [label for label, _ in summaries]
     col_w = max(12, max(len(label) for label in labels) + 2)
-    label_w = 16
+    parameters = [_comparison_parameters(summary, i) for i, (_, summary) in enumerate(summaries, 1)]
+    param_names = list(dict.fromkeys(name for values in parameters for name in values))
+    label_w = max(16, max(map(len, param_names), default=0) + 4)
 
     def row(field_label: str, values: list[str | None]) -> str:
         rendered = [v if v is not None else "—" for v in values]
@@ -81,23 +106,12 @@ def format_comparison(summaries: list[tuple[str, ResultSummary | None]]) -> str:
     )
     lines.append(row("quality", [s.quality_flag if s else None for _, s in summaries]))
 
-    # Union of parameter names across present summaries, first-seen order.
-    param_names: list[str] = []
-    seen: set[str] = set()
-    for _, summary in summaries:
-        if summary is None:
-            continue
-        for name in summary.parameters:
-            if name not in seen:
-                seen.add(name)
-                param_names.append(name)
     if param_names:
         lines.append("")
         lines.append("parameters:")
         for name in param_names:
             values = [
-                _param_cell(s.parameters[name]) if s is not None and name in s.parameters else None
-                for _, s in summaries
+                _param_cell(params[name]) if name in params else None for params in parameters
             ]
             lines.append(row(name, values))
 

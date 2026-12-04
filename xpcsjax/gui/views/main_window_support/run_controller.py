@@ -124,7 +124,11 @@ class RunController(QObject):
         if not dest:
             return  # user cancelled
 
-        copied = export_figures(result_dir, dest)
+        try:
+            copied = export_figures(result_dir, dest)
+        except OSError as exc:
+            QMessageBox.warning(self._mw, "Export Figure", f"Could not complete export:\n{exc}")
+            return
         if not copied:
             QMessageBox.information(
                 self._mw,
