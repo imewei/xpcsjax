@@ -23,7 +23,6 @@ xpcsjax.config.physics_validators : Sibling validators for the homodyne models.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -35,9 +34,6 @@ from xpcsjax.config.physics_validation_base import (
 )
 from xpcsjax.config.physics_validation_base import PhysicsViolation as _BasePhysicsViolation
 from xpcsjax.config.physics_validation_base import is_non_finite as _is_non_finite
-
-if TYPE_CHECKING:
-    pass
 
 
 class PhysicsViolation(_BasePhysicsViolation):

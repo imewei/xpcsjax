@@ -72,9 +72,8 @@ def smooth_abs(x: jnp.ndarray, eps: float = 1e-12) -> jnp.ndarray:
 
     Notes
     -----
-    Although named ``safe_exp`` is canonical elsewhere, this is a heterodyne-
-    specific gradient-safe primitive. The bias is the price paid for a finite
-    gradient at the origin.
+    A heterodyne-specific gradient-safe primitive. The ``eps`` bias is the
+    price paid for a finite gradient at the origin.
     """
     return jnp.sqrt(x**2 + eps)
 

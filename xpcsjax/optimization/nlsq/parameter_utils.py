@@ -8,8 +8,8 @@ Key Functions:
 - classify_parameter_status: Identify parameters at bounds
 - sample_xdata: Subsample x-data for diagnostic computations
 - compute_consistent_per_angle_init: Initialize per-angle params consistently
-- compute_jacobian_stats: Compute Jacobian-based statistics -- the production
-  copy (``wrapper.py``'s CMA-ES phases call it, and it is re-exported through
+- compute_jacobian_stats: Compute Jacobian-based statistics (``wrapper.py``'s
+  diagnostics block calls it; re-exported through
   ``xpcsjax.optimization.nlsq.__all__``).
 """
 

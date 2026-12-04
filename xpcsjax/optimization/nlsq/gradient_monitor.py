@@ -1,7 +1,8 @@
 """Gradient Collapse Monitor for Anti-Degeneracy Defense.
 
 This module provides runtime detection of gradient collapse (physical params
-losing gradient signal) with automatic response actions.
+losing gradient signal). It is strictly diagnostic: the configured response
+mode is recorded and logged, and nothing acts on it.
 
 Part of the Anti-Degeneracy Defense System.
 
@@ -14,12 +15,12 @@ Detection Mechanism::
         - Gradient collapse detected
         - Physical params are losing signal to per-angle params
 
-Response Actions
-----------------
+Response Modes (recorded in diagnostics only)
+---------------------------------------------
 - "warn": Log warning only
-- "hierarchical": Switch to hierarchical optimization mode
-- "reset": Reset per-angle params to mean values
-- "abort": Abort optimization and return best params so far
+- "hierarchical": Intended: switch to hierarchical optimization mode
+- "reset": Intended: reset per-angle params to mean values
+- "abort": Intended: abort optimization and return best params so far
 """
 
 from __future__ import annotations

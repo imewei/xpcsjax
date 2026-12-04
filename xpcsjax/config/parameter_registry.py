@@ -18,12 +18,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
 
 from xpcsjax.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    pass
 
 # T055: Module-level logger for parameter registry
 logger = get_logger(__name__)

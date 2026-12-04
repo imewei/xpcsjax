@@ -19,14 +19,10 @@ v0, beta, v_offset, f0, f1, f2, f3, phi0.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-
-if TYPE_CHECKING:
-    pass
 
 
 def compute_c2_heterodyne(

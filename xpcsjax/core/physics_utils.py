@@ -307,4 +307,3 @@ from xpcsjax.core.diagonal_correction import (  # noqa: E402
 _calculate_diffusion_coefficient_impl_jax = calculate_diffusion_coefficient
 _calculate_shear_rate_impl_jax = calculate_shear_rate
 _create_time_integral_matrix_impl_jax = create_time_integral_matrix
-_trapezoid_cumsum = trapezoid_cumsum
