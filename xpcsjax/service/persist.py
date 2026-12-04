@@ -253,15 +253,10 @@ def _homodyne_scaling_phi_deg(
     n_total: int,
     phi_angles: Any,
 ) -> np.ndarray | None:
-    """Sorted-unique phi axis of a homodyne ``[contrast..|offset..|physics]`` block.
+    """Return the angle of each homodyne contrast and offset slot, if known.
 
-    The homodyne solvers store the per-angle scaling head in sorted-unique phi
-    order, which differs from the data-row order of ``phi_angles`` when the rows
-    are unsorted (duplicates make a row-order layout impossible). Returns that
-    axis so a persisted artifact can say which angle each ``contrast_i`` /
-    ``offset_i`` slot belongs to, or ``None`` when the layout is not a per-angle
-    homodyne block (``two_component`` stores its block in row order; averaged /
-    constant layouts have no one-slot-per-angle head).
+    Slots are in sorted-unique order except on row-sized CMA-ES results with
+    repeated phi, where each slot corresponds to the original data row.
     """
     if not isinstance(mode, str) or phi_angles is None:
         return None
@@ -274,10 +269,13 @@ def _homodyne_scaling_phi_deg(
     if parsed == AnalysisMode.TWO_COMPONENT:
         return None
     extra = n_total - len(get_param_names(parsed))
-    unique_phi = np.unique(np.asarray(phi_angles, dtype=np.float64).ravel())
-    if extra <= 0 or extra % 2 != 0 or unique_phi.size != extra // 2:
+    if extra <= 0 or extra % 2 != 0:
         return None
-    return unique_phi
+    phi_rows = np.asarray(phi_angles, dtype=np.float64).ravel()
+    unique_phi = np.unique(phi_rows)
+    if 2 * unique_phi.size == extra:
+        return unique_phi
+    return phi_rows if 2 * phi_rows.size == extra else None
 
 
 def _config_mode(config_manager: Any) -> Any:
@@ -389,9 +387,8 @@ def save_results_json(
     filename : str, keyword-only, optional
         Output file name within *output_dir*.
     phi_angles : array-like or None, keyword-only, optional
-        Data-row phi angles. For homodyne per-angle scaling layouts the sorted
-        unique angles are written as ``scaling_phi_deg`` (the angle of each
-        ``contrast_i`` / ``offset_i`` slot).
+        Data-row phi angles. Homodyne per-angle results write ``scaling_phi_deg``
+        with the angle of each ``contrast_i`` / ``offset_i`` slot.
 
     Returns
     -------
@@ -465,9 +462,8 @@ def save_results_npz(
     residuals : numpy.ndarray or None, keyword-only, optional
         Optional residual array stored under the ``residuals`` key.
     phi_angles : array-like or None, keyword-only, optional
-        Data-row phi angles. For homodyne per-angle scaling layouts the sorted
-        unique angles are stored as ``scaling_phi_deg`` (the angle of each
-        ``contrast_i`` / ``offset_i`` slot).
+        Data-row phi angles. Homodyne per-angle results store ``scaling_phi_deg``
+        with the angle of each ``contrast_i`` / ``offset_i`` slot.
 
     Returns
     -------
@@ -714,9 +710,7 @@ def merge_fitted_c2(npz_path: Path, fitted_c2_npz: Path) -> bool:
         logger.warning("Could not read NPZ files while merging fitted c2 arrays: %s", exc)
         return False
 
-    # Self-describe the homodyne scaling block (sorted-unique phi order) when
-    # save_results_npz was not given the angles; row-order phi_angles alone would
-    # mislabel contrast_i/offset_i for unsorted angles.
+    # Recover the scaling slot labels when save_results_npz was not given the angles.
     if "scaling_phi_deg" not in arrays and "phi_angles" in arrays and "parameters" in arrays:
         try:
             mode = json.loads(str(arrays["config_json"])).get("mode")

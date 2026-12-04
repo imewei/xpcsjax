@@ -56,6 +56,17 @@ def test_npz_and_json_carry_sorted_scaling_phi(tmp_path):
     assert payload["scaling_phi_deg"] == [0.0, 40.0, 80.0]
 
 
+def test_npz_and_json_carry_repeated_phi_in_slot_order(tmp_path):
+    phi = [80.0, 0.0, 80.0]
+    cfg = _Cfg("laminar_flow")
+    save_results(_result(13), tmp_path, "both", cfg, None, phi_angles=phi)
+
+    with np.load(tmp_path / "nlsq_result.npz", allow_pickle=False) as npz:
+        np.testing.assert_array_equal(npz["scaling_phi_deg"], phi)
+    payload = json.loads((tmp_path / "nlsq_result.json").read_text(encoding="utf-8"))
+    assert payload["scaling_phi_deg"] == phi
+
+
 def test_not_written_for_two_component_or_without_phi(tmp_path):
     result = _result(9)
     p = save_results_npz(result, tmp_path, _Cfg("two_component"), phi_angles=PHI_ROWS)
