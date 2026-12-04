@@ -35,6 +35,17 @@ the rendered documentation.
   changes the rest of `fit_quality`. See "Far-lag noise scale (advisory)" in the
   interpreting-results guide.
 
+### Removed
+
+- **Unused code found by the Tier B review** (no fit result changes):
+  `xpcsjax.data.config` (no importer in the package; the loader has its own
+  `load_xpcs_config` and `XPCSConfigurationError`), `HeterodyneModel.compute_g1_reference` and
+  `compute_g1_sample` (untested 1-D helpers using a pointwise form that does not match the
+  fitted two-time model), `jax_backend.get_device_info`, the write-only QC `_quality_history`
+  and its `save_quality_history` option, and from `data/memory_manager.py` the three unused
+  exception classes, `MemoryStats.get_pressure_level`, `MemoryPressureMonitor.get_pressure_trend`
+  (with its pressure-history buffer) and `AdvancedMemoryManager._optimize_garbage_collection`.
+
 ### Fixed
 
 - **`sigma_source` names what hybrid streaming and the adapter divided by** (#110).

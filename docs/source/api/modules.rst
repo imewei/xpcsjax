@@ -97,8 +97,6 @@ need their ``py:module`` entry below.
 
 .. py:module:: xpcsjax.data.angle_filtering
 
-.. py:module:: xpcsjax.data.config
-
 .. py:module:: xpcsjax.data.dataset
 
 .. py:module:: xpcsjax.data.filtering_utils

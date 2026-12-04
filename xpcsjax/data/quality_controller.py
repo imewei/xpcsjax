@@ -226,7 +226,6 @@ class QualityControlConfig:
     # Reporting settings
     generate_reports: bool = True
     export_detailed_reports: bool = False
-    save_quality_history: bool = True
 
     @classmethod
     def from_config_dict(cls, config: dict[str, Any]) -> "QualityControlConfig":
@@ -286,10 +285,6 @@ class QualityControlConfig:
                 "export_detailed_reports",
                 quality_config.get("export_detailed_reports", False),
             ),
-            save_quality_history=quality_config.get("reporting", {}).get(
-                "save_quality_history",
-                quality_config.get("save_quality_history", True),
-            ),
         )
 
 
@@ -315,7 +310,6 @@ class DataQualityController:
 
         # Initialize validation cache
         self._validation_cache: dict[str, QualityControlResult] = {}
-        self._quality_history: list[QualityControlResult] = []
 
         # Performance tracking
         self._stage_timings: dict[str, float] = {}
@@ -443,10 +437,6 @@ class DataQualityController:
             # Cache result if enabled
             if self.quality_config.cache_validation_results:
                 self._cache_result(data, result)
-
-            # Add to quality history
-            if self.quality_config.save_quality_history:
-                self._quality_history.append(result)
 
             logger.info(
                 f"Quality validation completed for {stage.value}: "

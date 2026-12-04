@@ -231,28 +231,6 @@ def test_gc_thresholds_divide_from_baseline_not_compounding(monkeypatch):
         manager.shutdown()
 
 
-def test_productive_collect_self_heals_live_regime(monkeypatch):
-    """A productive proactive collect resets a stale live-array regime (codex C2).
-
-    `_optimize_garbage_collection` previously collected without updating the
-    counter, so once `_consecutive_zero_gc >= 3` the regime could never clear.
-    Routing it through `_record_gc_result` makes the regime self-heal.
-    """
-    manager = _make_manager()
-    try:
-        manager._consecutive_zero_gc = 5  # stuck live regime
-        manager._last_gc_time = 0.0
-        manager.pressure_monitor.stats.memory_pressure = 0.85  # > 0.8 gate
-        monkeypatch.setattr(mm_mod.gc, "collect", lambda *a, **k: 12)  # productive
-
-        manager._optimize_garbage_collection()
-
-        assert manager._consecutive_zero_gc == 0, "productive collect must reset the regime"
-        assert not manager._in_live_array_regime()
-    finally:
-        manager.shutdown()
-
-
 @pytest.mark.skipif(not mm_mod.HAS_JAX, reason="JAX required for cache-clear gating")
 def test_first_cache_clear_allowed_on_low_uptime(monkeypatch):
     """Baseline -inf lets the first clear through even when uptime < cooldown (C3/F6)."""

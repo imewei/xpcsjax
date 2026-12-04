@@ -26,7 +26,6 @@ import logging
 import threading
 import time
 import weakref
-from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar, overload
@@ -175,18 +174,6 @@ def _as_weak_callable(fn: Callable[..., Any] | None) -> Callable[..., Any] | Non
     return _resolved
 
 
-class MemoryManagerError(Exception):
-    """Base exception for memory manager errors."""
-
-
-class MemoryPressureError(MemoryManagerError):
-    """Raised when memory pressure becomes critical."""
-
-
-class AllocationError(MemoryManagerError):
-    """Raised when memory allocation fails."""
-
-
 @dataclass
 class MemoryStats:
     """Comprehensive memory statistics and monitoring."""
@@ -226,22 +213,6 @@ class MemoryStats:
         self.used_memory_gb = memory_info.used / (1024**3)
         self.memory_pressure = memory_info.percent / 100.0
         self.swap_usage_gb = swap_info.used / (1024**3)
-
-    def get_pressure_level(self) -> str:
-        """Return a human-readable pressure level.
-
-        Returns
-        -------
-        str
-            One of ``"low"``, ``"moderate"``, ``"high"``, or ``"critical"``.
-        """
-        if self.memory_pressure < 0.6:
-            return "low"
-        if self.memory_pressure < 0.8:
-            return "moderate"
-        if self.memory_pressure < 0.9:
-            return "high"
-        return "critical"
 
 
 class MemoryPressureMonitor:
@@ -301,13 +272,6 @@ class MemoryPressureMonitor:
         # GC rate limiting to avoid wasteful calls
         self._last_gc_freed: int = -1  # Objects freed in last GC (-1 = never run)
         self._consecutive_zero_gc: int = 0  # Count of consecutive GC calls that freed 0
-
-        # Pressure history for trend analysis. Guarded by `_pressure_history_lock`
-        # because the monitoring daemon appends while callers read via
-        # `get_pressure_trend`. Keep the critical section leaf-only (append /
-        # snapshot) to avoid lock-ordering surprises with any caller-held lock.
-        self._pressure_history: deque = deque(maxlen=300)  # 5 minutes at 1s intervals
-        self._pressure_history_lock = threading.Lock()
 
         # Register this monitor
         _active_monitors.add(self)
@@ -398,16 +362,6 @@ class MemoryPressureMonitor:
             once_key=f"{id(self)}:memmgr:update_stats",
         ):
             self.stats.update_system_stats()
-
-            # Add to pressure history
-            pressure_snapshot = {
-                "timestamp": time.time(),
-                "pressure": self.stats.memory_pressure,
-                "available_gb": self.stats.available_memory_gb,
-                "swap_usage_gb": self.stats.swap_usage_gb,
-            }
-            with self._pressure_history_lock:
-                self._pressure_history.append(pressure_snapshot)
 
     def _check_pressure_levels(self) -> None:
         """Check memory pressure levels and trigger responses.
@@ -608,50 +562,6 @@ class MemoryPressureMonitor:
         """
         self._recovery_callbacks.append(_as_weak_callable(callback))
 
-    def get_pressure_trend(self, window_minutes: int = 5) -> str:
-        """Classify the memory pressure trend over a recent window.
-
-        Compares the mean pressure of the first and second halves of the
-        windowed history and reports the direction of change.
-
-        Parameters
-        ----------
-        window_minutes : int, optional
-            Analysis window in minutes.
-
-        Returns
-        -------
-        str
-            One of ``"increasing"``, ``"decreasing"``, ``"stable"``, or
-            ``"insufficient_data"`` when too few samples are available.
-        """
-        with self._pressure_history_lock:
-            history = list(self._pressure_history)
-
-        if len(history) < 10:
-            return "insufficient_data"
-
-        cutoff_time = time.time() - (window_minutes * 60)
-        recent_pressures = [h["pressure"] for h in history if h["timestamp"] > cutoff_time]
-
-        if len(recent_pressures) < 5:
-            return "insufficient_data"
-
-        # Simple trend analysis
-        first_half = recent_pressures[: len(recent_pressures) // 2]
-        second_half = recent_pressures[len(recent_pressures) // 2 :]
-
-        first_avg = sum(first_half) / len(first_half)
-        second_avg = sum(second_half) / len(second_half)
-
-        change = (second_avg - first_avg) / max(first_avg, 1e-10)
-
-        if change > 0.05:
-            return "increasing"
-        if change < -0.05:
-            return "decreasing"
-        return "stable"
-
     def __del__(self) -> None:
         """Destructor to ensure cleanup when garbage collected."""
         with logged_errors(logger, "monitor_del_stop", policy="suppress", level=logging.DEBUG):
@@ -703,7 +613,6 @@ class AdvancedMemoryManager:
 
         # Garbage collection optimization
         self._gc_optimization_enabled = self.memory_config.get("gc_optimization", True)
-        self._last_gc_time = 0.0
         self._gc_threshold_multiplier = 2.0  # Reduce GC frequency under pressure
 
         # Capture the process GC thresholds ONCE so pressure responses divide
@@ -723,11 +632,11 @@ class AdvancedMemoryManager:
         self._gc_thresholds_altered = False
 
         # GC rate limiting (owned by this class, not by pressure_monitor).
-        # Guarded by `_gc_state_lock`: `_emergency_memory_cleanup` /
-        # `_optimize_garbage_collection` can run on a foreground allocation
-        # thread while the monitor's critical callback runs the same code on the
-        # daemon thread, so the read-modify-write of these counters (and the
-        # cache-clear cooldown check-then-act) must be serialized.
+        # Guarded by `_gc_state_lock`: `_emergency_memory_cleanup` can run on a
+        # foreground allocation thread while the monitor's critical callback
+        # runs the same code on the daemon thread, so the read-modify-write of
+        # these counters (and the cache-clear cooldown check-then-act) must be
+        # serialized.
         self._gc_state_lock = threading.Lock()
         self._consecutive_zero_gc: int = 0
         self._last_gc_freed: int = 0
@@ -961,29 +870,6 @@ class AdvancedMemoryManager:
             jax.clear_caches()
             logger.debug("Cleared JAX compilation cache")
 
-    def _optimize_garbage_collection(self) -> None:
-        """Optimize garbage collection based on current conditions."""
-        if not self._gc_optimization_enabled:
-            return
-
-        current_time = time.time()
-
-        # Don't run GC too frequently
-        if current_time - self._last_gc_time < 1.0:
-            return
-
-        # Run GC if under memory pressure
-        if self.pressure_monitor.stats.memory_pressure > 0.8:
-            collected = gc.collect()
-            if collected > 0:
-                logger.debug(f"Proactive GC collected {collected} objects")
-            # Feed the same regime counter the warning/emergency paths use, so a
-            # productive proactive collect resets a stale live-array regime (and
-            # the counter's meaning stays consistent across all gc.collect sites).
-            self._record_gc_result(collected)
-
-        self._last_gc_time = current_time
-
     def shutdown(self) -> None:
         """Shutdown memory manager and cleanup resources."""
         logger.info("Shutting down advanced memory manager")
@@ -1037,7 +923,4 @@ __all__ = [
     "AdvancedMemoryManager",
     "MemoryPressureMonitor",
     "MemoryStats",
-    "MemoryManagerError",
-    "MemoryPressureError",
-    "AllocationError",
 ]

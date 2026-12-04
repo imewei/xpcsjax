@@ -1,8 +1,7 @@
 """Configuration validators for XPCS data loading.
 
-Focused validator functions for configuration parameter validation. Extracted
-from :mod:`xpcsjax.data.config` to reduce cyclomatic complexity and improve
-testability.
+Focused validator functions for configuration parameter validation, each kept
+small so it can be tested on its own.
 
 Each validator function:
 

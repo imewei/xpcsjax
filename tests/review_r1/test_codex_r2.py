@@ -239,24 +239,6 @@ def test_r2_c4_cache_replay_does_not_accumulate():
     assert len(loader.load_degradations) == 1
 
 
-def test_r2_data_b17_schema_validation_reports_instead_of_raising():
-    from xpcsjax.data.config import validate_config_schema
-
-    report = validate_config_schema(
-        {
-            "experimental_data": {"data_folder_path": ".", "data_file_name": "x.hdf"},
-            "analyzer_parameters": {
-                "start_frame": 1,
-                "end_frame": 4,
-                "frame_step": 1,
-                "time_unit": "seconds",
-                "dt": "bad",
-            },
-        }
-    )
-    assert not report.is_valid
-
-
 def test_r2_ioviz_b10_singleton_axis_is_a_clear_error():
     pytest.importorskip("datashader")
     from xpcsjax.viz.datashader_backend import DatashaderRenderer
@@ -352,24 +334,6 @@ def test_r3_a8_zero_data_dof_reports_placeholder_covariance():
     a, b = run("adaptive"), run("none")
     assert b.nlsq_diagnostics["covariance_is_placeholder"]
     assert a.nlsq_diagnostics["covariance_is_placeholder"]
-
-
-def test_r3_a9_schema_validation_reports_overflowing_number():
-    from xpcsjax.data.config import validate_config_schema
-
-    report = validate_config_schema(
-        {
-            "experimental_data": {"data_folder_path": ".", "data_file_name": "x.hdf"},
-            "analyzer_parameters": {
-                "start_frame": 1,
-                "end_frame": 4,
-                "frame_step": 1,
-                "time_unit": "seconds",
-                "dt": 10**400,
-            },
-        }
-    )
-    assert not report.is_valid
 
 
 def test_r3_c1_stateful_plot_model_keeps_its_own_grid_at_fit_q():

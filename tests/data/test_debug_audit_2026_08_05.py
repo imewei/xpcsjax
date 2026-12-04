@@ -152,33 +152,6 @@ def test_apply_angle_filtering_explicit_none_values_do_not_crash() -> None:
 
 
 # ---------------------------------------------------------------------------
-# config.validate_config_schema -- a None section is coerced and reported
-# cleanly; a genuinely malformed (non-dict, non-None) section must still be
-# flagged as an error, not silently absorbed into an empty section.
-# ---------------------------------------------------------------------------
-def test_validate_config_schema_none_section_reports_missing_params() -> None:
-    from xpcsjax.data.config import validate_config_schema
-
-    result = validate_config_schema({"experimental_data": None})
-    assert not result.is_valid
-    assert any("experimental_data" in e for e in result.errors)
-
-
-def test_validate_config_schema_malformed_section_is_flagged_not_absorbed() -> None:
-    from xpcsjax.data.config import validate_config_schema
-
-    # A list where a mapping was required (e.g. a mis-indented YAML section)
-    # must not be silently treated as "optional section, absent" -- that
-    # would make the structural mistake invisible to the validator whose job
-    # is to catch exactly this.
-    result = validate_config_schema({"experimental_data": ["not", "a", "mapping"]})
-    assert not result.is_valid
-    assert any("experimental_data" in e and "mapping" in e.lower() for e in result.errors), (
-        result.errors
-    )
-
-
-# ---------------------------------------------------------------------------
 # optimization.DatasetOptimizer.create_chunked_iterator -- a phi array
 # misaligned with data must raise, not silently truncate.
 # ---------------------------------------------------------------------------
