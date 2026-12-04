@@ -2572,16 +2572,10 @@ class NLSQWrapper(NLSQAdapterBase):
                     n_t2=t2_unique.size,
                 ),
             )
-            # Round BOTH sides to the same precision before searchsorted —
-            # rounding only the query while phi_unique keeps its raw
-            # floating-point value shifts every index by +1 whenever the
-            # rounded query lands fractionally above the table's exact
-            # stored value (reproduced: phi=[10,45,80] deg -> query-only
-            # rounding gave indices [1,1,2] instead of the correct [0,1,2]).
-            phi_idx = np.searchsorted(
-                np.round(phi_unique, decimals=6),
-                np.round(np.asarray(data.phi_flat), decimals=6),
-            )
+            # Exact lookup: phi_unique and phi_flat come from the same data, and every
+            # other stage (data_prep, persist, viz) uses exact np.unique. Rounding would
+            # merge angles closer than 1e-6 into one slot here only.
+            phi_idx = np.searchsorted(phi_unique, np.asarray(data.phi_flat))
             t1_idx = np.searchsorted(t1_unique, np.asarray(data.t1_flat))
             t2_idx = np.searchsorted(t2_unique, np.asarray(data.t2_flat))
             sigma_flat = sigma_3d[phi_idx, t1_idx, t2_idx]
@@ -3133,7 +3127,7 @@ class NLSQWrapper(NLSQAdapterBase):
         # Create residual function using physics kernels
         # (apply_diagonal_correction and compute_g2_scaled imported at module level)
 
-        phi_unique_all = np.unique(np.round(phi_flat, decimals=6))
+        phi_unique_all = np.unique(np.asarray(phi_flat))
         t1_unique_all = np.unique(np.asarray(t1))
         t2_unique_all = np.unique(np.asarray(t2))
         n_phi_total = len(phi_unique_all)
@@ -3395,7 +3389,7 @@ class NLSQWrapper(NLSQAdapterBase):
             # unique arrays (phi_flat, t1, t2), so all values are guaranteed to be in range.
             # The clip was causing optimization to converge to wrong local minima.
             # See: stratified LS fix in residual.py (D0=91342 vs 19253 issue).
-            phi_indices = np.searchsorted(phi_unique_all, np.round(phi_section, decimals=6))
+            phi_indices = np.searchsorted(phi_unique_all, phi_section)
             t1_indices = np.searchsorted(t1_unique_all, t1_section)
             t2_indices = np.searchsorted(t2_unique_all, t2_section)
 
