@@ -279,7 +279,7 @@ The NLSQ-facing surface in xpcsjax lives entirely under
   :file:`hierarchical.py`, :file:`strategies/`.
 - **Parameter handling**: :file:`transforms.py`, :file:`per_angle_mode.py`,
   :file:`parameter_index_mapper.py`, :file:`parameter_utils.py`.
-- **Numerics support**: :file:`jacobian.py`, :file:`fit_computation.py`,
+- **Numerics support**: :file:`fit_computation.py`,
   :file:`parallel_accumulator.py`, :file:`memory.py`,
   :file:`data_prep.py`, :file:`shear_weighting.py`.
 - **Results**: :file:`results.py`, :file:`result_builder.py`,

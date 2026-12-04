@@ -133,8 +133,6 @@ need their ``py:module`` entry below.
 
 .. py:module:: xpcsjax.optimization
 
-.. py:module:: xpcsjax.optimization.batch_statistics
-
 .. py:module:: xpcsjax.optimization.exceptions
 
 .. py:module:: xpcsjax.optimization.nlsq
@@ -194,8 +192,6 @@ need their ``py:module`` entry below.
 .. py:module:: xpcsjax.optimization.nlsq.heterodyne_views
 
 .. py:module:: xpcsjax.optimization.nlsq.hierarchical
-
-.. py:module:: xpcsjax.optimization.nlsq.jacobian
 
 .. py:module:: xpcsjax.optimization.nlsq.memory
 
@@ -258,8 +254,6 @@ need their ``py:module`` entry below.
 .. py:module:: xpcsjax.optimization.nlsq.wrapper_out_of_core_route
 
 .. py:module:: xpcsjax.optimization.nlsq.wrapper_stratified_route
-
-.. py:module:: xpcsjax.optimization.numerical_validation
 
 .. py:module:: xpcsjax.post_install
 

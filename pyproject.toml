@@ -332,7 +332,6 @@ module = [
     "xpcsjax.optimization.nlsq.adapter",
     "xpcsjax.optimization.nlsq.fit_computation",
     "xpcsjax.optimization.nlsq.strategies.residual",
-    "xpcsjax.optimization.numerical_validation",
     "xpcsjax.core.heterodyne_jax_backend",
     "xpcsjax.core.heterodyne_model",
     "xpcsjax.data.phi_filtering",

@@ -10,8 +10,7 @@ Key Functions:
 - compute_consistent_per_angle_init: Initialize per-angle params consistently
 - compute_jacobian_stats: Compute Jacobian-based statistics -- the production
   copy (``wrapper.py``'s CMA-ES phases call it, and it is re-exported through
-  ``xpcsjax.optimization.nlsq.__all__``); ``jacobian.py`` re-exports this same
-  function rather than defining its own second copy.
+  ``xpcsjax.optimization.nlsq.__all__``).
 """
 
 from collections.abc import Callable
@@ -748,7 +747,7 @@ def compute_jacobian_stats(
         # For ill-conditioned Jacobians (cond > 1e6), compute J^T J via QR
         # (J^T J = R^T R) instead of the direct product, which squares the
         # condition number and destabilizes the downstream pinv-based
-        # covariance solve. Mirrors jacobian.py's compute_jacobian_stats.
+        # covariance solve.
         try:
             cond_number = np.linalg.cond(jac_np)
         except np.linalg.LinAlgError:
