@@ -68,3 +68,30 @@ def test_shear_elementwise_matches_matrix(grid):
     mat = np.asarray(_compute_g1_shear_core(params, t1, t2, phi, sinc_pref, DT))[0]
     ew = _compute_g1_shear_core(params, tg[IA], tg[JA], phi, sinc_pref, DT, tg)
     np.testing.assert_allclose(np.asarray(ew).ravel(), mat[IA, JA], rtol=1e-10)
+
+
+def test_shear_elementwise_no_grid_one_ulp_above_grid_point():
+    """No-time-grid shear: t one ulp above k*dt must map to k, not k+1.
+
+    A large sinc prefactor makes neighbouring grid indices distinguishable (with the
+    config-scale prefactor ~1e-8, g1 ~ 1 and the old ``searchsorted`` mapping passes).
+    """
+    from xpcsjax.core.jax_backend import FALLBACK_TIME_GRID_SIZE
+
+    params = jnp.array([1e4, 0.0, 0.0, 0.005, 0.0, 0.0, 0.0])
+    phi = jnp.asarray([0.3])
+    sinc_pref = 50.0
+    ks = np.array([10, 100, 500, 1000, 2000, 3000])
+    ks = ks[ks < FALLBACK_TIME_GRID_SIZE - 1]
+    exact = np.arange(FALLBACK_TIME_GRID_SIZE, dtype=np.float64) * DT
+    t1 = jnp.asarray(exact[np.zeros_like(ks)])
+    t2_exact = jnp.asarray(exact[ks])
+    t2_up = jnp.asarray(np.nextafter(exact[ks], np.inf))
+    assert np.all(np.asarray(t2_up) > np.asarray(t2_exact))
+    ref = np.asarray(_compute_g1_shear_core(params, t1, t2_exact, phi, sinc_pref, DT)).ravel()
+    got = np.asarray(_compute_g1_shear_core(params, t1, t2_up, phi, sinc_pref, DT)).ravel()
+    np.testing.assert_allclose(got, ref, rtol=1e-10)
+    # Non-vacuous: the neighbouring grid index would give a visibly different value.
+    t2_next = jnp.asarray(exact[ks + 1])
+    nxt = np.asarray(_compute_g1_shear_core(params, t1, t2_next, phi, sinc_pref, DT)).ravel()
+    assert np.max(np.abs(nxt - ref) / np.abs(ref)) > 1e-2

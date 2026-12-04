@@ -48,7 +48,9 @@ def test_jax_inf_repaired_stays_jax_and_warns(caplog: pytest.LogCaptureFixture):
     assert np.asarray(data["c2_exp"])[0, 1] == 2.0
     assert np.asarray(data["c2_exp"])[1, 1] == 1.0
     assert any(
-        rec.levelno == logging.WARNING and "c2_exp" in rec.message and "2" in rec.message
+        rec.levelno == logging.WARNING
+        and "c2_exp" in rec.message
+        and "replaced 2 infinite" in rec.message
         for rec in caplog.records
     )
 
