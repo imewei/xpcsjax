@@ -47,6 +47,7 @@ from typing import Any, TypeVar
 
 import numpy as np
 
+from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 
@@ -995,12 +996,8 @@ def _is_nlsq_diagnostics_enabled(config: ConfigManager | dict[str, Any]) -> bool
     if not config_dict:
         return False
 
-    return bool(
-        (config_dict.get("optimization") or {})
-        .get("nlsq", {})
-        .get("diagnostics", {})
-        .get("enabled", False)
-    )
+    nlsq_section = dict_section(dict_section(config_dict, "optimization"), "nlsq")
+    return bool(dict_section(nlsq_section, "diagnostics").get("enabled", False))
 
 
 def _extract_shear_transform_config(
@@ -2592,19 +2589,21 @@ def fit_nlsq_cmaes(
             # Frozen (fixed-constant) scaling is not in the vector: a held slot overrides
             # the quantile estimate in the frozen arrays the model and the result use.
             if use_fixed_scaling and fixed_contrast_per_angle is not None:
-                _frozen_hold = resolved_physical.head_hold(2 * n_phi)
+                # The frozen arrays are sorted-unique sized (duplicate phi rows share a slot).
+                _n_fixed = len(fixed_contrast_per_angle)
+                _frozen_hold = resolved_physical.head_hold(2 * _n_fixed)
                 if _frozen_hold is not None:
                     from xpcsjax.optimization.nlsq.data_prep import rows_to_sorted_phi_index
 
                     fixed_contrast_per_angle = np.where(
-                        _frozen_hold[0][:n_phi],
+                        _frozen_hold[0][:_n_fixed],
                         np.asarray(fixed_contrast_per_angle, dtype=float),
-                        _frozen_hold[1][:n_phi],
+                        _frozen_hold[1][:_n_fixed],
                     )
                     fixed_offset_per_angle = np.where(
-                        _frozen_hold[0][n_phi:],
+                        _frozen_hold[0][_n_fixed:],
                         np.asarray(fixed_offset_per_angle, dtype=float),
-                        _frozen_hold[1][n_phi:],
+                        _frozen_hold[1][_n_fixed:],
                     )
                     _row_to_sorted = rows_to_sorted_phi_index(phi_angles)
                     fixed_contrast_jax = jnp.asarray(fixed_contrast_per_angle[_row_to_sorted])
@@ -2983,11 +2982,13 @@ def fit_nlsq_cmaes(
                 # 2*n_phi scaling block carries no variance and no cross-covariance
                 # with the physics block. final_covariance here is the
                 # (n_physical, n_physical) physics covariance from the solve.
+                # Sized by the frozen arrays (sorted-unique), not the row count.
                 if final_covariance is not None:
+                    _n_fz = len(fixed_contrast_per_angle)
                     phys_cov = np.asarray(final_covariance)
-                    expanded_cov = np.zeros((n_expanded, n_expanded))
+                    expanded_cov = np.zeros((2 * _n_fz + n_physical, 2 * _n_fz + n_physical))
                     k = min(n_physical, phys_cov.shape[0])
-                    expanded_cov[2 * n_phi : 2 * n_phi + k, 2 * n_phi : 2 * n_phi + k] = phys_cov[
+                    expanded_cov[2 * _n_fz : 2 * _n_fz + k, 2 * _n_fz : 2 * _n_fz + k] = phys_cov[
                         :k, :k
                     ]
                     final_covariance = expanded_cov

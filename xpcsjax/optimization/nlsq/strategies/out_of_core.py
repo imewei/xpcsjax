@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.nlsq.covariance import _inverse_normal_matrix, finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import count_residual_rows
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
@@ -315,7 +316,7 @@ def fit_with_out_of_core_accumulation(
     # from the same optimization.nlsq block the sibling stratified_ls.py path
     # uses, so a user-configured xtol/ftol isn't silently discarded whenever
     # a fit routes to OUT_OF_CORE instead of STANDARD/CHUNKED.
-    nlsq_cfg = cfg_dict.get("optimization", {}).get("nlsq", {})
+    nlsq_cfg = dict_section(dict_section(cfg_dict, "optimization"), "nlsq")
     # Relative parameter change (per-component max, not norm). `.get(key,
     # default)` only substitutes when the key is absent — an explicit
     # `null` in the YAML must be guarded separately or `float(None)` raises.

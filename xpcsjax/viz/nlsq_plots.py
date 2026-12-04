@@ -600,9 +600,10 @@ def _evaluate_c2_per_angle(
             i = _resolve_phi_index(data, phi_deg, phi_index)
             # The homodyne fit stores per-angle scaling in SORTED-unique phi
             # order; ``i`` is a data row. Map row -> sorted slot (identity for
-            # ascending phi).
+            # ascending phi). Duplicate-phi CMA-ES fits keep one slot per ROW
+            # (contrasts.size == n_rows > n_unique): keep the row index then.
             phi_rows = np.asarray(data.get("phi_angles_list", []), dtype=float)
-            if i < phi_rows.size:
+            if i < phi_rows.size and contrasts.size == np.unique(phi_rows).size:
                 i = int(np.searchsorted(np.unique(phi_rows), phi_rows[i]))
             contrast = float(contrasts[i])
             offset = float(offsets[i])
