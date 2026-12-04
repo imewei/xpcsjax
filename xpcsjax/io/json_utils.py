@@ -6,6 +6,8 @@ and other complex objects.
 
 import datetime
 import math
+import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,18 @@ import numpy as np
 # XPCS c2 arrays can be 100s MB; passing them to json_safe causes OOM and
 # generates uselessly large files.  Callers should save large arrays as NPZ.
 _JSON_ARRAY_SIZE_LIMIT = 1_000
+
+
+def sibling_tmp_path(path: Path) -> Path:
+    """Return a unique staging path next to ``path`` for an atomic write.
+
+    Open it with ``open(tmp, "x"/"xb")`` (not ``mkstemp``/``NamedTemporaryFile``,
+    which create the file ``0600``) so the process umask applies to the result
+    that ``os.replace`` then moves over ``path``. The pid + uuid name keeps
+    concurrent writers to one directory from colliding.
+    """
+    path = Path(path)
+    return path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
 
 
 def _sanitize_float(v: float) -> float | None:

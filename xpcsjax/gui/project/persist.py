@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import uuid
 from pathlib import Path
 
 from xpcsjax.gui.project.model import KILLED, QUEUED, RUNNING, STARTING, Dataset, FitRun, Project
@@ -77,9 +77,10 @@ def save_project(project: Project, path: str | Path) -> None:
     # only the throwaway temp — an existing .xpcsproj is never truncated, since a
     # reader sees either the complete old file or the complete new one.
     text = json.dumps(payload, indent=2)
-    fd, tmp = tempfile.mkstemp(dir=str(base), prefix=f"{path.name}.", suffix=".tmp")
+    # Sibling temp opened with a plain open() (not mkstemp, which forces 0600) so the umask applies.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with open(tmp, "x", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())

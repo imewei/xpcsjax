@@ -240,7 +240,7 @@ def test_gui_b10(tmp_path, monkeypatch):
     def _enospc(*a, **k):
         raise OSError(errno.ENOSPC, "disk full")
 
-    monkeypatch.setattr(persist.tempfile, "NamedTemporaryFile", _enospc)
+    monkeypatch.setattr(persist.np, "savez", _enospc)  # disk full while staging the merged NPZ
     assert persist.merge_fitted_c2(primary, fitted) is False
     assert primary.read_bytes() == before
 

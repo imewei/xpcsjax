@@ -34,7 +34,6 @@ import io
 import json
 import multiprocessing
 import os
-import tempfile
 import zipfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -54,7 +53,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
-from xpcsjax.io.json_utils import json_safe, json_serializer
+from xpcsjax.io.json_utils import json_safe, json_serializer, sibling_tmp_path
 from xpcsjax.utils.color_limits import symmetric_residual_limit
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
@@ -1185,7 +1184,8 @@ def _write_npz_compressed(
 ) -> None:
     """Write numerical arrays to .npz with configurable compression.
 
-    Atomic rename: writes to a unique temp file via :func:`tempfile.mkstemp`
+    Atomic rename: writes to a unique temp file via
+    :func:`~xpcsjax.io.json_utils.sibling_tmp_path`
     in the same directory as ``path`` (so the rename is on the same
     filesystem), then renames over ``path``. The unique temp name lets
     concurrent calls targeting the same output coexist without clobbering
@@ -1209,14 +1209,9 @@ def _write_npz_compressed(
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Unique temp file in the same directory — concurrent writers don't collide.
-    fd, tmp_str = tempfile.mkstemp(
-        prefix=path.name + ".",
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
-    os.close(fd)
-    tmp_path = Path(tmp_str)
+    # Unique sibling temp (umask-respecting, unlike mkstemp's 0600) — concurrent
+    # writers don't collide.
+    tmp_path = sibling_tmp_path(path)
 
     try:
         with zipfile.ZipFile(
@@ -1342,13 +1337,9 @@ def _save_fit_artifacts(
 
     # Unique temp file in the same directory (mirrors _write_npz_compressed
     # above) — concurrent writers targeting the same output_dir don't collide.
-    fd, tmp_str = tempfile.mkstemp(
-        prefix=json_path.name + ".", suffix=".tmp", dir=str(json_path.parent)
-    )
-    os.close(fd)
-    tmp_json = Path(tmp_str)
+    tmp_json = sibling_tmp_path(json_path)
     try:
-        with open(tmp_json, "w", encoding="utf-8") as f:
+        with open(tmp_json, "x", encoding="utf-8") as f:
             # json_safe() converts NaN/±Infinity to RFC-8259-legal null
             # so non-converged or all-NaN fits still yield strictly parseable JSON.
             json.dump(json_safe(meta), f, indent=2, default=json_serializer)

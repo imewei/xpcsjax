@@ -8,15 +8,13 @@ from __future__ import annotations
 import datetime
 import json
 import os
-import tempfile
-import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from xpcsjax.io.json_utils import _JSON_ARRAY_SIZE_LIMIT, json_serializer, sibling_tmp_path
 from xpcsjax.io.json_utils import json_safe as _json_safe
-from xpcsjax.io.json_utils import json_serializer
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
 from xpcsjax.utils.path_validation import get_safe_output_dir
@@ -152,7 +150,20 @@ def _extract_metadata(result: OptimizationResult) -> dict[str, Any]:
         # StratificationDiagnostics is a dataclass; surface its public fields.
         diag = result.stratification_diagnostics
         if hasattr(diag, "__dict__"):
-            meta["stratification_diagnostics"] = _json_safe(vars(diag))
+            # Per-chunk lists (chunk_sizes, angles_per_chunk) grow with the data and
+            # exceed json_safe's embed limit past ~1000 chunks, which would abort the
+            # whole save. Omit just those; n_chunks / chunk_balance summarize them.
+            fields = {
+                k: v
+                for k, v in vars(diag).items()
+                if not (
+                    isinstance(v, (list, tuple, np.ndarray)) and len(v) > _JSON_ARRAY_SIZE_LIMIT
+                )
+            }
+            omitted = sorted(set(vars(diag)) - set(fields))
+            if omitted:
+                logger.info("Omitting over-limit per-chunk lists from result metadata: %s", omitted)
+            meta["stratification_diagnostics"] = _json_safe(fields)
         else:
             meta["stratification_diagnostics"] = str(diag)
     return meta
@@ -235,6 +246,43 @@ def _canonical_physics_names(config_manager: Any) -> list[str] | None:
         return get_param_names(AnalysisMode.parse(mode, allow_bare_static=True))
     except ValueError:
         return None
+
+
+def _homodyne_scaling_phi_deg(
+    mode: Any,
+    n_total: int,
+    phi_angles: Any,
+) -> np.ndarray | None:
+    """Sorted-unique phi axis of a homodyne ``[contrast..|offset..|physics]`` block.
+
+    The homodyne solvers store the per-angle scaling head in sorted-unique phi
+    order, which differs from the data-row order of ``phi_angles`` when the rows
+    are unsorted (duplicates make a row-order layout impossible). Returns that
+    axis so a persisted artifact can say which angle each ``contrast_i`` /
+    ``offset_i`` slot belongs to, or ``None`` when the layout is not a per-angle
+    homodyne block (``two_component`` stores its block in row order; averaged /
+    constant layouts have no one-slot-per-angle head).
+    """
+    if not isinstance(mode, str) or phi_angles is None:
+        return None
+    from xpcsjax.config.parameter_registry import AnalysisMode, get_param_names
+
+    try:
+        parsed = AnalysisMode.parse(mode, allow_bare_static=True)
+    except ValueError:
+        return None
+    if parsed == AnalysisMode.TWO_COMPONENT:
+        return None
+    extra = n_total - len(get_param_names(parsed))
+    unique_phi = np.unique(np.asarray(phi_angles, dtype=np.float64).ravel())
+    if extra <= 0 or extra % 2 != 0 or unique_phi.size != extra // 2:
+        return None
+    return unique_phi
+
+
+def _config_mode(config_manager: Any) -> Any:
+    config = getattr(config_manager, "config", None)
+    return config.get("analysis_mode") if isinstance(config, dict) else None
 
 
 def _resolve_parameter_names(
@@ -320,6 +368,7 @@ def save_results_json(
     args: Namespace | None = None,
     *,
     filename: str = "nlsq_result.json",
+    phi_angles: Any = None,
 ) -> Path:
     """Write the optimization summary (no residuals) to a JSON file.
 
@@ -339,6 +388,10 @@ def save_results_json(
         provenance.
     filename : str, keyword-only, optional
         Output file name within *output_dir*.
+    phi_angles : array-like or None, keyword-only, optional
+        Data-row phi angles. For homodyne per-angle scaling layouts the sorted
+        unique angles are written as ``scaling_phi_deg`` (the angle of each
+        ``contrast_i`` / ``offset_i`` slot).
 
     Returns
     -------
@@ -355,6 +408,11 @@ def save_results_json(
         "parameters": _extract_parameters(result, parameter_names),
         "metadata": _extract_metadata(result),
     }
+    scaling_phi = _homodyne_scaling_phi_deg(
+        _config_mode(config_manager), np.asarray(result.parameters).size, phi_angles
+    )
+    if scaling_phi is not None:
+        payload["scaling_phi_deg"] = scaling_phi.tolist()
     if args is not None:
         # Exclude ``residuals`` (and any other array-shaped attribute a
         # future caller might set on the namespace): this file intentionally
@@ -368,7 +426,7 @@ def save_results_json(
     # os.replace consumes the other's temp file).
     text = json.dumps(_json_safe(payload), indent=2, default=json_serializer)
     # (Not mkstemp: that would create the result file owner-only, 0600.)
-    tmp_path = output_dir / f"{filename}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    tmp_path = sibling_tmp_path(path)
     try:
         tmp_path.write_text(text, encoding="utf-8")
         os.replace(tmp_path, path)
@@ -386,6 +444,7 @@ def save_results_npz(
     *,
     filename: str = "nlsq_result.npz",
     residuals: np.ndarray | None = None,
+    phi_angles: Any = None,
 ) -> Path:
     """Write parameter arrays, residuals, and fit metadata to a single NPZ.
 
@@ -404,6 +463,10 @@ def save_results_npz(
         Output file name within *output_dir*.
     residuals : numpy.ndarray or None, keyword-only, optional
         Optional residual array stored under the ``residuals`` key.
+    phi_angles : array-like or None, keyword-only, optional
+        Data-row phi angles. For homodyne per-angle scaling layouts the sorted
+        unique angles are stored as ``scaling_phi_deg`` (the angle of each
+        ``contrast_i`` / ``offset_i`` slot).
 
     Returns
     -------
@@ -436,6 +499,9 @@ def save_results_npz(
         arrays["parameter_names"] = np.array(parameter_names)
     if residuals is not None:
         arrays["residuals"] = np.asarray(residuals, dtype=np.float64)
+    scaling_phi = _homodyne_scaling_phi_deg(_config_mode(config_manager), n_params, phi_angles)
+    if scaling_phi is not None:
+        arrays["scaling_phi_deg"] = scaling_phi
     diag_cov = (result.nlsq_diagnostics or {}).get("diagnostic_covariance")
     if diag_cov is not None:
         arrays["diagnostic_covariance"] = np.asarray(diag_cov, dtype=np.float64)
@@ -451,13 +517,13 @@ def save_results_npz(
     path = output_dir / filename
     # Atomic write: np.savez writes to a temp file first, then os.replace moves it
     # into place so a reader (e.g. GUI loading on Finished) never sees a partial file.
-    # np.savez appends ".npz" when the path doesn't already end with it, so we use
-    # a NamedTemporaryFile with suffix=".npz" (already has the extension) to ensure
-    # the temp name itself is a valid .npz path.
-    with tempfile.NamedTemporaryFile(dir=output_dir, suffix=".npz", delete=False) as tmp_fh:
-        tmp_name = tmp_fh.name
+    # A sibling temp opened with a normal open() (not mkstemp/NamedTemporaryFile, which
+    # create it 0600) so the umask applies; np.savez on the open handle never
+    # appends ".npz" to the temp name.
+    tmp_name = sibling_tmp_path(path)
     try:
-        np.savez(tmp_name, **arrays)  # type: ignore[arg-type]  # numpy stub: **kwargs ArrayLike
+        with open(tmp_name, "xb") as fh:
+            np.savez(fh, **arrays)  # type: ignore[arg-type]  # numpy stub: **kwargs ArrayLike
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -480,6 +546,8 @@ def save_results(
     output_format: str,
     config_manager: ConfigManager | None,
     args: Namespace | None,
+    *,
+    phi_angles: Any = None,
 ) -> None:
     """Persist an :class:`OptimizationResult` in the requested format(s).
 
@@ -498,6 +566,9 @@ def save_results(
         Optional parsed CLI namespace. When present, its attributes are
         serialized into the JSON output for provenance, and ``args.residuals``
         (if any) is stored in the NPZ.
+    phi_angles : array-like or None, keyword-only, optional
+        Data-row phi angles, used to record ``scaling_phi_deg`` (see
+        :func:`save_results_npz`).
 
     Raises
     ------
@@ -518,9 +589,11 @@ def save_results(
     # human-readable JSON serialization (e.g. an off-shape field) cannot discard
     # the numeric artifact after an expensive run.
     if fmt in ("npz", "both"):
-        save_results_npz(result, output_dir, config_manager, residuals=residuals)
+        save_results_npz(
+            result, output_dir, config_manager, residuals=residuals, phi_angles=phi_angles
+        )
     if fmt in ("json", "both"):
-        save_results_json(result, output_dir, config_manager, args)
+        save_results_json(result, output_dir, config_manager, args, phi_angles=phi_angles)
 
     logger.info(
         "save_results complete: format=%s, dir=%s, status=%s",
@@ -640,18 +713,27 @@ def merge_fitted_c2(npz_path: Path, fitted_c2_npz: Path) -> bool:
         logger.warning("Could not read NPZ files while merging fitted c2 arrays: %s", exc)
         return False
 
-    # np.savez appends ".npz" when the given name doesn't already end with
-    # it (mirrors save_results_npz's own comment on this exact footgun) --
-    # NamedTemporaryFile with suffix=".npz" keeps the temp name and the
-    # actually-written name identical, so os.replace below targets the
-    # right file instead of silently no-op'ing on a missing source.
+    # Self-describe the homodyne scaling block (sorted-unique phi order) when
+    # save_results_npz was not given the angles; row-order phi_angles alone would
+    # mislabel contrast_i/offset_i for unsorted angles.
+    if "scaling_phi_deg" not in arrays and "phi_angles" in arrays and "parameters" in arrays:
+        try:
+            mode = json.loads(str(arrays["config_json"])).get("mode")
+        except (KeyError, ValueError, AttributeError):
+            mode = None
+        scaling_phi = _homodyne_scaling_phi_deg(
+            mode, arrays["parameters"].size, arrays["phi_angles"]
+        )
+        if scaling_phi is not None:
+            arrays["scaling_phi_deg"] = scaling_phi
+
+    # np.savez appends ".npz" to a *path* lacking it (a footgun for os.replace
+    # below), so write through an open handle on a sibling temp (umask applies).
     tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=npz_path.parent, suffix=".npz", delete=False
-        ) as tmp_fh:
-            tmp_path = Path(tmp_fh.name)
-        np.savez(tmp_path, **arrays)  # type: ignore[arg-type]  # numpy stub: **kwargs ArrayLike
+        tmp_path = sibling_tmp_path(npz_path)
+        with open(tmp_path, "xb") as fh:
+            np.savez(fh, **arrays)  # type: ignore[arg-type]  # numpy stub: **kwargs ArrayLike
         os.replace(tmp_path, npz_path)
     except Exception as exc:
         logger.warning("Could not write merged NPZ %s: %s", npz_path, exc)
