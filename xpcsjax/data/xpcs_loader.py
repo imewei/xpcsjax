@@ -707,7 +707,9 @@ class XPCSDataLoader:
             self.exp_config["data_folder_path"],
             self.exp_config["data_file_name"],
         )
-        if ".." in str(data_file_path) or "\x00" in str(data_file_path):
+        from xpcsjax.utils.path_validation import _has_traversal_component
+
+        if "\x00" in data_file_path or _has_traversal_component(Path(data_file_path)):
             raise ValueError(f"Path traversal detected in data file path: {data_file_path}")
 
         if not os.path.exists(data_file_path):
@@ -825,34 +827,6 @@ class XPCSDataLoader:
         start_frame = self.settings.start_frame
         end_frame = self.settings.end_frame
 
-        # Construct cache filename (using string.Template for safety)
-        cache_template = _migrate_cache_template(
-            self.exp_config.get(
-                "cache_filename_template",
-                "cached_c2_frames_${start_frame}_${end_frame}.npz",
-            )
-        )
-
-        # Get wavevector_q for cache filename (selective caching support)
-        wavevector_q = self.settings.q
-
-        tmpl = string.Template(cache_template)
-        cache_filename = tmpl.safe_substitute(
-            start_frame=start_frame,
-            end_frame=end_frame,
-            wavevector_q=f"{wavevector_q:.4f}",
-        )
-        _assert_safe_cache_filename(cache_filename)
-        cache_path = os.path.join(cache_folder, cache_filename)
-        # The filename check above does not cover ``cache_folder`` (config-
-        # supplied): a crafted ``cache_file_path`` could traverse out of the
-        # intended tree before the npz is written. Run the assembled path
-        # through the shared validator (rejects ``..``/null-byte traversal;
-        # absolute paths remain allowed since the user owns their own config).
-        from xpcsjax.utils.path_validation import validate_save_path
-
-        validate_save_path(cache_path, allowed_extensions=(".npz",), require_parent_exists=False)
-
         # ``use_caching`` (shipped in every template) and ``cache_strategy: none``
         # both disable cache reads and writes.
         cache_enabled = bool(self.exp_config.get("use_caching", True)) and (
@@ -866,14 +840,37 @@ class XPCSDataLoader:
 
         # If user provided a direct NPZ path, prefer it
         direct_path = os.path.join(data_folder, data_file) if data_file else ""
+        direct_npz = direct_path.endswith(".npz") and os.path.exists(direct_path)
+        cache_path = None
+        if cache_enabled and not direct_npz:
+            from xpcsjax.utils.path_validation import validate_save_path
+
+            cache_template = _migrate_cache_template(
+                self.exp_config.get(
+                    "cache_filename_template",
+                    "cached_c2_frames_${start_frame}_${end_frame}.npz",
+                )
+            )
+            cache_filename = string.Template(cache_template).safe_substitute(
+                start_frame=start_frame,
+                end_frame=end_frame,
+                wavevector_q=f"{self.settings.q:.4f}",
+            )
+            _assert_safe_cache_filename(cache_filename)
+            cache_path = os.path.join(cache_folder, cache_filename)
+            # The filename check does not cover the config-supplied cache directory.
+            validate_save_path(
+                cache_path, allowed_extensions=(".npz",), require_parent_exists=False
+            )
+
         data: dict[str, Any] | None = None
-        if direct_path.endswith(".npz") and os.path.exists(direct_path):
+        if direct_npz:
             logger.info(f"Loading data from NPZ override: {Path(direct_path).name}")
             logger.debug(f"NPZ full path: {direct_path}")
             data = self._load_from_cache(direct_path, managed=False)
 
         # Otherwise, try cache then raw HDF
-        elif os.path.exists(cache_path) and cache_enabled:
+        elif cache_path is not None and os.path.exists(cache_path):
             # A09-1: log only the basename at INFO; full path at DEBUG so log
             # artifacts don't disclose the user's home/dataset directory layout.
             logger.info(f"Loading cached data from: {Path(cache_path).name}")
@@ -883,14 +880,14 @@ class XPCSDataLoader:
             except CacheStaleError as exc:
                 # Stale cache (source name/size changed) is a MISS: fall
                 # through and reload from the HDF5, overwriting the cache.
-                logger.warning(
-                    f"{exc} Cache source changed; reloading from HDF5 and overwriting the cache."
-                )
+                logger.warning(f"{exc} Reloading from HDF5.")
 
         if data is None:
             # Load from raw HDF file (fresh load, or stale-cache fallback).
-            hdf_path = os.path.join(data_folder, data_file)
+            hdf_path = direct_path
             if not os.path.exists(hdf_path):
+                if cache_path is None:
+                    raise FileNotFoundError(f"Data file {hdf_path} does not exist")
                 raise FileNotFoundError(
                     f"Neither cache file {cache_path} nor HDF file {hdf_path} exists",
                 )
@@ -901,9 +898,16 @@ class XPCSDataLoader:
 
             # Save to cache if caching enabled (degradations recorded so far are
             # stored in the cache metadata and re-recorded on a warm hit).
-            if cache_enabled:
+            if cache_path is not None:
                 logger.info(f"Saving processed data to cache: {Path(cache_path).name}")
-                self._save_to_cache(data, cache_path)
+                try:
+                    self._save_to_cache(data, cache_path)
+                except OSError as exc:
+                    logger.warning(
+                        "Could not write managed cache %s (%s). Using the raw data.",
+                        Path(cache_path).name,
+                        exc.strerror or type(exc).__name__,
+                    )
 
             # Generate text files
             self._save_text_files(data)

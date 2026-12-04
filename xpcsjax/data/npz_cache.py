@@ -91,6 +91,17 @@ def peek_npz_array_header(npz: Any, key: str) -> tuple[tuple[int, ...], np.dtype
     return shape, dtype
 
 
+def _configured_source_path(loader: XPCSDataLoader) -> str:
+    config = getattr(loader, "exp_config", {})
+    return os.path.join(config.get("data_folder_path", "./"), config.get("data_file_name", ""))
+
+
+def _source_path_hash(loader: XPCSDataLoader) -> str:
+    return hashlib.sha256(
+        os.fsencode(os.path.realpath(_configured_source_path(loader)))
+    ).hexdigest()
+
+
 def source_hdf_stat(loader: XPCSDataLoader) -> tuple[str, int, int] | None:
     """Return the configured source HDF5 file's identity for cache keying.
 
@@ -101,11 +112,10 @@ def source_hdf_stat(loader: XPCSDataLoader) -> tuple[str, int, int] | None:
     different, now-irrelevant HDF5 name).
     """
     exp_config = getattr(loader, "exp_config", {})
-    data_folder = exp_config.get("data_folder_path", "./")
     data_file = exp_config.get("data_file_name", "")
     if not data_file or data_file.endswith(".npz"):
         return None
-    hdf_path = os.path.join(data_folder, data_file)
+    hdf_path = _configured_source_path(loader)
     try:
         st = os.stat(hdf_path)
     except OSError:
@@ -380,6 +390,7 @@ def save_to_cache(loader: XPCSDataLoader, data: dict[str, Any], cache_path: str)
         cache_metadata["source_file"] = stat[0]
         cache_metadata["source_size"] = stat[1]
         cache_metadata["source_mtime_ns"] = stat[2]
+        cache_metadata["source_path_hash"] = _source_path_hash(loader)
 
     # Metadata is stored as a JSON-encoded scalar (not a Python dict via
     # object pickling) so the loader can read it with allow_pickle=False.
@@ -427,10 +438,14 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
     # Check the cache's source-file fingerprint (A2). Older keys alone
     # (frame window + q) can't distinguish the HDF5 being replaced, or
     # data_file pointing at a same-frame-window sibling file, from an
-    # untouched source - warn-only when the key predates this check,
-    # matching the other legacy-metadata fallbacks below.
+    # untouched source. Rebuild unverifiable legacy entries when raw data is
+    # available, and keep offline caches and explicit source NPZs readable.
     stat = source_hdf_stat(loader)
     cached_source_file = cache_metadata.get("source_file")
+    if stat is not None and cache_metadata.get("source_path_hash") != _source_path_hash(loader):
+        raise CacheStaleError(
+            "Cache source-file mismatch: the cached source path differs or was not recorded."
+        )
     if cached_source_file is None:
         logger.warning(
             "Cache metadata predates source-file fingerprinting; cannot "

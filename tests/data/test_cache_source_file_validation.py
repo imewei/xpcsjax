@@ -23,7 +23,77 @@ import numpy as np
 import pytest
 
 from tests._instrument import loader_settings
+from xpcsjax.data.npz_cache import _source_path_hash
 from xpcsjax.data.xpcs_loader import CacheStaleError, XPCSDataFormatError, XPCSDataLoader
+
+
+def _load_aps_u(path, **experimental_data):
+    from tests._instrument import fill_instrument_settings
+    from xpcsjax.data.xpcs_loader import load_xpcs_data
+
+    config = {
+        "analysis_mode": "static_isotropic",
+        "experimental_data": {
+            "file_path": str(path),
+            "phi_angles_path": str(path.parent),
+            **experimental_data,
+        },
+        "performance": {"memory_pressure_monitoring": False},
+        "v2_features": {"output_format": "numpy", "validation_level": "none"},
+    }
+    return load_xpcs_data(fill_instrument_settings(config, q=0.005, end_frame=4))
+
+
+def _write_aps_u(path, value):
+    import h5py
+
+    from tests.data.test_aps_u_selective_read_d7 import _write_multi_bin_aps_u_file
+
+    _write_multi_bin_aps_u_file(path, n_q=1, n_phi=2)
+    with h5py.File(path, "r+") as f:
+        f["xpcs/twotime/correlation_map/c2_00001"][...] = np.triu(np.full((4, 4), value))
+
+
+def test_shared_cache_distinguishes_same_named_sources(tmp_path):
+    import os
+
+    paths = [tmp_path / folder / "sample.h5" for folder in ("a", "b")]
+    for path, value in zip(paths, (1.0, 2.0), strict=True):
+        path.parent.mkdir()
+        _write_aps_u(path, value)
+        os.utime(path, ns=(10**9, 10**9))
+    assert paths[0].stat().st_size == paths[1].stat().st_size
+    cache = tmp_path / "cache"
+    cache.mkdir()
+
+    first = _load_aps_u(paths[0], cache_file_path=str(cache))
+    second = _load_aps_u(paths[1], cache_file_path=str(cache))
+    assert first["c2_exp"][0, 0, 1] == 1.0
+    assert second["c2_exp"][0, 0, 1] == 2.0
+
+
+def test_disabled_cache_ignores_cache_template(tmp_path):
+    path = tmp_path / "sample.h5"
+    _write_aps_u(path, 2.0)
+    result = _load_aps_u(path, use_caching=False, cache_filename_template="old.cache")
+    assert result["c2_exp"][0, 0, 1] == 2.0
+
+
+def test_direct_npz_ignores_unused_cache_template(tmp_path):
+    path = tmp_path / "sample.h5"
+    _write_aps_u(path, 2.0)
+    _load_aps_u(path)
+    (cache,) = tmp_path.glob("*.npz")
+
+    result = _load_aps_u(cache, cache_filename_template="old.cache")
+    assert result["c2_exp"][0, 0, 1] == 2.0
+
+
+def test_data_filename_can_contain_consecutive_dots(tmp_path):
+    path = tmp_path / "sample..repeat.h5"
+    _write_aps_u(path, 2.0)
+    result = _load_aps_u(path, use_caching=False)
+    assert result["c2_exp"][0, 0, 1] == 2.0
 
 
 def _loader(tmp_path, data_file: str) -> XPCSDataLoader:
@@ -50,6 +120,7 @@ def _base_metadata(loader: XPCSDataLoader) -> dict:
         "source_file": name,
         "source_size": size,
         "source_mtime_ns": mtime_ns,
+        "source_path_hash": _source_path_hash(loader),
     }
 
 
@@ -166,17 +237,50 @@ def test_unchanged_source_file_is_accepted(tmp_path):
     loader._validate_cache_q_vector(metadata)
 
 
-def test_missing_source_metadata_warns_not_raises(tmp_path, caplog: pytest.LogCaptureFixture):
+def test_missing_source_metadata_warns_when_source_offline(tmp_path, caplog):
     src = tmp_path / "run.h5"
     src.write_bytes(b"original bytes")
     loader = _loader(tmp_path, "run.h5")
+    metadata = _base_metadata(loader)
+    for key in ("source_file", "source_size", "source_mtime_ns", "source_path_hash"):
+        del metadata[key]
+    src.unlink()
 
     with caplog.at_level("WARNING"):
-        metadata = _base_metadata(loader)
-        for key in ("source_file", "source_size", "source_mtime_ns"):
-            del metadata[key]
         loader._validate_cache_q_vector(metadata)
     assert "predates source-file fingerprinting" in caplog.text
+
+
+def test_legacy_source_metadata_rebuilds_when_raw_available(tmp_path):
+    (tmp_path / "run.h5").write_bytes(b"original bytes")
+    loader = _loader(tmp_path, "run.h5")
+    metadata = _base_metadata(loader)
+    del metadata["source_path_hash"]
+    with pytest.raises(CacheStaleError, match="source path"):
+        loader._validate_cache_q_vector(metadata)
+
+
+def test_legacy_cache_rebuild_uses_raw_data_when_cache_is_read_only(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "sample.h5"
+    _write_aps_u(path, 2.0)
+    _load_aps_u(path)
+    (cache,) = tmp_path.glob("*.npz")
+    with np.load(cache, allow_pickle=False) as stored:
+        arrays = dict(stored)
+    import json
+
+    metadata = json.loads(arrays["cache_metadata_json"].item())
+    del metadata["source_path_hash"]
+    arrays["cache_metadata_json"] = np.asarray(json.dumps(metadata))
+    np.savez(cache, **arrays)
+
+    def reject_save(*args, **kwargs):
+        raise PermissionError("read-only directory")
+
+    monkeypatch.setattr(XPCSDataLoader, "_save_to_cache", reject_save)
+    result = _load_aps_u(path)
+    assert result["c2_exp"][0, 0, 1] == 2.0
+    assert "Could not write managed cache" in caplog.text
 
 
 # --- Full-loader fallback behaviour (load_experimental_data) -----------------
