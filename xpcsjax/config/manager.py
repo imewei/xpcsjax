@@ -801,6 +801,10 @@ class ConfigManager:
 
         # Get initial_parameters section
         initial_params = self.config.get("initial_parameters", {})
+        if initial_params is not None and not isinstance(initial_params, dict):
+            raise ValueError(
+                f"initial_parameters must be a mapping, got {type(initial_params).__name__}"
+            )
         if not initial_params:
             if not use_midpoint_defaults:
                 raise ValueError(

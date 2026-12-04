@@ -203,7 +203,16 @@ def validate_config(config: dict) -> ValidationReport:
         if ip is not None:
             errors.append("initial_parameters must be a mapping (got a scalar)")
         ip = {}
-    names = list(ip.get("parameter_names", []) or [])
+    raw_names = ip.get("parameter_names")
+    if raw_names is None:
+        raw_names = []
+    if not isinstance(raw_names, (list, tuple)) or not all(isinstance(n, str) for n in raw_names):
+        # A bare string would otherwise be split into characters below.
+        errors.append("initial_parameters.parameter_names must be a list of strings")
+        return ValidationReport(
+            ok=False, errors=errors, warnings=warnings, incomplete=list(missing)
+        )
+    names = list(raw_names)
     values = ip.get("values")
 
     for name in names:
