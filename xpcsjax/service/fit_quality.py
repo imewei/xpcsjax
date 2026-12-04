@@ -184,11 +184,14 @@ def compute_fit_quality(
             f"c2_exp has {c2_exp.shape[0]} angles but phi_angles_list has {phi_angles.size}"
         )
     n_phi = int(phi_angles.size)
+    # A failed solve leaves a meaningless parameter vector: skip every fit-dependent
+    # computation (and the finite INFO score) and keep only the data-only diagnostics.
+    fit_failed = getattr(result, "convergence_status", None) == "failed"
 
     # Heterodyne: build the fit-time model ONCE and reuse it for every angle
     # (the evaluator would otherwise rebuild it per call).
     hetero_model = None
-    if mode == "two_component":
+    if mode == "two_component" and not fit_failed:
         from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
 
         hetero_model = HeterodyneModel.from_config(cfg)
@@ -252,6 +255,9 @@ def compute_fit_quality(
     n_failed = 0
     first_failure: str | None = None
     for i in range(n_phi):
+        if fit_failed:
+            _noise_record(i, None, "fit_failed")
+            continue
         try:
             c2_fit = _c2_fit(i)
         except Exception as exc:  # best-effort: one bad angle must not kill the metric
@@ -301,21 +307,24 @@ def compute_fit_quality(
         "rms_residual": rms,
         "c2_std": c2_std,
         "n_valid": n_valid,
-        "n_angles_evaluated": n_phi - n_failed,
+        "n_angles_evaluated": 0 if fit_failed else n_phi - n_failed,
         "n_angles_failed": n_failed,
         "mask": MASK_DESCRIPTION,
         "sigma_source": sigma_source(result, mode),
     }
-    logger.info(
-        "Fit quality (mode-agnostic): nrmse=%.4g (rms=%.4g / c2_std=%.4g, n_valid=%d); "
-        "reduced_chi_squared=%.4g normalized by sigma_source=%s",
-        nrmse,
-        rms,
-        c2_std,
-        n_valid,
-        float(result.reduced_chi_squared),
-        block["sigma_source"],
-    )
+    if fit_failed:
+        logger.warning("fit_quality: fit failed; fit-dependent metrics withheld (reported as NaN).")
+    else:
+        logger.info(
+            "Fit quality (mode-agnostic): nrmse=%.4g (rms=%.4g / c2_std=%.4g, n_valid=%d); "
+            "reduced_chi_squared=%.4g normalized by sigma_source=%s",
+            nrmse,
+            rms,
+            c2_std,
+            n_valid,
+            float(result.reduced_chi_squared),
+            block["sigma_source"],
+        )
     if noise_records is not None:
         try:
             noise_block = build_noise_scale_block(noise_records)
@@ -347,7 +356,10 @@ def attach_fit_quality(
     if getattr(result, "convergence_status", None) == "failed":
         # A failed solve leaves a meaningless parameter vector; a finite NRMSE of it
         # would read as a quality score. Keep the block, withhold the number.
-        block["nrmse"] = float("nan")
+        # Defensive: compute_fit_quality already NaNs these for a failed result.
+        for key in ("nrmse", "rms_residual", "c2_std"):
+            if key in block:
+                block[key] = float("nan")
         logger.warning("fit_quality: fit failed; NRMSE withheld (reported as NaN).")
     if result.nlsq_diagnostics is None:
         result.nlsq_diagnostics = {}

@@ -215,3 +215,40 @@ def test_shape_mismatch_is_warned(monkeypatch, caplog):
         block = fq.compute_fit_quality(_result(), data, _cm("laminar_flow"))
     assert block["n_angles_failed"] == 1
     assert any("(4, 4) != data shape (5, 5)" in r.getMessage() for r in caplog.records)
+
+
+def test_failed_result_yields_nan_fit_metrics_and_keeps_data_only_noise(monkeypatch, caplog):
+    """A failed solve's parameter vector is meaningless: no finite fit-dependent metric,
+    no INFO quality line, no per-angle evaluation; the data-only noise block survives."""
+    import logging
+
+    import xpcsjax.viz.nlsq_plots as viz
+
+    calls: list[int] = []
+
+    def _eval(m, r, d, c, phi, phi_index=None):
+        calls.append(phi_index)
+        return np.ones((8, 8))
+
+    monkeypatch.setattr(viz, "_evaluate_c2_per_angle", _eval)
+    rng = np.random.default_rng(1)
+    data = {
+        "c2_exp": 1.0 + rng.normal(0.0, 0.1, size=(2, 8, 8)),
+        "phi_angles_list": np.array([0.0, 90.0]),
+    }
+    res = _result()
+    res.convergence_status = "failed"
+
+    with caplog.at_level(logging.INFO, logger=fq.logger.name):
+        block = fq.compute_fit_quality(res, data, _cm("laminar_flow"))
+
+    assert calls == []
+    for key in ("nrmse", "rms_residual", "c2_std"):
+        assert np.isnan(block[key])
+    assert block["n_valid"] == 0
+    assert block["n_angles_evaluated"] == 0
+    assert "noise_scale" in block  # data-only diagnostic is kept
+    assert not [r for r in caplog.records if r.getMessage().startswith("Fit quality")]
+    assert any(
+        r.levelno == logging.WARNING and "fit failed" in r.getMessage() for r in caplog.records
+    )

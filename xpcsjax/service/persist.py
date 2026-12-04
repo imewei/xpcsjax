@@ -428,7 +428,8 @@ def save_results_json(
     # (Not mkstemp: that would create the result file owner-only, 0600.)
     tmp_path = sibling_tmp_path(path)
     try:
-        tmp_path.write_text(text, encoding="utf-8")
+        with open(tmp_path, "x", encoding="utf-8") as fh:  # "x": never truncate a stale file
+            fh.write(text)
         os.replace(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
