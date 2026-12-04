@@ -79,6 +79,20 @@ def test_loader_skips_mandatory_correction_when_already_corrected(monkeypatch):
     assert result is data
 
 
+def test_mandatory_correction_has_only_data_param():
+    import inspect
+
+    import xpcsjax.data.xpcs_loader as xl
+
+    params = tuple(inspect.signature(xl._maybe_apply_mandatory_diagonal_correction).parameters)
+    assert params == ("data",)
+
+    data = _synthetic_data()
+    data["_diagonal_corrected"] = True
+    c2_before = data["c2_exp"]
+    assert xl._maybe_apply_mandatory_diagonal_correction(data)["c2_exp"] is c2_before
+
+
 def test_loader_applies_mandatory_correction_when_not_preprocessed(monkeypatch):
     import xpcsjax.data.xpcs_loader as xl
 
