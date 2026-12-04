@@ -14,10 +14,6 @@ This module provides:
   / :func:`validate_all_parameters` -- the staged check entry points.
 - :func:`validate_parameters` -- convenience wrapper returning a
   :class:`ValidationResult` from an array or dict of parameters.
-- :func:`validate_time_integral_safety` -- numerical-safety check on the
-  ``D0 * t**alpha`` time integral.
-- :func:`validate_correlation_inputs` -- shape / finiteness / monotonicity
-  check on correlation-matrix inputs.
 
 See Also
 --------
@@ -27,7 +23,6 @@ xpcsjax.config.physics_validators : Sibling validators for the homodyne models.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -39,9 +34,6 @@ from xpcsjax.config.physics_validation_base import (
 )
 from xpcsjax.config.physics_validation_base import PhysicsViolation as _BasePhysicsViolation
 from xpcsjax.config.physics_validation_base import is_non_finite as _is_non_finite
-
-if TYPE_CHECKING:
-    pass
 
 
 class PhysicsViolation(_BasePhysicsViolation):
@@ -413,125 +405,4 @@ def validate_parameters(params: np.ndarray | dict[str, float]) -> ValidationResu
         errors=errors,
         warnings=warnings,
         info=info,
-    )
-
-
-def validate_time_integral_safety(
-    alpha: float,
-    t_min: float,
-    t_max: float,
-) -> ValidationResult:
-    r"""Check the ``D0 * t**alpha`` time integral for numerical hazards.
-
-    For :math:`J(t) = D_0\,t^{\alpha}`, the integral from 0 to :math:`T`
-    needs care when ``alpha < 0`` (singularity at :math:`t = 0`) or ``alpha``
-    is large (potential overflow of :math:`t^{\alpha}`).
-
-    Parameters
-    ----------
-    alpha : float
-        Diffusion-exponent value.
-    t_min : float
-        Minimum time. Must be ``> 0`` when ``alpha < 0``.
-    t_max : float
-        Maximum time.
-
-    Returns
-    -------
-    ValidationResult
-        Invalid (with an error) when ``alpha < 0`` and ``t_min <= 0``;
-        otherwise valid, possibly carrying instability/overflow warnings.
-    """
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    if _is_non_finite(alpha) or _is_non_finite(t_min) or _is_non_finite(t_max):
-        errors.append(
-            f"Non-finite input to time-integral safety check: "
-            f"alpha={alpha}, t_min={t_min}, t_max={t_max}"
-        )
-        return ValidationResult(is_valid=False, errors=errors, warnings=warnings)
-
-    if alpha < 0 and t_min <= 0:
-        errors.append(f"alpha={alpha:.3f} < 0 requires t_min > 0, got t_min={t_min}")
-
-    if alpha < -1:
-        warnings.append(f"alpha={alpha:.3f} < -1 may cause numerical instability near t=0")
-
-    if alpha > 3:
-        # t^alpha can overflow for large t
-        try:
-            power_val = t_max**alpha
-            if power_val > 1e15:
-                warnings.append(f"t_max^alpha = {t_max}^{alpha} = {power_val:.2e} may overflow")
-        except OverflowError:
-            warnings.append(f"t_max^alpha = {t_max}^{alpha:.1f} overflows float range")
-
-    return ValidationResult(
-        is_valid=len(errors) == 0,
-        errors=errors,
-        warnings=warnings,
-    )
-
-
-def validate_correlation_inputs(
-    t1: np.ndarray,
-    t2: np.ndarray,
-    c2_data: np.ndarray,
-) -> ValidationResult:
-    """Validate correlation-matrix inputs for shape, finiteness, and range.
-
-    Parameters
-    ----------
-    t1 : numpy.ndarray
-        First time axis; must be strictly increasing.
-    t2 : numpy.ndarray
-        Second time axis; must be strictly increasing.
-    c2_data : numpy.ndarray
-        Correlation data; expected shape ``(len(t1), len(t2))``.
-
-    Returns
-    -------
-    ValidationResult
-        Errors for shape mismatch, NaN/inf entries, or non-monotonic time
-        axes; warnings for out-of-range correlation values (negative or
-        ``> 2``).
-    """
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    # Shape checks
-    expected_shape = (len(t1), len(t2))
-    if c2_data.shape != expected_shape:
-        errors.append(
-            f"c2_data shape {c2_data.shape} doesn't match time grids ({len(t1)}, {len(t2)})"
-        )
-
-    # NaN/Inf checks
-    nan_count = np.sum(np.isnan(c2_data))
-    if nan_count > 0:
-        errors.append(f"c2_data contains {nan_count} NaN values")
-
-    inf_count = np.sum(np.isinf(c2_data))
-    if inf_count > 0:
-        errors.append(f"c2_data contains {inf_count} infinite values")
-
-    # Value range checks
-    if np.any(c2_data < 0):
-        warnings.append("c2_data contains negative values (unusual for correlation)")
-
-    if np.any(c2_data > 2):
-        warnings.append("c2_data contains values > 2 (unusual for normalized correlation)")
-
-    # Monotonicity of time axes
-    if not np.all(np.diff(t1) > 0):
-        errors.append("t1 must be strictly increasing")
-
-    if not np.all(np.diff(t2) > 0):
-        errors.append("t2 must be strictly increasing")
-
-    return ValidationResult(
-        is_valid=len(errors) == 0,
-        errors=errors,
-        warnings=warnings,
     )

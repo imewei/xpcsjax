@@ -46,7 +46,6 @@ import logging
 import os
 import string
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -72,7 +71,6 @@ from xpcsjax.config.instrument_settings import (
     require_instrument_settings,
 )
 from xpcsjax.core.diagonal_correction import (
-    _is_jax_array,
     apply_diagonal_correction_batch,
 )
 from xpcsjax.core.jax_backend import jax_available
@@ -114,10 +112,7 @@ from xpcsjax.data.npz_cache import (  # noqa: E402, F401
 logger = get_logger(__name__)
 
 
-def _maybe_apply_mandatory_diagonal_correction(
-    data: dict[str, Any],
-    fallback_correct_diagonal_batch: Callable[[Any], Any] | None = None,
-) -> dict[str, Any]:
+def _maybe_apply_mandatory_diagonal_correction(data: dict[str, Any]) -> dict[str, Any]:
     """Apply the mandatory post-load diagonal correction, unless already done.
 
     Preprocessing's CORRECT_DIAGONAL stage sets ``data["_diagonal_corrected"]
@@ -954,7 +949,7 @@ class XPCSDataLoader:
 
         # Apply mandatory diagonal correction (post-load for consistent behavior),
         # unless preprocessing's CORRECT_DIAGONAL stage already corrected it.
-        data = _maybe_apply_mandatory_diagonal_correction(data, self._correct_diagonal_batch)
+        data = _maybe_apply_mandatory_diagonal_correction(data)
 
         # Final quality control validation. Initialized to None (not implicitly
         # assumed-set) so the `_degraded` check below never risks an
@@ -1134,106 +1129,6 @@ class XPCSDataLoader:
         c2_full[diag_indices] /= 2
 
         return c2_full  # type: ignore[no-any-return]
-
-    # Performance Optimization (Spec 006 - FR-006, FR-006a): Batch diagonal correction
-    def _correct_diagonal_batch(self, c2_matrices: NDArray) -> NDArray:
-        """Apply diagonal correction to all matrices in a batch.
-
-        .. deprecated::
-            Use :func:`xpcsjax.core.diagonal_correction.apply_diagonal_correction_batch`
-            instead. This method is kept for backward compatibility only.
-
-        Pre-allocates the output array and uses direct assignment instead of a
-        list-append pattern (Spec 006 - FR-006); expected memory reduction 30%.
-
-        Parameters
-        ----------
-        c2_matrices
-            Correlation matrices, shape ``(n_phi, n_t1, n_t2)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            Corrected matrices with the same shape as the input.
-        """
-        n_phi = c2_matrices.shape[0]
-        size = c2_matrices.shape[1]
-
-        # FR-006: Pre-allocate output array (avoid list append)
-        if _is_jax_array(c2_matrices):
-            # JAX path: use vmap for vectorized correction (FR-006a)
-            return self._correct_diagonal_batch_jax(c2_matrices)  # type: ignore
-        # NumPy path: pre-allocate and direct assignment
-        c2_corrected = np.empty_like(c2_matrices)
-
-        # Pre-compute normalization array (reused for all matrices)
-        norm = np.ones(size)
-        norm[1:-1] = 2
-
-        # Pre-compute index arrays
-        idx_upper = np.arange(size - 1)
-        idx_lower = np.arange(1, size)
-        diag_indices = np.diag_indices(size)
-
-        for i in range(n_phi):
-            c2_mat = c2_matrices[i]
-            # Extract side band values
-            side_band = c2_mat[(idx_upper, idx_lower)]
-
-            # Compute diagonal values
-            diag_val = np.zeros(size)
-            diag_val[:-1] += side_band
-            diag_val[1:] += side_band
-
-            # Copy and apply correction (direct assignment)
-            c2_corrected[i] = c2_mat.copy()
-            c2_corrected[i][diag_indices] = diag_val / norm
-
-        return c2_corrected
-
-    def _correct_diagonal_batch_jax(self, c2_matrices: Any) -> Any:
-        """Apply vectorized diagonal correction using JAX ``vmap``.
-
-        Uses :func:`jax.vmap` for parallel diagonal correction across all
-        angles (Spec 006 - FR-006a); expected speedup 2-4x.
-
-        Parameters
-        ----------
-        c2_matrices
-            JAX array of shape ``(n_phi, n_t1, n_t2)``.
-
-        Returns
-        -------
-        Any
-            Corrected matrices with the same shape as the input.
-        """
-        import jax
-
-        size = c2_matrices.shape[1]
-
-        # Pre-compute normalization and indices once
-        norm = jnp.ones(size)
-        norm = norm.at[1:-1].set(2)
-        idx_upper = jnp.arange(size - 1)
-        idx_lower = jnp.arange(1, size)
-
-        def correct_single(c2_mat: Any) -> Any:
-            """Correct diagonal for a single matrix."""
-            # Extract side band
-            side_band = c2_mat[idx_upper, idx_lower]
-
-            # Compute diagonal values
-            diag_val = jnp.zeros(size, dtype=c2_mat.dtype)
-            diag_val = diag_val.at[:-1].add(side_band)
-            diag_val = diag_val.at[1:].add(side_band)
-
-            # Apply correction
-            diag_indices = jnp.diag_indices(size)
-            return c2_mat.at[diag_indices].set(diag_val / norm)
-
-        # Vectorize over all matrices
-        correct_all = jax.vmap(correct_single)
-        return correct_all(c2_matrices)
 
     def _get_selected_indices(
         self,

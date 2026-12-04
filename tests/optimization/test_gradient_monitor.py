@@ -33,7 +33,6 @@ def test_config_from_dict_full() -> None:
             "ratio_threshold": 0.05,
             "consecutive_triggers": 2,
             "response": "abort",
-            "lambda_multiplier_on_collapse": 5.0,
             "watch_parameters": [3, 4],
             "watch_threshold": 1e-6,
         }
@@ -146,32 +145,8 @@ def test_check_watched_parameter_collapse() -> None:
 
 
 # ---------------------------------------------------------------------------
-# get_response / compute_reset_params / reset
+# reset
 # ---------------------------------------------------------------------------
-
-
-def test_get_response_none_without_collapse() -> None:
-    assert _monitor().get_response() is None
-
-
-def test_get_response_dict_after_collapse() -> None:
-    mon = _monitor(ratio_threshold=0.01, consecutive_triggers=1, response_mode="reset")
-    mon.check(_COLLAPSE_GRAD, 0)
-    resp = mon.get_response()
-    assert resp is not None
-    assert resp["mode"] == "reset"
-    assert "best_params" in resp
-    assert "collapse_events" in resp
-
-
-def test_compute_reset_params_resets_to_mean() -> None:
-    cfg = gm.GradientMonitorConfig()
-    mon = gm.GradientCollapseMonitor(cfg, physical_indices=[4], per_angle_indices=[0, 1, 2, 3])
-    params = np.array([0.2, 0.4, 1.0, 1.2, 5.0])  # contrast[0:2], offset[2:4], physical
-    out = mon.compute_reset_params(params, n_phi=2)
-    np.testing.assert_allclose(out[:2], 0.3)  # contrast mean
-    np.testing.assert_allclose(out[2:4], 1.1)  # offset mean
-    assert out[4] == 5.0  # physical untouched
 
 
 def test_reset_clears_state() -> None:

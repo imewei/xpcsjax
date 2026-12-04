@@ -4110,7 +4110,6 @@ def _build_joint_result(
     # Reported ``per_angle_mode``: the scaling-first path reports the resolved
     # variant (``constant`` / ``averaged`` / ``individual``).
     per_angle_mode_label = resolved_mode
-    fourier_extras: dict[str, Any] = {}
 
     # L4 extras require both a monitor and the NLSQ result it described. A
     # global escape supplies neither (monitor=None, joint_result=None), so the
@@ -4154,7 +4153,6 @@ def _build_joint_result(
         offset_per_angle_fitted=np.asarray(fitted_offset, dtype=np.float64),
         phi_angles=np.asarray(phi_angles, dtype=np.float64),
         n_angles_joint=n_phi,
-        **fourier_extras,
         convergence_reason=convergence_reason,
         n_function_evals=n_function_evals,
         n_iterations=n_iterations,

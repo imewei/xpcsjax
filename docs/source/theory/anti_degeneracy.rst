@@ -228,12 +228,11 @@ declared and recorded.
    feeds the monitor and always returns ``None`` -- monitor-on and
    monitor-off produce a bit-identical fit trajectory. ``response_mode``
    (``"warn"`` / ``"hierarchical"`` / ``"reset"`` / ``"abort"``, default
-   ``"hierarchical"``) configures what :meth:`GradientCollapseMonitor.get_response`
-   *would* recommend, and it is surfaced in diagnostics for a human or a
-   post-hoc caller to act on -- but no production call site currently
-   invokes ``get_response()`` to change the running solve. Treat collapse
-   detection as a diagnostic signal (log it, inspect
-   ``nlsq_diagnostics["gradient_monitor"]``), not as an active intervention.
+   ``"hierarchical"``) is logged and surfaced in diagnostics for a human or a
+   post-hoc caller to act on -- no code changes the running solve in response
+   to a collapse. Treat collapse detection as a diagnostic signal (log it,
+   inspect ``nlsq_diagnostics["gradient_monitor"]``), not as an active
+   intervention.
 
 Layer 5 -- Shear-sensitivity weighting
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

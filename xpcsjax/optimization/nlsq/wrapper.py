@@ -2307,9 +2307,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Extract streaming diagnostics
         streaming_diagnostics = None
-        if "batch_statistics" in info:
-            streaming_diagnostics = info["batch_statistics"]
-        elif "streaming_diagnostics" in info:
+        if "streaming_diagnostics" in info:
             streaming_diagnostics = info["streaming_diagnostics"]
 
         # Phase 5: averaged/constant solve a compressed optimizer vector; expand it
@@ -4325,9 +4323,7 @@ class NLSQWrapper(NLSQAdapterBase):
             else quality_flag_from_reduced_chi2(reduced_chi_squared)
         )
 
-        # Build enhanced streaming diagnostics. Batch-statistics enrichment
-        # was removed here: NLSQWrapper no longer constructs a
-        # BatchStatistics instance (it was tracked but never populated).
+        # Build enhanced streaming diagnostics.
         enhanced_streaming_diagnostics = None
         if streaming_diagnostics is not None:
             enhanced_streaming_diagnostics = streaming_diagnostics.copy()

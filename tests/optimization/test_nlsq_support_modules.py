@@ -3,9 +3,8 @@
 * parameter_index_mapper: parameter-group index bookkeeping across the
   per-angle modes (constant / individual), with mutual-exclusion and
   bounds validation.
-* jacobian: jacfwd-based Jacobian statistics, condition number, sensitivity,
-  and gradient-noise estimation (well- vs ill-conditioned QR branch, failure
-  fallbacks).
+* parameter_utils.compute_jacobian_stats: jacfwd-based Jacobian statistics
+  (well- vs ill-conditioned QR branch, failure fallback).
 * memory: system-memory detection, adaptive threshold (argument/env/clamp/
   fallback sources), and the memory-based strategy decision tree.
 """
@@ -18,9 +17,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from xpcsjax.optimization.nlsq import jacobian as jac
 from xpcsjax.optimization.nlsq import memory as mem
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
+from xpcsjax.optimization.nlsq.parameter_utils import compute_jacobian_stats
 
 # ===========================================================================
 # ParameterIndexMapper
@@ -85,7 +84,7 @@ def _linear_residual(x: np.ndarray, a: float, b: float) -> jnp.ndarray:
 
 
 def test_jacobian_stats_well_conditioned() -> None:
-    jtj, col_norms = jac.compute_jacobian_stats(
+    jtj, col_norms = compute_jacobian_stats(
         _linear_residual, np.array([1.0, 2.0, 3.0]), np.array([2.0, 1.0]), 1.0
     )
     assert jtj is not None and col_norms is not None
@@ -98,7 +97,7 @@ def test_jacobian_stats_ill_conditioned_qr_branch() -> None:
     def resid(x: np.ndarray, a: float, b: float) -> jnp.ndarray:
         return jnp.asarray(a) * jnp.asarray(x) + jnp.asarray(b) * 1e-8
 
-    jtj, col_norms = jac.compute_jacobian_stats(
+    jtj, col_norms = compute_jacobian_stats(
         resid, np.array([1.0, 2.0, 3.0]), np.array([1.0, 1.0]), 1.0
     )
     assert jtj is not None  # QR branch still returns a valid J^T J
@@ -110,7 +109,7 @@ def test_jacobian_stats_jax_residual_attr() -> None:
         def jax_residual(self, p: jnp.ndarray) -> jnp.ndarray:
             return p[0] * jnp.ones(3) + p[1]
 
-    jtj, col_norms = jac.compute_jacobian_stats(
+    jtj, col_norms = compute_jacobian_stats(
         cast(Any, _R()), np.array([0.0]), np.array([2.0, 1.0]), 1.0
     )
     assert jtj is not None and jtj.shape == (2, 2)
@@ -120,65 +119,10 @@ def test_jacobian_stats_failure_returns_none() -> None:
     def boom(x: np.ndarray, *p: float) -> jnp.ndarray:
         raise ValueError("residual failure")
 
-    assert jac.compute_jacobian_stats(boom, np.array([1.0]), np.array([1.0]), 1.0) == (
+    assert compute_jacobian_stats(boom, np.array([1.0]), np.array([1.0]), 1.0) == (
         None,
         None,
     )
-
-
-def test_jacobian_condition_number() -> None:
-    cond = jac.compute_jacobian_condition_number(
-        _linear_residual, np.array([1.0, 2.0, 3.0]), np.array([1.0, 1.0])
-    )
-    assert cond is not None and cond >= 1.0
-
-
-def test_jacobian_condition_number_failure() -> None:
-    def boom(x: np.ndarray, *p: float) -> jnp.ndarray:
-        raise RuntimeError("fail")
-
-    assert jac.compute_jacobian_condition_number(boom, np.array([1.0]), np.array([1.0])) is None
-
-
-def test_analyze_parameter_sensitivity() -> None:
-    sens = jac.analyze_parameter_sensitivity(
-        _linear_residual, np.array([1.0, 2.0, 3.0]), np.array([1.0, 1.0]), ["a", "b"]
-    )
-    assert set(sens) == {"a", "b"}
-    assert all(0.0 <= v <= 1.0 for v in sens.values())
-    assert max(sens.values()) == pytest.approx(1.0)  # normalized to max
-
-
-def test_analyze_parameter_sensitivity_zero_gradient() -> None:
-    # Residual unaffected by params -> all column norms zero -> zeros.
-    def constant_resid(x: np.ndarray, a: float, b: float) -> jnp.ndarray:
-        return jnp.asarray(x)
-
-    sens = jac.analyze_parameter_sensitivity(
-        constant_resid, np.array([1.0, 2.0]), np.array([1.0, 1.0]), ["a", "b"]
-    )
-    assert sens == {"a": 0.0, "b": 0.0}
-
-
-def test_analyze_parameter_sensitivity_failure_returns_empty() -> None:
-    def boom(x: np.ndarray, *p: float) -> jnp.ndarray:
-        raise ValueError("fail")
-
-    assert jac.analyze_parameter_sensitivity(boom, np.array([1.0]), np.array([1.0]), ["a"]) == {}
-
-
-def test_estimate_gradient_noise() -> None:
-    noise = jac.estimate_gradient_noise(
-        _linear_residual, np.array([1.0, 2.0, 3.0]), np.array([1.0, 1.0]), n_samples=3
-    )
-    assert noise is not None and noise >= 0.0
-
-
-def test_estimate_gradient_noise_failure() -> None:
-    def boom(x: np.ndarray, *p: float) -> jnp.ndarray:
-        raise ValueError("fail")
-
-    assert jac.estimate_gradient_noise(boom, np.array([1.0]), np.array([1.0])) is None
 
 
 # ===========================================================================

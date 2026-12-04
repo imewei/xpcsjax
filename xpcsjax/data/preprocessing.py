@@ -53,7 +53,7 @@ from typing import Any
 # review, finding B3) — none of these imports can fail in any supported
 # install.
 import numpy as np
-from scipy import signal, stats
+from scipy import signal
 from scipy.ndimage import gaussian_filter, median_filter
 
 from xpcsjax.core.diagonal_correction import apply_diagonal_correction
@@ -492,8 +492,7 @@ class PreprocessingPipeline:
     ) -> dict[str, Any]:
         """Enhanced diagonal correction with multiple statistical methods.
 
-        Uses unified diagonal_correction module with fallback
-        to local implementations for backward compatibility.
+        Delegates to :func:`xpcsjax.core.diagonal_correction.apply_diagonal_correction`.
 
         Goes beyond basic diagonal correction to provide statistical methods
         for improving correlation matrix quality.
@@ -516,12 +515,6 @@ class PreprocessingPipeline:
             c2_exp = np.asarray(c2_exp, dtype=np.float64)
             corrected_data["c2_exp"] = np.asarray(corrected_data["c2_exp"], dtype=np.float64)
 
-        # xpcsjax.core.diagonal_correction is a hard, always-present in-tree
-        # module (2026-09-15 review, finding B3) — the local
-        # _basic_diagonal_correction/_statistical_diagonal_correction/
-        # _interpolation_diagonal_correction fallbacks below are unreachable
-        # from here now; they stay defined for direct test coverage / as a
-        # documented deprecated alternative.
         extra_kwargs = {
             k: v for k, v in config.items() if k not in ("method", "enabled", "backend")
         }
@@ -534,121 +527,6 @@ class PreprocessingPipeline:
             )
 
         return corrected_data
-
-    def _basic_diagonal_correction(self, c2_mat: np.ndarray) -> np.ndarray:
-        """Apply the basic diagonal correction as implemented in xpcs_loader.py.
-
-        .. deprecated::
-            Use :func:`xpcsjax.core.diagonal_correction.apply_diagonal_correction`
-            with method="basic" instead.
-        """
-        size = c2_mat.shape[0]
-        side_band = c2_mat[(np.arange(size - 1), np.arange(1, size))]
-        diag_val = np.zeros(size)
-        diag_val[:-1] += side_band
-        diag_val[1:] += side_band
-        norm = np.ones(size)
-        norm[1:-1] = 2
-        c2_mat = c2_mat.copy()
-        c2_mat[np.diag_indices(size)] = diag_val / norm
-        return c2_mat
-
-    def _statistical_diagonal_correction(
-        self,
-        c2_mat: np.ndarray,
-        config: dict[str, Any],
-    ) -> np.ndarray:
-        """Statistical diagonal correction using robust estimators.
-
-        .. deprecated::
-            Use :func:`xpcsjax.core.diagonal_correction.apply_diagonal_correction`
-            with method="statistical" instead.
-        """
-        c2_corrected = c2_mat.copy()
-        size = c2_mat.shape[0]
-
-        # Parameters
-        window_size = config.get("window_size", 3)
-        if window_size < 1:
-            logger.warning(f"Invalid window_size={window_size} (must be >= 1), using 1")
-            window_size = 1
-        estimator = config.get(
-            "estimator",
-            "median",
-        )  # 'mean', 'median', 'trimmed_mean'
-
-        for i in range(size):
-            # Get window of off-diagonal neighbors
-            neighbors = []
-
-            # Collect neighboring off-diagonal values
-            for offset in range(1, min(window_size + 1, size)):
-                if i - offset >= 0:
-                    neighbors.append(c2_mat[i - offset, i])
-                    neighbors.append(c2_mat[i, i - offset])
-                if i + offset < size:
-                    neighbors.append(c2_mat[i + offset, i])
-                    neighbors.append(c2_mat[i, i + offset])
-
-            if neighbors:
-                neighbors_arr = np.array(neighbors)
-
-                # Apply statistical estimator (NaN-safe: off-diagonal c2 values
-                # can be NaN for failed measurement points)
-                if estimator == "median":
-                    c2_corrected[i, i] = np.nanmedian(neighbors_arr)
-                elif estimator == "mean":
-                    c2_corrected[i, i] = np.nanmean(neighbors_arr)
-                elif estimator == "trimmed_mean":
-                    trim_fraction = config.get("trim_fraction", 0.2)
-                    # Filter NaN before trim_mean (scipy has no NaN-safe variant)
-                    finite_neighbors = neighbors_arr[np.isfinite(neighbors_arr)]
-                    if finite_neighbors.size > 0:
-                        c2_corrected[i, i] = stats.trim_mean(finite_neighbors, trim_fraction)
-                    else:
-                        c2_corrected[i, i] = np.nan
-                else:
-                    logger.warning(f"Unknown estimator: {estimator}, using median")
-                    c2_corrected[i, i] = np.nanmedian(neighbors_arr)
-
-        return c2_corrected
-
-    def _interpolation_diagonal_correction(
-        self,
-        c2_mat: np.ndarray,
-        config: dict[str, Any],
-    ) -> np.ndarray:
-        """Interpolation-based diagonal correction.
-
-        .. deprecated::
-            Use :func:`xpcsjax.core.diagonal_correction.apply_diagonal_correction`
-            with method="interpolation" instead.
-        """
-        c2_corrected = c2_mat.copy()
-        size = c2_mat.shape[0]
-
-        method = config.get("interpolation_method", "linear")  # 'linear', 'cubic'
-
-        for i in range(size):
-            # Get off-diagonal values for interpolation
-            if i > 0 and i < size - 1:
-                # Use neighboring off-diagonal values for interpolation
-                y_points = [c2_mat[i - 1, i], c2_mat[i + 1, i]]
-
-                # Simple linear interpolation (NaN-safe: neighbors may be NaN)
-                if method == "linear":
-                    c2_corrected[i, i] = np.nanmean(y_points)
-                elif method == "cubic" and len(y_points) >= 2:
-                    # For cubic, need more points - fall back to linear
-                    c2_corrected[i, i] = np.nanmean(y_points)
-            elif i == 0:
-                # Use next off-diagonal value
-                c2_corrected[i, i] = c2_mat[0, 1]
-            elif i == size - 1:
-                # Use previous off-diagonal value
-                c2_corrected[i, i] = c2_mat[size - 2, size - 1]
-
-        return c2_corrected
 
     @log_performance(threshold=0.3)
     def _normalize_data(

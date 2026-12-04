@@ -231,9 +231,7 @@ def create_time_integral_matrix(
     # occurs in hot paths (time grids are always 1000+ points), and for
     # correctness the trapezoidal result [0.0] is the correct starting cumsum,
     # the unified path is used unconditionally.
-    trap_avg = 0.5 * (time_dependent_array[:-1] + time_dependent_array[1:])
-    cumsum_trap = jnp.cumsum(trap_avg)
-    cumsum = jnp.concatenate([jnp.array([0.0], dtype=time_dependent_array.dtype), cumsum_trap])
+    cumsum = trapezoid_cumsum(time_dependent_array)
 
     # Step 2: Create the pairwise integral matrix.
     #
@@ -309,4 +307,3 @@ from xpcsjax.core.diagonal_correction import (  # noqa: E402
 _calculate_diffusion_coefficient_impl_jax = calculate_diffusion_coefficient
 _calculate_shear_rate_impl_jax = calculate_shear_rate
 _create_time_integral_matrix_impl_jax = create_time_integral_matrix
-_trapezoid_cumsum = trapezoid_cumsum

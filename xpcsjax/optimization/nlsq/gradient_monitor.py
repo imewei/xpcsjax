@@ -1,7 +1,8 @@
 """Gradient Collapse Monitor for Anti-Degeneracy Defense.
 
 This module provides runtime detection of gradient collapse (physical params
-losing gradient signal) with automatic response actions.
+losing gradient signal). It is strictly diagnostic: the configured response
+mode is recorded and logged, and nothing acts on it.
 
 Part of the Anti-Degeneracy Defense System.
 
@@ -14,12 +15,12 @@ Detection Mechanism::
         - Gradient collapse detected
         - Physical params are losing signal to per-angle params
 
-Response Actions
-----------------
+Response Modes (recorded in diagnostics only)
+---------------------------------------------
 - "warn": Log warning only
-- "hierarchical": Switch to hierarchical optimization mode
-- "reset": Reset per-angle params to mean values
-- "abort": Abort optimization and return best params so far
+- "hierarchical": Intended: switch to hierarchical optimization mode
+- "reset": Intended: reset per-angle params to mean values
+- "abort": Intended: abort optimization and return best params so far
 """
 
 from __future__ import annotations
@@ -80,10 +81,6 @@ class GradientMonitorConfig:
         - "hierarchical": Switch to hierarchical optimization
         - "reset": Reset per-angle params to mean
         - "abort": Abort and return best params
-    reset_per_angle_to_mean : bool
-        When resetting, reset per-angle to mean values. Default True.
-    lambda_multiplier_on_collapse : float
-        Multiply regularization λ by this on collapse. Default 10.0.
     check_interval : int
         Check every N iterations. Default 1 (every iteration).
     """
@@ -92,8 +89,6 @@ class GradientMonitorConfig:
     ratio_threshold: float = 0.01
     consecutive_triggers: int = 5
     response_mode: Literal["warn", "hierarchical", "reset", "abort"] = "hierarchical"
-    reset_per_angle_to_mean: bool = True
-    lambda_multiplier_on_collapse: float = 10.0
     check_interval: int = 1
     # NEW (Dec 2025): Watch specific parameter indices for gradient collapse
     # For laminar_flow: index 2*n_phi + 3 is gamma_dot_t0
@@ -121,10 +116,6 @@ class GradientMonitorConfig:
             response_mode=cast(
                 Literal["warn", "hierarchical", "reset", "abort"],
                 config_dict.get("response", "hierarchical"),
-            ),
-            reset_per_angle_to_mean=bool(config_dict.get("reset_per_angle_to_mean", True)),
-            lambda_multiplier_on_collapse=safe_float(
-                config_dict.get("lambda_multiplier_on_collapse"), 10.0
             ),
             check_interval=safe_int(config_dict.get("check_interval"), 1),
             watch_parameters=watch_parameters,
@@ -198,8 +189,7 @@ class GradientCollapseMonitor:
     ...     gradients = compute_gradients(params)
     ...     status = monitor.check(gradients, iter)
     ...     if status == "COLLAPSE_DETECTED":
-    ...         response = monitor.get_response()
-    ...         # Take action based on response
+    ...         break  # take action (the solver wiring only logs it)
     """
 
     # Maximum history entries to prevent memory leaks
@@ -405,62 +395,6 @@ class GradientCollapseMonitor:
             return "WARNING"
 
         return "OK"
-
-    def get_response(self) -> dict | None:
-        """Get response action after collapse detection.
-
-        Returns
-        -------
-        dict or None
-            Response action dictionary, or None if no collapse.
-        """
-        if not self.collapse_detected:
-            return None
-
-        return {
-            "mode": self.config.response_mode,
-            "reset_per_angle": self.config.reset_per_angle_to_mean,
-            "lambda_multiplier": self.config.lambda_multiplier_on_collapse,
-            "best_params": self.best_params,
-            "best_loss": self.best_loss,
-            "history": list(self.history)[-10:],  # Last 10 entries
-            "collapse_events": self.collapse_events,
-        }
-
-    def compute_reset_params(self, params: np.ndarray, n_phi: int) -> np.ndarray:
-        """Compute parameters with per-angle values reset to mean.
-
-        Parameters
-        ----------
-        params : np.ndarray
-            Current parameter vector.
-        n_phi : int
-            Number of phi angles.
-
-        Returns
-        -------
-        np.ndarray
-            Parameters with per-angle values reset.
-        """
-        reset_params = params.copy()
-
-        # Assuming per-angle layout: [contrast_0..n_phi, offset_0..n_phi, physical...]
-        if len(self.per_angle_indices) >= 2:
-            # Reset contrast to mean
-            contrast_indices = self.per_angle_indices[:n_phi]
-            contrast_mean = np.nanmean(params[contrast_indices])
-            reset_params[contrast_indices] = contrast_mean
-
-            # Reset offset to mean
-            offset_indices = self.per_angle_indices[n_phi : 2 * n_phi]
-            offset_mean = np.nanmean(params[offset_indices])
-            reset_params[offset_indices] = offset_mean
-
-            logger.info(
-                f"Reset per-angle params: contrast={contrast_mean:.4f}, offset={offset_mean:.4f}"
-            )
-
-        return reset_params
 
     def reset(self) -> None:
         """Reset monitor state for new optimization run."""

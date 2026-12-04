@@ -266,13 +266,13 @@ jobs:
     name: Test (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: lint
     runs-on: ${{ matrix.os }}
-    # Per-job hard cap. GitHub-hosted runners default to 360 min; observed
-    # matrix-job durations range 23-41 min on a healthy run, so 120 leaves
-    # headroom for the runner-cancel retry below (~2x worst-case healthy run).
-    # An explicit cap turns any GitHub-side cancellation into a deterministic
-    # timeout instead of an opaque "The operation was canceled." with no test
-    # outcome.
-    timeout-minutes: 120
+    # Per-job hard cap. GitHub-hosted runners default to 360 min. With the
+    # ~3,900-test suite, healthy runs take 53-90 min, and macos-latest py3.12
+    # needs over 120 min (cancelled at 98% by the old 120-min cap on both of
+    # main's last push runs). 180 leaves headroom for that job. An explicit cap
+    # turns any GitHub-side cancellation into a deterministic timeout instead of
+    # an opaque "The operation was canceled." with no test outcome.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:

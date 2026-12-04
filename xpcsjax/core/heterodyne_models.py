@@ -296,7 +296,3 @@ class TwoComponentModel(HeterodyneModelBase):
         from xpcsjax.core.heterodyne_physics_kernel import _fraction
 
         return _fraction(jnp.asarray(t), params[9], params[10], params[11], params[12])
-
-
-# Default model instance
-DEFAULT_MODEL = TwoComponentModel()

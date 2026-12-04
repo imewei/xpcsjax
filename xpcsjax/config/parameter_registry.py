@@ -15,16 +15,11 @@ eliminating the prior 8x duplication of parameter definitions.
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
 
 from xpcsjax.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    pass
 
 # T055: Module-level logger for parameter registry
 logger = get_logger(__name__)
@@ -773,48 +768,6 @@ class ParameterRegistry:
             Total parameter count
         """
         return len(self.get_all_param_names(analysis_mode, n_angles, include_scaling))
-
-    def validate_param_values(
-        self,
-        values: dict[str, float] | list[float],
-        analysis_mode: AnalysisMode,
-        n_angles: int = 1,
-        include_scaling: bool = True,
-    ) -> None:
-        """Validate parameter values against bounds.
-
-        Parameters
-        ----------
-        values : dict or list
-            Parameter values (dict of name->value or list in order)
-        analysis_mode : str
-            Analysis mode
-        n_angles : int
-            Number of angles
-        include_scaling : bool
-            Include per-angle scaling parameters
-
-        Raises
-        ------
-        ValueError
-            If any value is out of bounds
-        """
-        names = self.get_all_param_names(analysis_mode, n_angles, include_scaling)
-
-        if isinstance(values, dict):
-            for name, value in values.items():
-                if name not in names:
-                    continue  # Skip unknown parameters
-                lb, ub = self.get_bounds(name)
-                if math.isnan(value) or value < lb or value > ub:
-                    raise ValueError(f"Parameter {name}={value} out of bounds [{lb}, {ub}]")
-        else:
-            if len(values) != len(names):
-                raise ValueError(f"Expected {len(names)} values, got {len(values)}")
-            for name, value in zip(names, values, strict=True):
-                lb, ub = self.get_bounds(name)
-                if math.isnan(value) or value < lb or value > ub:
-                    raise ValueError(f"Parameter {name}={value} out of bounds [{lb}, {ub}]")
 
     def expand_initial_values(
         self,

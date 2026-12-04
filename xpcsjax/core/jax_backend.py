@@ -39,7 +39,7 @@ Relationship to ``xpcsjax.core.physics_nlsq``:
 import threading
 from collections import OrderedDict
 from functools import partial
-from typing import Any, cast
+from typing import Any
 
 # jax>=0.8.2 is an unconditional hard dependency (pyproject.toml) imported
 # before this module by xpcsjax/__init__.py, so the ImportError fallback this
@@ -67,7 +67,7 @@ from xpcsjax.core.physics_utils import (
 from xpcsjax.core.physics_utils import (
     trapezoid_cumsum as _trapezoid_cumsum,
 )
-from xpcsjax.utils.logging import get_logger, log_performance
+from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -252,12 +252,10 @@ def reset_cache_stats() -> None:
         }
 
 
-# jax is an unconditional hard dependency (pyproject.toml); these two flags are
-# kept as a compat shim for external readers (e.g. xpcsjax.data.*) for one
-# release rather than always-True/False constants computed from removed
-# JAX_AVAILABLE/NUMPY_GRADIENTS_AVAILABLE internals.
+# jax is an unconditional hard dependency (pyproject.toml); this flag is kept as
+# a compat shim for readers such as xpcsjax.data.* rather than a constant
+# computed from removed JAX_AVAILABLE internals.
 jax_available = True
-numpy_gradients_available = False
 
 
 def _nearest_grid_index(time_grid: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
@@ -1262,229 +1260,6 @@ hessian_chi2 = jit(
     hessian(compute_chi_squared, argnums=0), static_argnums=(6, 7, 10)
 )  # Hessian of chi-squared
 
-# Module-level vmapped functions — created once to avoid per-call re-tracing.
-# params_batch axis 0 is batched; all other args are broadcast unchanged.
-_vmap_g2_scaled = vmap(
-    compute_g2_scaled,
-    in_axes=(0, None, None, None, None, None, None, None, None),
-)
-_vmap_chi_squared = vmap(
-    compute_chi_squared,
-    in_axes=(0, None, None, None, None, None, None, None, None, None, None),
-)
-
-
-# Vectorized versions for batch computation
-@log_performance(threshold=0.1)
-def vectorized_g2_computation(
-    params_batch: jnp.ndarray,
-    t1: jnp.ndarray,
-    t2: jnp.ndarray,
-    phi: jnp.ndarray,
-    q: float,
-    L: float,
-    contrast: float,
-    offset: float,
-    dt: float | None = None,
-) -> jnp.ndarray:
-    """Vectorized g2 computation for multiple parameter sets.
-
-    Uses JAX vmap for efficient parallel computation.
-
-    Parameters
-    ----------
-    params_batch : jnp.ndarray
-        Batch of parameter arrays, shape ``(n_batch, n_params)``.
-    t1, t2 : jnp.ndarray
-        Time arrays for correlation calculation.
-    phi : jnp.ndarray
-        Scattering angles [degrees].
-    q : float
-        Wavevector magnitude [Å⁻¹].
-    L : float
-        Sample-detector distance (stator_rotor_gap) [Å].
-    contrast : float
-        Contrast parameter.
-    offset : float
-        Baseline offset.
-    dt : float, optional
-        Time step from configuration [seconds]. Must be provided for correct
-        physics; None raises ``ValueError``.
-
-    Returns
-    -------
-    jnp.ndarray
-        Stacked g2 results, one per parameter set in ``params_batch``.
-
-    Raises
-    ------
-    ValueError
-        If ``dt`` is None — physics factors are dt-dependent.
-    """
-    # dt is REQUIRED for correct physics factors; there is no safe default frame
-    # rate. Raise on a Python-level None before vmap tracing rather than silently
-    # substituting a value that yields physically wrong batch results.
-    if dt is None:
-        raise ValueError(
-            "dt must be provided explicitly (seconds) for batch g2/chi-squared "
-            "computation; physics factors are dt-dependent."
-        )
-    dt_value = dt
-
-    # JAX vectorized version — use module-level vmapped function to avoid re-tracing
-    return _vmap_g2_scaled(params_batch, t1, t2, phi, q, L, contrast, offset, dt_value)
-
-
-@log_performance(threshold=0.05)
-def batch_chi_squared(
-    params_batch: jnp.ndarray,
-    data: jnp.ndarray,
-    sigma: jnp.ndarray,
-    t1: jnp.ndarray,
-    t2: jnp.ndarray,
-    phi: jnp.ndarray,
-    q: float,
-    L: float,
-    contrast: float,
-    offset: float,
-    dt: float | None = None,
-) -> jnp.ndarray:
-    """Compute chi-squared for multiple parameter sets efficiently.
-
-    Parameters
-    ----------
-    params_batch : jnp.ndarray
-        Batch of parameter arrays, shape ``(n_batch, n_params)``.
-    data : jnp.ndarray
-        Experimental g2 data.
-    sigma : jnp.ndarray
-        Uncertainty in data.
-    t1, t2 : jnp.ndarray
-        Time arrays for correlation calculation.
-    phi : jnp.ndarray
-        Scattering angles [degrees].
-    q : float
-        Wavevector magnitude [Å⁻¹].
-    L : float
-        Sample-detector distance (stator_rotor_gap) [Å].
-    contrast : float
-        Contrast parameter.
-    offset : float
-        Baseline offset.
-    dt : float, optional
-        Time step from configuration [seconds]. Must be provided for correct
-        physics; None raises ``ValueError``.
-
-    Returns
-    -------
-    jnp.ndarray
-        Chi-squared value per parameter set in ``params_batch``.
-
-    Raises
-    ------
-    ValueError
-        If ``dt`` is None — physics factors are dt-dependent.
-    """
-    # dt is REQUIRED for correct physics factors; there is no safe default frame
-    # rate. Raise on a Python-level None before vmap tracing rather than silently
-    # substituting a value that yields physically wrong batch results.
-    if dt is None:
-        raise ValueError(
-            "dt must be provided explicitly (seconds) for batch g2/chi-squared "
-            "computation; physics factors are dt-dependent."
-        )
-    dt_value = dt
-
-    # JAX vectorized version — use module-level vmapped function to avoid re-tracing
-    return jnp.asarray(
-        _vmap_chi_squared(
-            params_batch,
-            data,
-            sigma,
-            t1,
-            t2,
-            phi,
-            q,
-            L,
-            contrast,
-            offset,
-            dt_value,
-        )
-    )
-
-
-# Utility functions for optimization
-def validate_backend() -> dict[str, Any]:
-    """Validate computational backends with comprehensive diagnostics."""
-    results: dict[str, Any] = {
-        "jax_available": jax_available,
-        "numpy_gradients_available": numpy_gradients_available,
-        "gradient_support": False,
-        "hessian_support": False,
-        "backend_type": "jax_native",
-        "performance_estimate": "optimal (1x)",
-        "recommendations": cast(list[str], []),
-        "test_results": cast(dict[str, str], {}),
-    }
-
-    # Test basic computation
-    try:
-        test_params = jnp.array([100.0, 0.0, 10.0])
-        test_t1 = jnp.array([0.0, 0.001, 0.002])
-        test_t2 = jnp.array([0.0, 0.001, 0.002])
-        test_q = 0.01
-        test_dt = 0.001
-
-        # Test forward computation
-        compute_g1_diffusion(test_params, test_t1, test_t2, test_q, test_dt)
-        cast(dict[str, str], results["test_results"])["forward_computation"] = "success"
-
-        # Test gradient computation
-        try:
-            # jacobian, not grad: compute_g1_diffusion returns a matrix, and
-            # jax.grad is scalar-output only (mirrors the gradient_g2 production path).
-            grad_func = jacobian(compute_g1_diffusion, argnums=0)
-            grad_func(test_params, test_t1, test_t2, test_q, test_dt)
-            results["gradient_support"] = True
-            cast(dict[str, str], results["test_results"])["gradient_computation"] = "success"
-
-        except ImportError as e:
-            cast(dict[str, str], results["test_results"])["gradient_computation"] = (
-                f"failed: {str(e)}"
-            )
-            logger.warning(f"Gradient computation not available: {e}")
-        except Exception as e:
-            cast(dict[str, str], results["test_results"])["gradient_computation"] = (
-                f"error: {str(e)}"
-            )
-            logger.error(f"Gradient computation failed: {e}")
-
-        # Test hessian computation
-        try:
-            hess_func = hessian(compute_g1_diffusion, argnums=0)
-            hess_func(test_params, test_t1, test_t2, test_q, test_dt)
-            results["hessian_support"] = True
-            cast(dict[str, str], results["test_results"])["hessian_computation"] = "success"
-
-        except ImportError as e:
-            cast(dict[str, str], results["test_results"])["hessian_computation"] = (
-                f"failed: {str(e)}"
-            )
-            logger.warning(f"Hessian computation not available: {e}")
-        except Exception as e:
-            cast(dict[str, str], results["test_results"])["hessian_computation"] = (
-                f"error: {str(e)}"
-            )
-            logger.error(f"Hessian computation failed: {e}")
-
-        logger.info(f"Backend validation completed: {results['backend_type']} mode")
-
-    except Exception as e:
-        logger.error(f"Basic computation test failed: {e}")
-        cast(dict[str, str], results["test_results"])["forward_computation"] = f"failed: {str(e)}"
-
-    return results
-
 
 def get_device_info() -> dict[str, Any]:
     """Get comprehensive device and backend information."""
@@ -1510,41 +1285,9 @@ def get_device_info() -> dict[str, Any]:
         }
 
 
-def get_performance_summary() -> dict[str, Any]:
-    """Get performance summary and recommendations."""
-    return {
-        "backend_type": "jax_native",
-        "jax_available": jax_available,
-        "numpy_gradients_available": numpy_gradients_available,
-        "performance_multiplier": "1x",
-        "recommendations": _get_performance_recommendations(),
-    }
-
-
-def _get_performance_recommendations() -> list[str]:
-    """Get performance optimization recommendations."""
-    recommendations = []
-
-    # P2-R7-04: This is a CPU-only package — no GPU/TPU detection.
-    # Report CPU device count for parallel processing hints only.
-    try:
-        import jax
-
-        devices = jax.devices("cpu")
-        if len(devices) > 1:
-            recommendations.append(
-                f"[INFO] {len(devices)} CPU devices available for parallel processing",
-            )
-    except Exception:
-        logger.debug("Device inspection failed; proceeding without device hints")
-
-    return recommendations
-
-
 # Export main functions
 __all__ = [
     "jax_available",
-    "numpy_gradients_available",
     "compute_g1_diffusion",
     "compute_g1_shear",
     "compute_g1_total",
@@ -1554,9 +1297,5 @@ __all__ = [
     "hessian_g2",
     "gradient_chi2",
     "hessian_chi2",
-    "vectorized_g2_computation",
-    "batch_chi_squared",
-    "validate_backend",
     "get_device_info",
-    "get_performance_summary",  # New performance monitoring
 ]

@@ -14,8 +14,6 @@ Shared utilities used by the NLSQ meshgrid path:
 - ``compute_velocity_rate``: v(t) = v0·t^β + v_offset
 
 ``safe_exp`` is re-exported from ``math_primitives`` (canonical, clip 700).
-``safe_sinc`` here intentionally differs from the homodyne Taylor-expansion
-version; see ``math_primitives`` module docstring.
 """
 
 from __future__ import annotations
@@ -74,9 +72,8 @@ def smooth_abs(x: jnp.ndarray, eps: float = 1e-12) -> jnp.ndarray:
 
     Notes
     -----
-    Although named ``safe_exp`` is canonical elsewhere, this is a heterodyne-
-    specific gradient-safe primitive. The bias is the price paid for a finite
-    gradient at the origin.
+    A heterodyne-specific gradient-safe primitive. The ``eps`` bias is the
+    price paid for a finite gradient at the origin.
     """
     return jnp.sqrt(x**2 + eps)
 
@@ -257,27 +254,3 @@ def compute_velocity_rate(
     t_safe = jnp.where(t > 1e-10, t, 1e-10)
     t_power = jnp.where(t > 0, jnp.power(t_safe, beta), 0.0)
     return v0 * t_power + v_offset
-
-
-@jax.jit
-def safe_sinc(x: jnp.ndarray) -> jnp.ndarray:
-    """Evaluate the unnormalized sinc ``sin(x) / x``, safe at ``x = 0``.
-
-    Returns ``1.0`` at ``x = 0`` (the mathematical limit). This intentionally
-    differs from the homodyne Taylor-expansion variant; see the
-    ``math_primitives`` module docstring.
-
-    Parameters
-    ----------
-    x : jnp.ndarray
-        Input array in radians (unnormalized).
-
-    Returns
-    -------
-    jnp.ndarray
-        ``sin(x) / x`` with ``sinc(0) = 1``.
-    """
-    x = jnp.asarray(x)
-    x_safe = jnp.where(jnp.abs(x) > 1e-10, x, 1.0)
-    result = jnp.sin(x_safe) / x_safe
-    return jnp.where(jnp.abs(x) > 1e-10, result, 1.0)
