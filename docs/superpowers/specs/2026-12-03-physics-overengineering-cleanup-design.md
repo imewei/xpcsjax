@@ -121,10 +121,10 @@ Implemented natively, one commit per task, on `chore/physics-overengineering-cle
 | 6 (A7) duplicate diagonal code | `49a0461` | done, +18/-257 |
 | 7 (A8) trapezoid reuse | `338e229` | done, +1/-3; matrix and gradient bit-identical (n=1, 2, 1000, mixed scale) |
 
-Net (everything except `graphify-out/` and the spec/plan; includes `pyproject.toml` and `docs/source`): 36 files, +106/-2018 lines. Gates: `make verify` 3961 passed, `make test-full-local` 3964 passed (forced golden compare, goldens unregenerated), `uv run mypy xpcsjax` clean, `make docs` zero warnings. The `F` seen on `bfb1ef3` did not recur.
+Net (everything except `graphify-out/` and the spec/plan; includes `pyproject.toml` and `docs/source`): 38 files, +129/-2157 lines. Gates: `make verify` 3961 passed, `make test-full-local` 3964 passed (forced golden compare, goldens unregenerated), `uv run mypy xpcsjax` clean, `make docs` zero warnings. The `F` seen on `bfb1ef3` did not recur.
 
 Rulings: Task 3 and Task 5 also removed a stray blank line (formatting); Task 2 kept `docs/source/development/testing.rst:119` unchanged (its example test file survives); Task 4's docstring example keeps the `if` and replaces its body with a `break`.
 
 Review (Codex implementation, Agy plan parity): both CLEAN. Fixed: Codex docstring nit (`490e791`). Not changed: Agy's `numpy_gradients_available` dead-code claim (the source comment marks it a deliberate one-release compat shim).
 
-Deferred, for a maintainer call (Tier B follow-ups): `GradientMonitorConfig.reset_per_angle_to_mean` and `lambda_multiplier_on_collapse` are now write-only config fields; `NLSQNumericalError` has no raiser left; `numpy_gradients_available`/`get_device_info` (B10).
+Follow-ups after review (PR #136): tidy commit `7a7cae2` (unused alias, empty `TYPE_CHECKING` blocks, three stale docstrings) and `f863ba3` (resolved the items first deferred: dead `batch_statistics` branch in `wrapper.py`, write-only `GradientMonitorConfig.reset_per_angle_to_mean`/`lambda_multiplier_on_collapse`, `NLSQNumericalError`, `numpy_gradients_available`). Still open: B10 `jax_backend.get_device_info`.
