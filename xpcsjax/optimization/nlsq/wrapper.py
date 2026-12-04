@@ -119,6 +119,7 @@ import logging
 from xpcsjax.utils.logging import get_logger
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.adapter_base import (
     PER_ANGLE_SCALING_REMOVED_MSG,
@@ -1274,11 +1275,9 @@ class NLSQWrapper(NLSQAdapterBase):
         scaling_mapper: Any = None
         scaling_plan: Any = None
         if per_angle_scaling and analysis_mode == AnalysisMode.LAMINAR_FLOW and n_phi_unique >= 1:
-            _ad_cfg6: dict[str, Any] = {}
-            if config is not None and hasattr(config, "config"):
-                _ad_cfg6 = ((config.config.get("optimization") or {}).get("nlsq") or {}).get(
-                    "anti_degeneracy", {}
-                )
+            _ad_cfg6 = (
+                dict_section(nlsq_settings, "anti_degeneracy") if hasattr(config, "config") else {}
+            )
             _mode_token = _ad_cfg6.get("per_angle_mode", "auto")
             _thresh = _ad_cfg6.get("constant_scaling_threshold", DEFAULT_CONSTANT_SCALING_THRESHOLD)
             resolved_per_angle_mode = resolve_per_angle_mode(_mode_token, n_phi_unique, _thresh)
@@ -2603,7 +2602,7 @@ class NLSQWrapper(NLSQAdapterBase):
         strat_config: dict[str, Any] = {}
         if config is not None and hasattr(config, "config"):
             opt_config = config.config.get("optimization") or {}
-            strat_config = opt_config.get("stratification", {})
+            strat_config = dict_section(opt_config, "stratification")
         enabled = strat_config.get("enabled", "auto")
         max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
         if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
@@ -2684,7 +2683,7 @@ class NLSQWrapper(NLSQAdapterBase):
         strat_config = {}
         if config is not None and hasattr(config, "config"):
             opt_config = config.config.get("optimization") or {}
-            strat_config = opt_config.get("stratification", {})
+            strat_config = dict_section(opt_config, "stratification")
 
         # Configuration defaults (matching YAML template)
         target_chunk_size = strat_config.get("target_chunk_size", 100_000)
@@ -3435,7 +3434,7 @@ class NLSQWrapper(NLSQAdapterBase):
         # Sequential-specific config. Default raised 0.5 -> 0.8 (CR-6): at 0.5,
         # up to half the angles could be unconverged while the overall result was
         # still stamped "converged". 0.8 requires a clear majority to converge.
-        seq_config = opt_config.get("sequential", {})
+        seq_config = dict_section(opt_config, "sequential")
         min_success_rate = seq_config.get("min_success_rate", 0.8)
         weighting = seq_config.get("weighting", "inverse_variance")
 

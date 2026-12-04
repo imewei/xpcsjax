@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.exceptions import NLSQTimeAxisError
 from xpcsjax.optimization.nlsq.data_prep import same_time_axis
 from xpcsjax.optimization.nlsq.memory import (
@@ -252,7 +253,7 @@ def run_stratified_ls_route(
     n_angles_check = len(np.unique(stratified_data.phi_flat))
     if per_angle_scaling and config is not None and hasattr(config, "config"):
         nlsq_cfg = (config.config.get("optimization") or {}).get("nlsq") or {}
-        ad_cfg = nlsq_cfg.get("anti_degeneracy", {})
+        ad_cfg = dict_section(nlsq_cfg, "anti_degeneracy")
         # Static-pinned resolver owner (spec Seam 1): same numeric outcome
         # as the former inline auto/constant ladder for laminar, but static
         # fits always route on the dense individual count so a static
@@ -360,7 +361,7 @@ def run_stratified_ls_route(
     memory_threshold_gb: float | None = None  # Will be computed adaptively
 
     if config is not None and hasattr(config, "config"):
-        strat_config = (config.config.get("optimization") or {}).get("stratification", {})
+        strat_config = dict_section(dict_section(config.config, "optimization"), "stratification")
         target_chunk_size = strat_config.get("target_chunk_size", 100_000)
 
         # Extract streaming configuration

@@ -363,7 +363,7 @@ def fit_nlsq_jax(
         nlsq_dict = (config_dict.get("optimization") or {}).get("nlsq") or {}
 
         # CMA-ES has highest priority (for multi-scale problems)
-        cmaes_dict = nlsq_dict.get("cmaes", {})
+        cmaes_dict = dict_section(nlsq_dict, "cmaes")
         if cmaes_dict.get("enable", False):
             if HAS_CMAES:
                 logger.info("CMA-ES enabled, delegating to fit_nlsq_cmaes")
@@ -382,7 +382,7 @@ def fit_nlsq_jax(
             )
 
         # Multi-start is second priority
-        multi_start_dict = nlsq_dict.get("multi_start", {})
+        multi_start_dict = dict_section(nlsq_dict, "multi_start")
         if multi_start_dict.get("enable", False):
             if HAS_MULTISTART:
                 logger.info("Multi-start enabled, delegating to fit_nlsq_multistart")
@@ -1587,7 +1587,7 @@ def fit_nlsq_multistart(
 
     # Extract multi-start config
     nlsq_dict = (config.config.get("optimization") or {}).get("nlsq") or {}
-    multi_start_dict = nlsq_dict.get("multi_start", {})
+    multi_start_dict = dict_section(nlsq_dict, "multi_start")
 
     if not multi_start_dict.get("enable", False):
         raise ValueError(
@@ -1913,7 +1913,7 @@ def fit_nlsq_cmaes(
 
     # Extract CMA-ES config
     nlsq_dict = (config.config.get("optimization") or {}).get("nlsq") or {}
-    cmaes_dict = nlsq_dict.get("cmaes", {})
+    cmaes_dict = dict_section(nlsq_dict, "cmaes")
 
     if not cmaes_dict.get("enable", False):
         raise ValueError(
@@ -1979,7 +1979,7 @@ def fit_nlsq_cmaes(
         if not wrapper.should_use_cmaes(bounds, nlsq_config.cmaes_scale_threshold):
             # Scale ratio too low for CMA-ES, check fallback options
             # Fall back to multi-start if enabled and available, otherwise local optimization
-            multi_start_dict = nlsq_dict.get("multi_start", {})
+            multi_start_dict = dict_section(nlsq_dict, "multi_start")
             if multi_start_dict.get("enable", False) and HAS_MULTISTART:
                 logger.info(
                     f"[CMA-ES] Scale ratio < {nlsq_config.cmaes_scale_threshold}, "

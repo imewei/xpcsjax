@@ -8,6 +8,7 @@ import pytest
 from tests.optimization.test_fixed_parameters_integration import _config, _synthetic_data
 from tests.optimization.test_homodyne_covariance_contract import _force_strategy
 from xpcsjax.config import ConfigManager
+from xpcsjax.optimization.nlsq import fit_nlsq
 from xpcsjax.optimization.nlsq.core import _is_nlsq_diagnostics_enabled, fit_nlsq_jax
 
 _NULL_SECTIONS = [
@@ -35,3 +36,34 @@ def test_out_of_core_fit_tolerates_null_sections(monkeypatch, extra):
     res = fit_nlsq_jax(data, cm, use_adapter=False)
     assert res.recovery_actions == ["out_of_core_delegation"]
     assert np.all(np.isfinite(np.asarray(res.parameters)))
+
+
+@pytest.mark.parametrize(
+    "optimization",
+    [
+        {"nlsq": {"cmaes": None}},
+        {"nlsq": {"multi_start": None}},
+        {"nlsq": {"anti_degeneracy": None}},
+        {"stratification": None},
+        {"stratification": {"force_sequential_fallback": True}, "sequential": None},
+    ],
+)
+def test_public_fit_treats_blank_optional_sections_as_absent(optimization):
+    data = _synthetic_data("laminar_flow")
+    config = ConfigManager(config_override=_config(extra_top={"optimization": optimization}))
+    result = fit_nlsq(data, config)
+    assert result.convergence_status != "failed"
+
+
+@pytest.mark.parametrize("key", ["stratification", "anti_degeneracy"])
+def test_stratified_route_tolerates_blank_sections(monkeypatch, key):
+    from xpcsjax.optimization.nlsq import wrapper
+
+    monkeypatch.setattr(wrapper, "STRATIFIED_LS_MIN_POINTS", 1)
+    monkeypatch.setattr(wrapper, "should_use_stratification", lambda **kwargs: (True, "forced"))
+    optimization = (
+        {"stratification": None} if key == "stratification" else {"nlsq": {"anti_degeneracy": None}}
+    )
+    config = ConfigManager(config_override=_config(extra_top={"optimization": optimization}))
+    result = fit_nlsq(_synthetic_data("laminar_flow"), config)
+    assert result.recovery_actions == ["stratified_least_squares_method"]
