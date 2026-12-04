@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 import h5py
 import numpy as np
 
-from xpcsjax.utils.hdf5_keys import aps_old_c2_keys
 from xpcsjax.utils.logging import get_logger, log_performance
 
 if TYPE_CHECKING:
@@ -212,11 +211,11 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
 
         # Load correlation data from exchange/C2T_all
         c2t_group = f["exchange/C2T_all"]
-        # APS old format: bare-integer keys must pair with dqlist/dphilist by
-        # position. h5py lists keys alphabetically (not creation order) unless
-        # track_order=True, so "1","10","2" is wrong; sort digit keys numerically.
-        # The APS-U path uses sorted() because it has zero-padded keys.
-        c2_keys = aps_old_c2_keys(c2t_group.keys())
+        # APS old format: keys are in HDF5 creation order, which IS the correct
+        # positional order matching dqlist/dphilist indices. Do NOT sort — integer
+        # keys like "1","2","10" sort lexicographically wrong. The APS-U path uses
+        # sorted() because it has zero-padded keys (c2_00001, c2_00002, …).
+        c2_keys = list(c2t_group.keys())
         if not c2_keys:
             raise ValueError(
                 f"APS old-format HDF5 file contains no correlation matrices "

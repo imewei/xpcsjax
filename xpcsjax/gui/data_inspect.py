@@ -9,7 +9,6 @@ import h5py
 import numpy as np
 
 from xpcsjax.gui.views.raster import rasterize
-from xpcsjax.utils.hdf5_keys import aps_old_c2_keys
 
 
 @dataclass(frozen=True)
@@ -42,12 +41,12 @@ def read_hdf5_metadata(path: str | Path) -> list[DatasetInfo]:
 # ``c2_half + c2_half.T`` with the diagonal halved, mirroring
 # ``xpcsjax/data/xpcs_loader.py::_reconstruct_full_matrix`` (verified at
 # xpcs_loader.py:1283/1356-1357, :1553/1578-1580, :1695-1708). ``key_order`` matches
-# the loader: APS-old orders digit keys numerically, APS-U sorts them.
+# the loader: APS-old iterates keys in HDF5 creation order, APS-U sorts them.
 _C2_PREVIEW_LAYOUTS: dict[str, dict] = {
     "aps_old": {
         "group": "exchange/C2T_all",
         "key_order": "creation",
-    },  # integer keys, numeric order
+    },  # integer keys, creation order
     "aps_u": {
         "group": "xpcs/twotime/correlation_map",
         "key_order": "sorted",
@@ -98,11 +97,7 @@ def read_c2_preview(
             grp = f.get(layout["group"])
             if not isinstance(grp, h5py.Group) or len(grp) == 0:
                 return None  # C₂ group absent/empty → preview unavailable
-            keys = (
-                sorted(grp.keys())
-                if layout["key_order"] == "sorted"
-                else aps_old_c2_keys(grp.keys())
-            )
+            keys = sorted(grp.keys()) if layout["key_order"] == "sorted" else list(grp.keys())
             half_dset = grp[keys[max(0, min(int(phi_index), len(keys) - 1))]]
             if not isinstance(half_dset, h5py.Dataset):
                 return None  # malformed: a nested Group where a 2-D dataset is expected
