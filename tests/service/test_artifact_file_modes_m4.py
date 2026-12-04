@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from collections.abc import Iterator
 
 import numpy as np
 import pytest
 
 from xpcsjax.optimization.nlsq.results import OptimizationResult
+
+# Windows has no umask: stat() reports 0o666 for every writable file, so the
+# POSIX mode bits asserted here cannot hold there.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX umask file modes")
 
 
 @pytest.fixture
