@@ -32,7 +32,7 @@ from xpcsjax.core.physics_utils import create_time_integral_matrix, safe_sinc
 
 
 class TestMeshgridCacheCollision:
-    """After BUG1 fix the hash key includes interior quartile samples."""
+    """Distinct input coordinates must produce distinct cached grids."""
 
     def setup_method(self) -> None:
         clear_meshgrid_cache()
@@ -67,6 +67,14 @@ class TestMeshgridCacheCollision:
         g1, _ = get_cached_meshgrid(t_uniform, t_uniform)
         g2, _ = get_cached_meshgrid(t_nonuniform, t_nonuniform)
         assert not jnp.allclose(g1, g2)
+
+    def test_difference_between_quartiles_changes_grid(self) -> None:
+        time = jnp.arange(8, dtype=jnp.float64)
+        shifted = time.at[1].set(1.75)
+        get_cached_meshgrid(time, time)
+        t1, t2 = get_cached_meshgrid(shifted, shifted)
+        assert jnp.array_equal(t1[:, 0], shifted)
+        assert jnp.array_equal(t2[0, :], shifted)
 
 
 # ---------------------------------------------------------------------------

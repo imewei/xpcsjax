@@ -48,6 +48,7 @@ from typing import Any, cast
 # actually shipped) was unreachable dead code. Removed; JAX is unconditional.
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import grad, hessian, jacobian, jit, vmap
 
 from xpcsjax.core.physics_utils import (
@@ -71,7 +72,7 @@ from xpcsjax.utils.logging import get_logger, log_performance
 logger = get_logger(__name__)
 
 # Meshgrid cache for repeated computations with same time arrays
-# Key: (t1_hash, t2_hash) where hash includes shape, dtype, and content digest
+# Key: (t1_key, t2_key), each with shape, dtype and exact coordinate bytes.
 # Value: (t1_grid, t2_grid) JAX arrays
 # Performance Optimization (Spec 001 - FR-002): LRU eviction for better cache utilization
 _meshgrid_cache: OrderedDict[tuple, tuple] = OrderedDict()
@@ -94,50 +95,12 @@ _cache_stats: dict[str, int] = {
 }
 
 
-# Define exception types for array hash key computation
-# JAX raises ConcretizationTypeError when accessing traced values inside JIT
-_jax_tracer_exceptions: list[type[Exception]] = [
-    TypeError,
-    jax.errors.ConcretizationTypeError,  # type: ignore[attr-defined,unused-ignore]
-    jax.errors.TracerArrayConversionError,  # type: ignore[attr-defined,unused-ignore]
-]
-# UnexpectedTracerError is raised by np.asarray() on traced values in
-# newer JAX versions — add it when available.
-_unexpected = getattr(jax.errors, "UnexpectedTracerError", None)
-if _unexpected is not None:
-    _jax_tracer_exceptions.append(_unexpected)
-_ARRAY_HASH_EXCEPTIONS: tuple[type[Exception], ...] = tuple(_jax_tracer_exceptions)
-
-
 def _get_array_hash_key(arr: "jnp.ndarray") -> tuple | None:
-    """Create a hashable key from array properties.
-
-    Uses (length, quartile samples, dtype_str) to detect both endpoint
-    differences and interior spacing differences (e.g. non-uniform grids).
-    Sampling quartile points keeps the cost to ≤3 element accesses while
-    making same-endpoint / different-interior collisions astronomically rare.
-
-    Returns None if the array is a traced abstract value (inside JIT context).
-    ``float(arr[i])`` raises ConcretizationTypeError on traced arrays, which
-    is caught by ``_ARRAY_HASH_EXCEPTIONS``.  ``np.asarray`` is deliberately
-    avoided here because it raises ``UnexpectedTracerError`` which is a
-    side-effect rather than a clean value-access error.
-    """
-    try:
-        n = int(arr.shape[0])
-        if n == 0:
-            # Empty array: no endpoints to sample — skip caching (sentinel None)
-            return None
-        if n <= 4:
-            # Short arrays: include every element to guarantee uniqueness
-            interior: tuple = tuple(float(arr[i]) for i in range(1, n - 1))
-        else:
-            # Sample quartile points to distinguish non-uniform spacing
-            interior = (float(arr[n // 4]), float(arr[n // 2]), float(arr[3 * n // 4]))
-        return (n, float(arr[0]), interior, float(arr[n - 1]), str(arr.dtype))
-    except _ARRAY_HASH_EXCEPTIONS:
-        # Inside JIT tracing — concrete values unavailable
+    """Key eager time axes by every coordinate, and bypass the cache under JIT."""
+    if isinstance(arr, jax.core.Tracer) or arr.size == 0:
         return None
+    values = np.asarray(arr)
+    return values.shape, values.dtype, values.tobytes()
 
 
 def get_cached_meshgrid(t1: "jnp.ndarray", t2: "jnp.ndarray") -> tuple:
@@ -191,7 +154,7 @@ def get_cached_meshgrid(t1: "jnp.ndarray", t2: "jnp.ndarray") -> tuple:
 
     # Try to create cache key - may fail inside JIT context
     t1_key = _get_array_hash_key(t1)
-    t2_key = _get_array_hash_key(t2)
+    t2_key = t1_key if t2 is t1 else _get_array_hash_key(t2)
 
     # If inside JIT context, skip caching and create meshgrid directly
     if t1_key is None or t2_key is None:
