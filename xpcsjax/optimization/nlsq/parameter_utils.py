@@ -1091,10 +1091,13 @@ def compute_quantile_per_angle_scaling(
         t1_mesh, t2_mesh = np.meshgrid(t1_grid, t2_grid, indexing="ij")
         t1_per_angle = t1_mesh.ravel()
         t2_per_angle = t2_mesh.ravel()
+        # Duplicate phi rows share one sorted-unique slot, so the flats follow the
+        # g2 ROWS (len(phi_grid)), not the unique-angle count.
+        n_rows = len(phi_grid)
         phi_flat = np.repeat(phi_grid, n_t1 * n_t2)
-        t1_flat = np.tile(t1_per_angle, n_phi)
-        t2_flat = np.tile(t2_per_angle, n_phi)
-        g2_flat = g2_cube.reshape(n_phi, n_t1 * n_t2).ravel()
+        t1_flat = np.tile(t1_per_angle, n_rows)
+        t2_flat = np.tile(t2_per_angle, n_rows)
+        g2_flat = g2_cube.reshape(n_rows, n_t1 * n_t2).ravel()
 
     # The chunked format rebuilds rows in chunk order, which a mask would not follow.
     if observed is not None and (
