@@ -81,10 +81,6 @@ class GradientMonitorConfig:
         - "hierarchical": Switch to hierarchical optimization
         - "reset": Reset per-angle params to mean
         - "abort": Abort and return best params
-    reset_per_angle_to_mean : bool
-        When resetting, reset per-angle to mean values. Default True.
-    lambda_multiplier_on_collapse : float
-        Multiply regularization λ by this on collapse. Default 10.0.
     check_interval : int
         Check every N iterations. Default 1 (every iteration).
     """
@@ -93,8 +89,6 @@ class GradientMonitorConfig:
     ratio_threshold: float = 0.01
     consecutive_triggers: int = 5
     response_mode: Literal["warn", "hierarchical", "reset", "abort"] = "hierarchical"
-    reset_per_angle_to_mean: bool = True
-    lambda_multiplier_on_collapse: float = 10.0
     check_interval: int = 1
     # NEW (Dec 2025): Watch specific parameter indices for gradient collapse
     # For laminar_flow: index 2*n_phi + 3 is gamma_dot_t0
@@ -122,10 +116,6 @@ class GradientMonitorConfig:
             response_mode=cast(
                 Literal["warn", "hierarchical", "reset", "abort"],
                 config_dict.get("response", "hierarchical"),
-            ),
-            reset_per_angle_to_mean=bool(config_dict.get("reset_per_angle_to_mean", True)),
-            lambda_multiplier_on_collapse=safe_float(
-                config_dict.get("lambda_multiplier_on_collapse"), 10.0
             ),
             check_interval=safe_int(config_dict.get("check_interval"), 1),
             watch_parameters=watch_parameters,

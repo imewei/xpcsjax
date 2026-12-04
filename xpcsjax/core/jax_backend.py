@@ -252,12 +252,10 @@ def reset_cache_stats() -> None:
         }
 
 
-# jax is an unconditional hard dependency (pyproject.toml); these two flags are
-# kept as a compat shim for external readers (e.g. xpcsjax.data.*) for one
-# release rather than always-True/False constants computed from removed
-# JAX_AVAILABLE/NUMPY_GRADIENTS_AVAILABLE internals.
+# jax is an unconditional hard dependency (pyproject.toml); this flag is kept as
+# a compat shim for readers such as xpcsjax.data.* rather than a constant
+# computed from removed JAX_AVAILABLE internals.
 jax_available = True
-numpy_gradients_available = False
 
 
 def _nearest_grid_index(time_grid: jnp.ndarray, t: jnp.ndarray) -> jnp.ndarray:
@@ -1290,7 +1288,6 @@ def get_device_info() -> dict[str, Any]:
 # Export main functions
 __all__ = [
     "jax_available",
-    "numpy_gradients_available",
     "compute_g1_diffusion",
     "compute_g1_shear",
     "compute_g1_total",

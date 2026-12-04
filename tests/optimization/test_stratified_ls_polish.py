@@ -13,7 +13,7 @@ import pytest
 from nlsq import LeastSquares
 
 from tests.optimization import test_observed_row_count as observed
-from xpcsjax.optimization.exceptions import NLSQNumericalError
+from xpcsjax.optimization.exceptions import NLSQOptimizationError
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
     _MAX_POLISH_RESTARTS,
     _polish_early_stop,
@@ -103,7 +103,7 @@ def test_an_ordinary_restart_error_keeps_the_first_result(error, caplog):
     assert "Polish restart failed" in caplog.text
 
 
-@pytest.mark.parametrize("error", [NLSQNumericalError("nan"), MemoryError()])
+@pytest.mark.parametrize("error", [NLSQOptimizationError("nan"), MemoryError()])
 def test_a_typed_restart_failure_propagates(error):
     with pytest.raises(type(error)):
         _polish_early_stop(_ls(error), {}, _solve(3, 100.0), _FTOL, _LOG)
@@ -161,7 +161,7 @@ def test_a_rejected_restart_after_a_kept_one_returns_the_kept_solve_whole():
     assert "jac" not in first and "fun" not in first
 
 
-@pytest.mark.parametrize("error", [NLSQNumericalError("nan"), MemoryError()])
+@pytest.mark.parametrize("error", [NLSQOptimizationError("nan"), MemoryError()])
 def test_a_typed_error_on_a_later_restart_propagates(error):
     with pytest.raises(type(error)):
         _polish_early_stop(_ls(_solve(3, 50.0), error), {}, _solve(3, 100.0), _FTOL, _LOG)

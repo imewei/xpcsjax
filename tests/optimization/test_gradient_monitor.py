@@ -33,7 +33,6 @@ def test_config_from_dict_full() -> None:
             "ratio_threshold": 0.05,
             "consecutive_triggers": 2,
             "response": "abort",
-            "lambda_multiplier_on_collapse": 5.0,
             "watch_parameters": [3, 4],
             "watch_threshold": 1e-6,
         }

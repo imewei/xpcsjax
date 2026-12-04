@@ -2307,9 +2307,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Extract streaming diagnostics
         streaming_diagnostics = None
-        if "batch_statistics" in info:
-            streaming_diagnostics = info["batch_statistics"]
-        elif "streaming_diagnostics" in info:
+        if "streaming_diagnostics" in info:
             streaming_diagnostics = info["streaming_diagnostics"]
 
         # Phase 5: averaged/constant solve a compressed optimizer vector; expand it
