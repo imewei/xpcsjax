@@ -198,8 +198,7 @@ class GradientCollapseMonitor:
     ...     gradients = compute_gradients(params)
     ...     status = monitor.check(gradients, iter)
     ...     if status == "COLLAPSE_DETECTED":
-    ...         response = monitor.get_response()
-    ...         # Take action based on response
+    ...         break  # take action (the solver wiring only logs it)
     """
 
     # Maximum history entries to prevent memory leaks
@@ -405,62 +404,6 @@ class GradientCollapseMonitor:
             return "WARNING"
 
         return "OK"
-
-    def get_response(self) -> dict | None:
-        """Get response action after collapse detection.
-
-        Returns
-        -------
-        dict or None
-            Response action dictionary, or None if no collapse.
-        """
-        if not self.collapse_detected:
-            return None
-
-        return {
-            "mode": self.config.response_mode,
-            "reset_per_angle": self.config.reset_per_angle_to_mean,
-            "lambda_multiplier": self.config.lambda_multiplier_on_collapse,
-            "best_params": self.best_params,
-            "best_loss": self.best_loss,
-            "history": list(self.history)[-10:],  # Last 10 entries
-            "collapse_events": self.collapse_events,
-        }
-
-    def compute_reset_params(self, params: np.ndarray, n_phi: int) -> np.ndarray:
-        """Compute parameters with per-angle values reset to mean.
-
-        Parameters
-        ----------
-        params : np.ndarray
-            Current parameter vector.
-        n_phi : int
-            Number of phi angles.
-
-        Returns
-        -------
-        np.ndarray
-            Parameters with per-angle values reset.
-        """
-        reset_params = params.copy()
-
-        # Assuming per-angle layout: [contrast_0..n_phi, offset_0..n_phi, physical...]
-        if len(self.per_angle_indices) >= 2:
-            # Reset contrast to mean
-            contrast_indices = self.per_angle_indices[:n_phi]
-            contrast_mean = np.nanmean(params[contrast_indices])
-            reset_params[contrast_indices] = contrast_mean
-
-            # Reset offset to mean
-            offset_indices = self.per_angle_indices[n_phi : 2 * n_phi]
-            offset_mean = np.nanmean(params[offset_indices])
-            reset_params[offset_indices] = offset_mean
-
-            logger.info(
-                f"Reset per-angle params: contrast={contrast_mean:.4f}, offset={offset_mean:.4f}"
-            )
-
-        return reset_params
 
     def reset(self) -> None:
         """Reset monitor state for new optimization run."""
