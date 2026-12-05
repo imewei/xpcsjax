@@ -6,6 +6,7 @@ import sys
 import types
 
 import numpy as np
+import pytest
 
 import xpcsjax.optimization.nlsq.heterodyne_multistart as hm
 from xpcsjax.optimization.nlsq.heterodyne_multistart import build_multistart_config
@@ -368,3 +369,36 @@ def test_multistart_candidates_receive_distinct_initial_values(monkeypatch):
     assert seen_initial_values[:3] == candidate_starts
     assert seen_initial_values[3] == candidate_starts[1]
     assert len({tuple(v) for v in seen_initial_values[:3]}) == 3
+
+
+@pytest.mark.parametrize("bad", [10**400, float("nan"), float("inf"), "oops"])
+def test_dispatch_unrepresentable_multistart_options_use_defaults(monkeypatch, bad):
+    """Public ``fit_nlsq`` routing: bad YAML numerics must not raise or reach the solver as NaN."""
+    import xpcsjax.optimization.nlsq as nlsq_pkg
+
+    _install_model_stub(monkeypatch)
+    called = {}
+
+    def _fake_multistart(model, c2, phi, nlsq_cfg, weights, ms_cfg):
+        called["ms_cfg"] = ms_cfg
+        return _StubResult([1.0], 0.1)
+
+    monkeypatch.setattr(
+        "xpcsjax.optimization.nlsq.heterodyne_multistart.fit_nlsq_multistart_heterodyne",
+        _fake_multistart,
+    )
+    ms = {
+        "enable": True,
+        "screen_keep_fraction": bad,
+        "refinement_ftol": bad,
+        "degeneracy_threshold": bad,
+    }
+    cfg = _CfgMgr({"analysis_mode": "two_component", "optimization": {"nlsq": {"multi_start": ms}}})
+    data = {"c2_exp": np.ones((1, 4, 4)), "phi_angles_list": np.array([0.0])}
+    nlsq_pkg.fit_nlsq(data, cfg)
+    got = called["ms_cfg"]
+    assert (got.screen_keep_fraction, got.refinement_ftol, got.degeneracy_threshold) == (
+        0.5,
+        1e-12,
+        0.1,
+    )

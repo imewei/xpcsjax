@@ -215,3 +215,26 @@ class NLSQResult:
             lines.append(f"  Wall time: {self.wall_time_seconds:.2f} s")
 
         return "\n".join(lines)
+
+
+def is_budget_stop(result: Any) -> bool:
+    """Return True for a finite candidate the backend stopped on its evaluation budget.
+
+    ``convergence_reason == "max_iter"`` is set by the adapter layer only when the backend
+    itself reported ``success=False`` with status 0. The candidate is usable (finite
+    parameters and cost) but not certified converged, so callers keep it instead of
+    retrying the same budget through another backend.
+    """
+    if (
+        result is None
+        or getattr(result, "success", True)
+        or result.convergence_reason != "max_iter"
+    ):
+        return False
+    params = getattr(result, "parameters", None)
+    cost = getattr(result, "final_cost", None)
+    return (
+        params is not None
+        and bool(np.all(np.isfinite(np.asarray(params, dtype=np.float64))))
+        and (cost is None or bool(np.isfinite(cost)))
+    )

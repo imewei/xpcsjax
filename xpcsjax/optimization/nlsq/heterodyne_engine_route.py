@@ -457,13 +457,14 @@ def fit_two_component_via_engine(
     # must not be silently dropped — route those fits to fit_nlsq_multi_phi (which
     # applies weights in its solve) via the caller's best-effort fallback.
     # A non-positive or non-finite weight is a mask, never a uniform rescale; and
-    # ``atol=0`` so a 0 / 1e-9 mask is not mistaken for uniform weights.
+    # Uniformity and unit weight are EXACT comparisons: a tolerance would silently drop a
+    # small real weight difference (e.g. 1 + 5e-6) that the weighted solver would apply.
     if (
         weights is not None
         and weights.size
         and not (
             bool(np.all(np.isfinite(weights) & (weights > 0)))
-            and np.allclose(weights, weights.flat[0], atol=0.0)
+            and bool(np.all(weights == weights.flat[0]))
         )
     ):
         raise EngineRouteDeclined(
@@ -478,7 +479,7 @@ def fit_two_component_via_engine(
     if (
         weights is not None
         and weights.size
-        and not np.isclose(float(weights.flat[0]), 1.0)
+        and float(weights.flat[0]) != 1.0
         and str(getattr(config, "loss", "linear")) != "linear"
     ):
         raise EngineRouteDeclined(
@@ -727,19 +728,21 @@ def fit_two_component_via_engine(
         covariance, n_total_params, held=res.metadata.get("held_mask")
     )
 
-    convergence_status: ConvergenceStatus = "converged" if res.success else "failed"
-    # Derive quality_flag from reduced_chi_squared when the solve actually
-    # succeeded, else hard-"poor" — mirrors
-    # heterodyne_result_builder.py::build_hybrid_streaming_result exactly
-    # (its own `if success: classify_quality_flag(...) else: "poor"` gate).
-    # A numerically-converged solve that lands on a poor solution (high
-    # reduced chi2) must not be reported as "good", but neither should a
-    # solve that outright failed (res.success is False) be graded on chi2
-    # alone — chi2 can look deceptively low mid-failure.
+    # A backend evaluation-budget stop (``convergence_reason == "max_iter"``) that left a
+    # finite fit is reported as ``max_iter`` and graded on its real chi^2, exactly as
+    # ``build_hybrid_streaming_result`` does; any other failure stays ``failed``/"poor".
     from xpcsjax.optimization.nlsq.validation import classify_quality_flag
 
+    hit_budget = (
+        not res.success
+        and getattr(res, "convergence_reason", "") == "max_iter"
+        and bool(np.isfinite(reduced_chi2))
+    )
+    convergence_status: ConvergenceStatus = (
+        "converged" if res.success else "max_iter" if hit_budget else "failed"
+    )
     quality_flag: QualityFlag = (
-        classify_quality_flag(reduced_chi2=reduced_chi2) if res.success else "poor"
+        classify_quality_flag(reduced_chi2=reduced_chi2) if res.success or hit_budget else "poor"
     )
 
     # ``n_physics``: mirror production EXACTLY. The constant path

@@ -37,6 +37,7 @@ from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+from xpcsjax.optimization.nlsq.heterodyne_results import is_budget_stop
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
 from xpcsjax.optimization.nlsq.results import (
     ConvergenceStatus,
@@ -268,7 +269,7 @@ def _fit_joint_constant_multi_phi(
                 bounds=(physics_lower, physics_upper),
                 config=joint_config,
             )
-            if not nlsq_result.success:
+            if not nlsq_result.success and not is_budget_stop(nlsq_result):
                 raise RuntimeError(
                     f"Constant-mode adapter returned success=False: {nlsq_result.message}"
                 )
@@ -424,7 +425,15 @@ def _fit_joint_constant_multi_phi(
     # auto-skip), leaving the pre-escape verdict untouched.
     if escape_kept_success is not None:
         solve_success = bool(escape_kept_success)
-    convergence_status: ConvergenceStatus = "converged" if solve_success else "failed"
+    budget_kept = (
+        not solve_success
+        and (escape_kept_success is None or str(global_escape_tag).endswith("_warmstart_kept"))
+        and not floor_reverted
+        and is_budget_stop(nlsq_result)
+    )
+    convergence_status: ConvergenceStatus = (
+        "converged" if solve_success else "max_iter" if budget_kept else "failed"
+    )
     quality_flag: QualityFlag = "good" if solve_success else "marginal"
     if np.isnan(reduced_chi2) and n_valid != int(final_residual.size):
         quality_flag = "unknown"  # masked down to no data dof: nothing to grade

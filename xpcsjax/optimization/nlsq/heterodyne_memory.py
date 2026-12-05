@@ -19,6 +19,7 @@ Strategy decision tree:
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from enum import Enum
@@ -189,7 +190,10 @@ def _get_memory_threshold(memory_fraction: float, *, concurrency: int | None = N
     env_val = os.environ.get(MEMORY_FRACTION_ENV_VAR)
     if env_val is not None:
         try:
-            memory_fraction = float(env_val)
+            parsed = float(env_val)
+            if not math.isfinite(parsed):
+                raise ValueError(env_val)
+            memory_fraction = parsed
         except ValueError:
             logger.warning(
                 "Invalid %s=%r, using default=%.2f",

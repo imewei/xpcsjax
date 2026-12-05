@@ -10,6 +10,7 @@ Unified entry point for NLSQ optimization with:
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -27,9 +28,13 @@ from xpcsjax.core.heterodyne_jax_backend import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, ResolvedPerAngleMode
+from xpcsjax.optimization.nlsq.heterodyne_config import (
+    NLSQConfig,
+    ResolvedPerAngleMode,
+    regularization_strength_error,
+)
 from xpcsjax.optimization.nlsq.heterodyne_constant_mode import _decompose_chi2_per_angle
-from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
+from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
@@ -88,12 +93,19 @@ _WARM_START_PROBE_NOISE_PATTERNS = (
 class _WarmStartProbeNoiseFilter(logging.Filter):
     """Drop the known expected sub-solver failure records of a warm-start probe.
 
-    Returns ``False`` (drop) only for records whose message contains one of
-    :data:`_WARM_START_PROBE_NOISE_PATTERNS`; every other record passes through,
-    so unexpected failures during the probe stay visible.
+    Returns ``False`` (drop) only for records emitted by the probe's own thread whose
+    message contains one of :data:`_WARM_START_PROBE_NOISE_PATTERNS`; every other
+    record passes through, so unexpected failures during the probe, and the same
+    messages from an unrelated fit on another thread, stay visible.
     """
 
+    def __init__(self, owner_thread: int | None = None) -> None:
+        super().__init__()
+        self._owner_thread = threading.get_ident() if owner_thread is None else owner_thread
+
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.thread != self._owner_thread:
+            return True
         try:
             message = record.getMessage()
         except Exception:
@@ -115,7 +127,7 @@ def _quiet_warm_start_probe_logging() -> Iterator[None]:
     """
     names = set(_WARM_START_PROBE_NOISE_LOGGERS)
     names.update(n for n in logging.root.manager.loggerDict if n.startswith("nlsq"))
-    noise_filter = _WarmStartProbeNoiseFilter()
+    noise_filter = _WarmStartProbeNoiseFilter(threading.get_ident())
     loggers = [logging.getLogger(name) for name in names]
     for lg in loggers:
         lg.addFilter(noise_filter)
@@ -176,10 +188,14 @@ def _post_solve_covariance_l4(joint_result: NLSQResult, config: NLSQConfig) -> d
 
     - finite condition number when the covariance is well-formed,
     - ``+inf`` when the covariance is singular,
-    - ``nan`` when no covariance is available.
+    - ``nan`` when no covariance is available (missing, non-finite, or flagged as a
+      placeholder): unknown is never reported as collapse.
 
-    Triggering rule: ``collapse_detected = (cov_cond >= threshold)`` with
-    ``cov_cond == +inf`` always treated as collapse.
+    Triggering rule: ``collapse_detected = (cov_cond >= cond_threshold)`` with
+    ``cov_cond == +inf`` always treated as collapse. ``gradient_ratio_threshold`` is the
+    monitor's fractional gradient ratio (default 0.01); a value in ``(0, 1)`` is translated
+    to the reciprocal condition-number threshold, while a value ``>= 1`` keeps its legacy
+    meaning as a condition-number threshold.
 
     Returns the legacy block keys (``collapse_detected``, ``max_gradient_ratio``,
     ``trigger_count``, ``scope``, ``ratio_threshold_configured``,
@@ -187,7 +203,13 @@ def _post_solve_covariance_l4(joint_result: NLSQResult, config: NLSQConfig) -> d
     ``computation_method``). The caller is responsible for tagging
     ``mechanism="post_solve_fallback"``.
     """
-    if joint_result.covariance is not None:
+    _placeholder = bool((joint_result.metadata or {}).get("covariance_is_placeholder", False))
+    _cov_known = (
+        joint_result.covariance is not None
+        and not _placeholder
+        and bool(np.all(np.isfinite(np.asarray(joint_result.covariance, dtype=np.float64))))
+    )
+    if _cov_known:
         try:
             _cov_for_cond = np.asarray(joint_result.covariance, dtype=np.float64)
             _sv = np.linalg.svd(_cov_for_cond, compute_uv=False)
@@ -199,7 +221,8 @@ def _post_solve_covariance_l4(joint_result: NLSQResult, config: NLSQConfig) -> d
     else:
         max_gradient_ratio = float("nan")
 
-    _threshold = float(config.gradient_ratio_threshold)
+    _ratio_threshold = float(config.gradient_ratio_threshold)
+    _threshold = 1.0 / _ratio_threshold if 0.0 < _ratio_threshold < 1.0 else _ratio_threshold
     _collapse = (
         np.isfinite(max_gradient_ratio) and max_gradient_ratio >= _threshold
     ) or max_gradient_ratio == float("inf")
@@ -592,6 +615,16 @@ def _fit_nlsq_jax_varying(
     if config is None:
         config = NLSQConfig()
 
+    # A single-angle fit holds contrast and offset, so with every physics parameter fixed
+    # or excluded there is nothing to optimize; say so before any global search or solve.
+    if model.param_manager.n_varying == 0:
+        raise ValueError(
+            "fixed_parameters/active_parameters/equal min and max bounds leave nothing "
+            "left to optimize: every physics parameter is fixed or excluded, and a "
+            "single-angle fit also holds contrast and offset. Free at least one physics "
+            "parameter."
+        )
+
     logger.info("=" * 60)
     logger.info("NLSQ OPTIMIZATION")
     logger.info("=" * 60)
@@ -617,6 +650,39 @@ def _fit_nlsq_jax_varying(
     # Local optimization
     # ------------------------------------------------------------------
     return _fit_local(model, c2_data, phi_angle, config, weights, use_nlsq_library, angle_idx)
+
+
+def _scaling_vectors_for_angles(
+    model: HeterodyneModel, n_phi: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-angle ``(contrast, offset)`` vectors of length ``n_phi`` for a sequential fit.
+
+    A model built from configuration carries one scalar pair that every angle shares; it is
+    repeated here without touching ``model.scaling``. Any other length than 1 or ``n_phi`` is
+    ambiguous, so it raises before a solve starts instead of failing at the second angle.
+    """
+    out = []
+    for name in ("contrast", "offset"):
+        arr = np.asarray(getattr(model.scaling, name), dtype=np.float64).reshape(-1)
+        if arr.size == 1:
+            arr = np.repeat(arr, n_phi)
+        elif arr.size != n_phi:
+            raise ValueError(
+                f"model.scaling.{name} has {arr.size} values for {n_phi} angles; "
+                "it must hold one shared value or one per angle"
+            )
+        out.append(arr)
+    return out[0], out[1]
+
+
+def _scaling_for_angle(model: HeterodyneModel, angle_idx: int) -> tuple[float, float]:
+    """``(contrast, offset)`` for one angle, sharing a singleton scalar pair across angles."""
+    contrast = np.asarray(model.scaling.contrast, dtype=np.float64).reshape(-1)
+    offset = np.asarray(model.scaling.offset, dtype=np.float64).reshape(-1)
+    return (
+        float(contrast[angle_idx if contrast.size > 1 else 0]),
+        float(offset[angle_idx if offset.size > 1 else 0]),
+    )
 
 
 def _aggregate_individual_results(
@@ -678,12 +744,7 @@ def _aggregate_individual_results(
         [np.asarray(r.parameters, dtype=np.float64)[:n_physics] for r in per_angle_results]
     )
     physics_mean = physics_per_angle.mean(axis=0)
-    contrast_per_angle = np.asarray(
-        [float(model.scaling.contrast[i]) for i in range(n_phi)], dtype=np.float64
-    )
-    offset_per_angle = np.asarray(
-        [float(model.scaling.offset[i]) for i in range(n_phi)], dtype=np.float64
-    )
+    contrast_per_angle, offset_per_angle = _scaling_vectors_for_angles(model, n_phi)
     aggregated_params = np.concatenate([physics_mean, contrast_per_angle, offset_per_angle])
 
     # ------------------------------------------------------------------
@@ -722,7 +783,9 @@ def _aggregate_individual_results(
             )
             if weights is not None:
                 w_i = weights[i] if weights.ndim == 3 else weights
-                residual = residual * np.sqrt(np.asarray(w_i, dtype=np.float64))
+                from xpcsjax.optimization.nlsq.heterodyne_data_prep import sqrt_mask_weights
+
+                residual = residual * sqrt_mask_weights(w_i)
             n_matrix = residual.shape[0]
             # Match the kernel / joint-path convention (n_per_angle =
             # (N-1)*(N-2)): exclude the diagonal AND the t=0 boundary row/col.
@@ -937,6 +1000,15 @@ def log_enable_escape_hint(result: Any, config: Any) -> None:
     )
 
 
+def _check_regularization_strength(config: NLSQConfig) -> None:
+    """Reject a non-finite or negative ``group_variance_lambda`` while L3 is on (zero is valid)."""
+    if config.regularization_mode == "none":
+        return
+    error = regularization_strength_error(config.group_variance_lambda)
+    if error:
+        raise ValueError(f"{error} when regularization_mode={config.regularization_mode!r}")
+
+
 def fit_nlsq_multi_phi(
     model: HeterodyneModel,
     c2_data: np.ndarray,
@@ -1075,6 +1147,7 @@ def fit_nlsq_multi_phi(
         # ``constant``) run their own ``[physics | scaling]`` global search.
         # Keeping the table explicit makes the threshold semantics testable in
         # isolation — see tests/optimization/test_heterodyne_modes.py.
+        _check_regularization_strength(config)
         effective_mode = _resolve_effective_mode(config, len(phi_angles))
         if effective_mode == "constant" and model.param_manager.n_varying == 0:
             raise ValueError(
@@ -1202,6 +1275,7 @@ def fit_nlsq_multi_phi(
     # ------------------------------------------------------------------
     # Sequential per-angle fitting (warm-start chain)
     # ------------------------------------------------------------------
+    _scaling_vectors_for_angles(model, len(phi_angles))  # reject a mismatch before any solve
     t_seq_start = time.perf_counter()
     per_angle_results: list[NLSQResult] = []
     for i, phi in enumerate(phi_angles):
@@ -1547,27 +1621,18 @@ def _fit_joint_averaged_multi_phi(
         )
         regularizer = AdaptiveRegularizer(reg_config, n_phi=n_phi, n_params=len(x0))
         n_penalty_rows = len(regularizer.group_indices)
-        sqrt_lambda = float(np.sqrt(float(regularizer.lambda_value)))
 
         # ``sqrt_lambda`` is captured by reference so the diagnostic value
         # is still tied to the configured lambda; the penalty contribution
         # itself is degenerate-zero by construction (see comment above).
-        _sqrt_lambda_capture = sqrt_lambda
         _n_penalty_rows_capture = n_penalty_rows
 
         def joint_residual_fn(x: np.ndarray) -> Any:  # type: ignore[return-value]
             r = base_residual_fn(x)
-            # In averaged mode each "group" has a single scaling scalar, so
-            # std = 0 → penalty contribution is exactly zero. We still emit
-            # K rows of zeros so the augmented residual length is
-            # ``n_data + K`` (the K-row contract). The optimizer therefore
-            # sees the same objective ``||r_data||²``; this is the correct
-            # degenerate-CV behaviour for the averaged scaling layout.
-            # ``_sqrt_lambda_capture`` is read to keep it in the closure
-            # (Pyright unused-variable suppression).
-            penalty_rows = jnp.zeros(_n_penalty_rows_capture, dtype=jnp.float64) * jnp.float64(
-                _sqrt_lambda_capture
-            )
+            # In averaged mode each "group" has a single scaling scalar, so std = 0 and the
+            # penalty is exactly zero whatever lambda is. K rows of zeros keep the augmented
+            # length ``n_data + K`` without multiplying by sqrt(lambda).
+            penalty_rows = jnp.zeros(_n_penalty_rows_capture, dtype=jnp.float64)
             return jnp.concatenate([r, penalty_rows])
     else:
         joint_residual_fn = base_residual_fn  # type: ignore[assignment]
@@ -1610,7 +1675,7 @@ def _fit_joint_averaged_multi_phi(
                 config=joint_config,
                 callback=_l4_callback,
             )
-            if not joint_result.success:
+            if not joint_result.success and not is_budget_stop(joint_result):
                 raise RuntimeError(f"Joint adapter returned success=False: {joint_result.message}")
             # Adapter succeeded → the returned result IS the monitored run.
             used_monitored_backend = True
@@ -1796,7 +1861,17 @@ def _fit_joint_averaged_multi_phi(
     # pre-escape verdict untouched.
     if escape_kept_success is not None:
         solve_success = bool(escape_kept_success)
-    convergence_status: ConvergenceStatus = "converged" if solve_success else "failed"
+    # The original solver candidate, kept as-is (no floor revert, no escape), that only ran
+    # out of evaluations is reported as ``max_iter`` rather than ``failed``.
+    budget_kept = (
+        not solve_success
+        and (escape_kept_success is None or str(global_escape_tag).endswith("_warmstart_kept"))
+        and not floor_reverted
+        and is_budget_stop(joint_result)
+    )
+    convergence_status: ConvergenceStatus = (
+        "converged" if solve_success else "max_iter" if budget_kept else "failed"
+    )
     quality_flag: QualityFlag = "good" if solve_success else "marginal"
     if np.isnan(reduced_chi2) and n_valid != int(data_only_residual.size):
         quality_flag = "unknown"  # masked down to no data dof: nothing to grade
@@ -2075,7 +2150,9 @@ def _cmaes_keep_best_over_seeds(
     for seed in seeds:
         res = run_one_seed(int(seed))
         if getattr(res, "success", False) and res.parameters is not None:
-            ssr = data_ssr(np.asarray(res.parameters, dtype=np.float64))
+            ssr = float(data_ssr(np.asarray(res.parameters, dtype=np.float64)))
+            if not np.isfinite(ssr):  # NaN would defeat every ``<`` below
+                ssr = float("inf")
         else:
             ssr = float("inf")
         # Strict ``<`` ⇒ earlier seed wins ties; first iteration always seeds best.
@@ -2203,9 +2280,9 @@ def _fit_joint_cmaes_multi_phi(
         # cleanly — ``np.asarray`` on a tracer raises TracerArrayConversionError.
         joint_residual_fn = prob.joint_residual_fn
 
-        def model_func(_x: np.ndarray, *params: Any) -> Any:
+        def model_func(x: np.ndarray, *params: Any) -> Any:
             x_vec = jnp.stack(params).astype(jnp.float64)
-            return joint_residual_fn(x_vec)  # type: ignore[arg-type]
+            return _rows_at(joint_residual_fn(x_vec), x)  # type: ignore[arg-type]
 
         rdim = int(np.asarray(joint_residual_fn(x_warm)).size)
 
@@ -2297,6 +2374,7 @@ def _fit_joint_cmaes_multi_phi(
         )
 
         _kept_result_success: bool | None = None
+        _kept_budget_stop = False
         if cres.success and _escape_keeps_candidate(ssr_warm=ssr_warm, ssr_cand=cmaes_ssr):
             x_final, escape = x_cmaes, "cmaes"
             # ``cres.success`` is True when EITHER the CMA-ES global search
@@ -2331,6 +2409,7 @@ def _fit_joint_cmaes_multi_phi(
             # NaN-covariance-on-escape contract pinned by
             # test_global_escape_contract.py) is unchanged.
             _kept_result_success = bool(warm.success)
+            _kept_budget_stop = warm.convergence_status == "max_iter"
 
         logger.info(
             "Joint CMA-ES escape: warm SSR=%.6e, cmaes SSR=%.6e → kept %s (%.1fs total)",
@@ -2350,6 +2429,7 @@ def _fit_joint_cmaes_multi_phi(
             weights,
             global_escape=escape,
             kept_result_success=_kept_result_success,
+            kept_budget_stop=_kept_budget_stop,
         )
     # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
     except Exception as exc:
@@ -2428,6 +2508,8 @@ def _fit_joint_multistart(
             sampling_strategy="latin_hypercube",
             n_workers=1,
             use_screening=False,
+            enable_progress_bar=int(getattr(config, "verbose", 1)) > 0,
+            verbose=int(getattr(config, "verbose", 1)),
         )
 
         def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
@@ -2488,6 +2570,7 @@ def _fit_joint_multistart(
         ssr_default = _data_ssr(x_default)
 
         _kept_result_success: bool | None = None
+        _kept_budget_stop = False
         if _escape_keeps_candidate(ssr_warm=ssr_default, ssr_cand=ssr_ms):
             x_final, escape = x_ms, "multistart"
             # ``MultiStartConfig`` leaves ``raise_on_total_failure`` at its False
@@ -2503,6 +2586,7 @@ def _fit_joint_multistart(
             # ``solve_success`` doesn't just key off the tag being non-None —
             # tag and NaN-covariance contract are unchanged.
             _kept_result_success = bool(default.success)
+            _kept_budget_stop = default.convergence_status == "max_iter"
 
         logger.info(
             "Joint multistart escape: best-start SSR=%.6e, default SSR=%.6e → kept %s",
@@ -2521,6 +2605,7 @@ def _fit_joint_multistart(
             weights,
             global_escape=escape,
             kept_result_success=_kept_result_success,
+            kept_budget_stop=_kept_budget_stop,
         )
     # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
     except Exception as exc:
@@ -2554,6 +2639,11 @@ def _fit_joint_multistart(
 # not increase the data-only SSR) and the NaN-covariance / n_iterations=0 escape
 # contract are applied by the solver, exactly like the individual-mode escape.
 # ---------------------------------------------------------------------------
+
+
+def _rows_at(residual: Any, row_ids: Any) -> Any:
+    """Return ``residual`` at the original row ids a chunked CMA-ES evaluation asks for."""
+    return jnp.asarray(residual)[jnp.asarray(row_ids).astype(jnp.result_type(int))]
 
 
 def _fit_with_cmaes_held(
@@ -2634,7 +2724,7 @@ def _solve_residual_nlsq(
                 bounds=(np.asarray(lb, dtype=np.float64), np.asarray(ub, dtype=np.float64)),
                 config=solver_config,
             )
-            if not res.success:
+            if not res.success and not is_budget_stop(res):
                 raise RuntimeError(res.message)
         except (ValueError, RuntimeError, TypeError):
             res = None
@@ -2683,9 +2773,9 @@ def _cmaes_joint_candidate(
 
     # Tracer-safety: cmaes_wrapper passes JAX tracers during JIT tracing of
     # parameter normalization — stack with jnp.stack, not np.asarray.
-    def model_func(_x: np.ndarray, *params: Any) -> Any:
+    def model_func(x: np.ndarray, *params: Any) -> Any:
         x_vec = jnp.stack(params).astype(jnp.float64)
-        return base_residual_fn(x_vec)
+        return _rows_at(base_residual_fn(x_vec), x)
 
     rdim = int(np.asarray(base_residual_fn(x_warm)).size)
     cfg_cmaes = CMAESWrapperConfig(
@@ -2758,6 +2848,8 @@ def _multistart_joint_candidate(
         sampling_strategy="latin_hypercube",
         n_workers=1,
         use_screening=False,
+        enable_progress_bar=int(getattr(config, "verbose", 1)) > 0,
+        verbose=int(getattr(config, "verbose", 1)),
     )
 
     def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
@@ -3763,7 +3855,7 @@ def _fit_joint_multi_phi(
                 config=joint_config,
                 callback=_l4_callback,
             )
-            if not joint_result.success:
+            if not joint_result.success and not is_budget_stop(joint_result):
                 raise RuntimeError(f"Joint adapter returned success=False: {joint_result.message}")
             # Adapter succeeded → the returned result IS the monitored run.
             used_monitored_backend = True
@@ -3868,6 +3960,7 @@ def _build_joint_result(
     used_monitored_backend: bool = False,
     global_escape: str | None = None,
     kept_result_success: bool | None = None,
+    kept_budget_stop: bool = False,
 ) -> OptimizationResult:
     """Assemble the joint :class:`OptimizationResult` from a final parameter vector.
 
@@ -4024,7 +4117,15 @@ def _build_joint_result(
             kept_result_success if kept_result_success is not None else (global_escape is not None)
         )
     )
-    convergence_status: ConvergenceStatus = "converged" if solve_success else "failed"
+    # ``kept_budget_stop``: a global escape that kept the warm-start candidate, itself a
+    # finite evaluation-budget stop, so the retained vector is still that candidate.
+    budget_kept = not solve_success and (
+        (joint_result is not None and global_escape is None and is_budget_stop(joint_result))
+        or (joint_result is None and kept_budget_stop)
+    )
+    convergence_status: ConvergenceStatus = (
+        "converged" if solve_success else "max_iter" if budget_kept else "failed"
+    )
     quality_flag: QualityFlag = "good" if solve_success else "marginal"
     if np.isnan(reduced_chi2) and n_valid != int(data_only_residual.size):
         quality_flag = "unknown"  # masked down to no data dof: nothing to grade
@@ -4377,7 +4478,7 @@ def _fit_cmaes(
         )
 
     t, q, dt = model.t, model.q, model.dt
-    contrast_val, offset_val = model.scaling.get_for_angle(angle_idx)
+    contrast_val, offset_val = _scaling_for_angle(model, angle_idx)
 
     from xpcsjax.optimization.nlsq.heterodyne_data_prep import (
         covariance_on_valid_rows,
@@ -4494,8 +4595,8 @@ def _fit_cmaes(
         model, c2_jax, phi_angle, weights_jax, contrast_val, offset_val
     )
 
-    def model_func(_: np.ndarray, *varying_params: Any) -> Any:
-        return residual_fn(jnp.stack(varying_params))
+    def model_func(x: np.ndarray, *varying_params: Any) -> Any:
+        return _rows_at(residual_fn(jnp.stack(varying_params)), x)
 
     ydata = np.zeros(n_rows, dtype=np.float64)
     xdata = np.arange(n_rows, dtype=np.float64)
@@ -4865,7 +4966,7 @@ def _fit_local(
     t, q, dt = model.t, model.q, model.dt
 
     # Per-angle scaling — fixed during local optimization (constant mode parity)
-    contrast_val, offset_val = model.scaling.get_for_angle(angle_idx)
+    contrast_val, offset_val = _scaling_for_angle(model, angle_idx)
 
     # Build residual functions
     def jax_residual_fn(_x: jnp.ndarray, *varying_params: float) -> jnp.ndarray:
@@ -4924,6 +5025,8 @@ def _fit_local(
 
             if result.success:
                 logger.info("NLSQAdapter optimization succeeded")
+            elif is_budget_stop(result):
+                logger.info("NLSQAdapter stopped on its evaluation budget; keeping the candidate")
             else:
                 raise RuntimeError(f"Adapter returned success=False: {result.message}")
 
@@ -4946,7 +5049,12 @@ def _fit_local(
                 config=config,
             )
 
-            if fallback_occurred:
+            if not result.success:
+                if is_budget_stop(result):
+                    logger.info(
+                        "NLSQWrapper stopped on its evaluation budget; keeping the candidate"
+                    )
+            elif fallback_occurred:
                 logger.info("NLSQWrapper fallback succeeded")
             else:
                 logger.info("NLSQWrapper optimization succeeded")
@@ -5076,7 +5184,7 @@ def _log_result(result: NLSQResult) -> None:
     logger.info("=" * 60)
     logger.info("NLSQ OPTIMIZATION COMPLETE")
     logger.info("=" * 60)
-    status = "SUCCESS" if result.success else "FAILED"
+    status = "SUCCESS" if result.success else "MAX_ITER" if is_budget_stop(result) else "FAILED"
     logger.info("Status: %s", status)
     logger.info("Message: %s", result.message)
 
@@ -5205,7 +5313,14 @@ def log_heterodyne_completion(
     logger.info("=" * 60)
     logger.info("NLSQ OPTIMIZATION COMPLETE")
     logger.info("=" * 60)
-    logger.info("Status: %s", "SUCCESS" if result.success else "FAILED")
+    status = (
+        "SUCCESS"
+        if result.success
+        else "MAX_ITER"
+        if result.convergence_status == "max_iter"
+        else "FAILED"
+    )
+    logger.info("Status: %s", status)
     logger.info("Per-angle mode: %s", mode)
     logger.info("Iterations: %d", result.iterations)
     logger.info("Execution time: %.3fs", result.execution_time)
