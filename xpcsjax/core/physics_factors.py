@@ -73,15 +73,18 @@ class PhysicsFactors:
     5e-06
 
     >>> # JIT-compatible usage
-    >>> @jit
-    >>> def compute_correlation(params, factors_tuple):
-    >>>     q_factor, sinc_factor = factors_tuple
-    >>>     # ... use factors in JIT-compiled code
-    >>>
-    >>> result = compute_correlation(params, factors.to_tuple())
-
+    >>> import jax
+    >>> import jax.numpy as jnp
+    >>> @jax.jit
+    ... def diffusion_decay(tau, factors_tuple):
+    ...     q_factor, _sinc_factor = factors_tuple
+    ...     return jnp.exp(-q_factor * tau)
+    >>> float(diffusion_decay(0.0, factors.to_tuple()))
+    1.0
     >>> # Validation
-    >>> invalid = PhysicsFactors.from_config(q=-0.01, L=2e6, dt=0.1)
+    >>> PhysicsFactors.from_config(q=-0.01, L=2e6, dt=0.1)
+    Traceback (most recent call last):
+        ...
     ValueError: wavevector_q must be positive, got -0.01
     """
 
@@ -139,13 +142,19 @@ class PhysicsFactors:
         ... )
         >>> factors.wavevector_q_squared_half_dt
         5e-06
-        >>> factors.sinc_prefactor
-        318.30988618379064
+        >>> round(factors.sinc_prefactor, 9)
+        318.309886184
         """
         # Compute derived factors
         dt_value = dt
-        wavevector_q_squared_half_dt = 0.5 * (q**2) * dt_value
-        sinc_prefactor = 0.0 if L is None else 0.5 / np.pi * q * L * dt_value
+        try:
+            wavevector_q_squared_half_dt = 0.5 * (q**2) * dt_value
+            sinc_prefactor = 0.0 if L is None else 0.5 / np.pi * q * L * dt_value
+        except OverflowError as exc:  # q**2 on a huge float, or an int too large for float
+            raise ValueError(
+                "Computed wavevector_q_squared_half_dt or sinc_prefactor overflows. "
+                "Check q, L, and dt values.",
+            ) from exc
 
         # __post_init__ runs self._validate().
         instance = cls(
@@ -241,14 +250,13 @@ class PhysicsFactors:
         --------
         >>> factors = PhysicsFactors.from_config(q=0.01, L=2e6, dt=0.1)
         >>> q_factor, sinc_factor = factors.to_tuple()
-        >>>
-        >>> @jit
-        >>> def compute_g1(params, q_factor, sinc_factor):
-        >>>     # Use factors in JIT-compiled code
-        >>>     g1_diff = jnp.exp(-q_factor * D_integral)
-        >>>     # ...
-        >>>
-        >>> result = compute_g1(params, *factors.to_tuple())
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> @jax.jit
+        ... def g1_diffusion(d_integral, q_factor, sinc_factor):
+        ...     return jnp.exp(-q_factor * d_integral)
+        >>> float(g1_diffusion(0.0, *factors.to_tuple()))
+        1.0
         """
         return (self.wavevector_q_squared_half_dt, self.sinc_prefactor)
 
@@ -263,14 +271,13 @@ class PhysicsFactors:
         Examples
         --------
         >>> factors = PhysicsFactors.from_config(q=0.01, L=2e6, dt=0.1)
-        >>> factors.to_dict()
-        {
-            'wavevector_q': 0.01,
-            'stator_rotor_gap': 2000000.0,
-            'dt': 0.1,
-            'wavevector_q_squared_half_dt': 5e-06,
-            'sinc_prefactor': 318.30988618379064
-        }
+        >>> values = factors.to_dict()
+        >>> sorted(values)
+        ['dt', 'sinc_prefactor', 'stator_rotor_gap', 'wavevector_q', 'wavevector_q_squared_half_dt']
+        >>> values['wavevector_q_squared_half_dt']
+        5e-06
+        >>> round(values['sinc_prefactor'], 9)
+        318.309886184
         """
         return {
             "wavevector_q": self.wavevector_q,

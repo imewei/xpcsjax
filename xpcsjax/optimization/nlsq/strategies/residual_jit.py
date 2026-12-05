@@ -27,6 +27,10 @@ from xpcsjax.optimization.nlsq.model_adapter import (
     HomodynePointEvaluator,
     PointEvaluator,
 )
+from xpcsjax.optimization.nlsq.strategies.residual import (
+    common_chunk_dt,
+    common_chunk_q_and_l,
+)
 from xpcsjax.utils.logging import get_logger, log_phase
 
 
@@ -205,19 +209,8 @@ class StratifiedResidualFunctionJIT:
 
     def _extract_global_metadata(self) -> tuple[float, float, float | None]:
         """Extract q, L, dt from chunks (should be same for all chunks)."""
-        q_values = [float(chunk.q) for chunk in self.chunks]
-        L_values = [float(chunk.L) for chunk in self.chunks]
-        dt_values = [float(chunk.dt) if chunk.dt is not None else None for chunk in self.chunks]
-
-        # Validate consistency
-        if not all(abs(q - q_values[0]) < 1e-9 for q in q_values):
-            raise ValueError("Inconsistent q values across chunks")
-        if not all(abs(L - L_values[0]) < 1e-6 for L in L_values):
-            raise ValueError("Inconsistent L values across chunks")
-
-        q = q_values[0]
-        L = L_values[0]
-        dt = dt_values[0] if dt_values[0] is not None else None
+        q, L = common_chunk_q_and_l(self.chunks)
+        dt = common_chunk_dt(self.chunks)
 
         self.logger.debug(f"Global metadata: q={q:.6f}, L={L:.1f}, dt={dt}")
         return q, L, dt

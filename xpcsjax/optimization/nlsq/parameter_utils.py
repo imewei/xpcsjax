@@ -305,37 +305,30 @@ def parse_per_angle_scaling_overrides(
     if not per_angle_scaling_initial:
         return contrast_result, offset_result
 
-    contrast_override = per_angle_scaling_initial.get("contrast")
-    if contrast_override is not None:
+    def _parse(name: str) -> np.ndarray | None:
+        override = per_angle_scaling_initial.get(name)
+        if override is None:
+            return None
         try:
-            arr = np.asarray(contrast_override, dtype=np.float64)
-            if arr.size == n_phi:
-                contrast_result = arr.copy()
-            else:
-                logger.warning(
-                    f"{mismatch_scope} contrast override has %d entries "
-                    "(expected %d); ignoring override",
-                    arr.size,
-                    n_phi,
-                )
-        except (TypeError, ValueError):
-            logger.warning(f"Invalid {invalid_prefix}per-angle contrast override; ignoring")
+            arr = np.asarray(override, dtype=np.float64)
+        except (TypeError, ValueError, OverflowError):
+            logger.warning(f"Invalid {invalid_prefix}per-angle {name} override; ignoring")
+            return None
+        # Consumers need exactly one finite value per angle (a flat vector).
+        if arr.ndim != 1 or not np.all(np.isfinite(arr)):
+            logger.warning(f"Invalid {invalid_prefix}per-angle {name} override; ignoring")
+            return None
+        if arr.size != n_phi:
+            logger.warning(
+                f"{mismatch_scope} {name} override has %d entries (expected %d); ignoring override",
+                arr.size,
+                n_phi,
+            )
+            return None
+        return arr.copy()
 
-    offset_override = per_angle_scaling_initial.get("offset")
-    if offset_override is not None:
-        try:
-            arr = np.asarray(offset_override, dtype=np.float64)
-            if arr.size == n_phi:
-                offset_result = arr.copy()
-            else:
-                logger.warning(
-                    f"{mismatch_scope} offset override has %d entries "
-                    "(expected %d); ignoring override",
-                    arr.size,
-                    n_phi,
-                )
-        except (TypeError, ValueError):
-            logger.warning(f"Invalid {invalid_prefix}per-angle offset override; ignoring")
+    contrast_result = _parse("contrast")
+    offset_result = _parse("offset")
 
     return contrast_result, offset_result
 

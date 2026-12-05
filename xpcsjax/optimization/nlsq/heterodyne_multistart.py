@@ -13,11 +13,12 @@ JAX ``HeterodyneModel`` that is not process-picklable, so parallel workers
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, safe_float, safe_int
 from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_multi_phi
 from xpcsjax.optimization.nlsq.multistart import (
     MultiStartConfig,
@@ -39,7 +40,7 @@ def build_multistart_config(ms_dict: dict[str, Any]) -> MultiStartConfig:
     ``n_workers`` is clamped to 1 (sequential): the heterodyne single-fit worker
     closes over a JAX model that cannot be pickled for ``ProcessPoolExecutor``.
     """
-    requested_workers = int(ms_dict.get("n_workers", 0) or 0)
+    requested_workers = safe_int(ms_dict.get("n_workers", 0) or 0, 0)
     if requested_workers not in (0, 1):
         logger.warning(
             "Heterodyne multistart runs sequentially; ignoring n_workers=%d "
@@ -48,15 +49,15 @@ def build_multistart_config(ms_dict: dict[str, Any]) -> MultiStartConfig:
         )
     return MultiStartConfig(
         enable=bool(ms_dict.get("enable", False)),
-        n_starts=int(ms_dict.get("n_starts", 10)),
-        seed=int(ms_dict.get("seed", 42)),
+        n_starts=safe_int(ms_dict.get("n_starts"), 10),
+        seed=safe_int(ms_dict.get("seed"), 42),
         sampling_strategy=str(ms_dict.get("sampling_strategy", "latin_hypercube")),
         n_workers=1,
         use_screening=bool(ms_dict.get("use_screening", True)),
-        screen_keep_fraction=float(ms_dict.get("screen_keep_fraction", 0.5)),
-        refine_top_k=int(ms_dict.get("refine_top_k", 3)),
-        refinement_ftol=float(ms_dict.get("refinement_ftol", 1e-12)),
-        degeneracy_threshold=float(ms_dict.get("degeneracy_threshold", 0.1)),
+        screen_keep_fraction=safe_float(ms_dict.get("screen_keep_fraction"), 0.5),
+        refine_top_k=safe_int(ms_dict.get("refine_top_k"), 3),
+        refinement_ftol=safe_float(ms_dict.get("refinement_ftol"), 1e-12),
+        degeneracy_threshold=safe_float(ms_dict.get("degeneracy_threshold"), 0.1),
     )
 
 
@@ -74,6 +75,13 @@ def fit_nlsq_multistart_heterodyne(
     and re-runs ``fit_nlsq_multi_phi``. The winning start is re-fit once to
     produce the authoritative heterodyne ``OptimizationResult``.
     """
+    # Quiet solver (NLSQConfig.verbose=0) means no multistart progress bar either.
+    solver_verbose = int(getattr(nlsq_cfg, "verbose", 1))
+    ms_cfg = replace(
+        ms_cfg,
+        enable_progress_bar=ms_cfg.enable_progress_bar and solver_verbose > 0,
+        verbose=min(ms_cfg.verbose, solver_verbose),
+    )
     pm = model.param_manager
     varying_names = list(pm.varying_names)
     lower, upper = pm.get_bounds()

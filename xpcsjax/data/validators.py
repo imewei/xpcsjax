@@ -15,6 +15,20 @@ import os
 from typing import Any
 
 
+def _is_finite(value: Any) -> bool:
+    """Whether ``value`` is a finite real number.
+
+    Raw YAML may hold text or an int beyond float range; neither is finite, and neither may
+    raise (``TypeError`` / ``OverflowError`` from ``math.isfinite``).
+    """
+    if isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 def validate_file_path(
     folder: str | None,
     filename: str | None,
@@ -118,7 +132,7 @@ def validate_positive_value(
     errors: list[str] = []
 
     if value is not None:
-        if not math.isfinite(value):
+        if not _is_finite(value):
             errors.append(f"{field_name} ({value}) must be a finite number")
         elif allow_zero:
             if value < 0:
@@ -163,31 +177,35 @@ def validate_numeric_range(
     if not range_dict:
         return errors
 
-    min_val = range_dict.get("min")
-    max_val = range_dict.get("max")
+    min_val: Any = range_dict.get("min")  # raw YAML: any type, checked by _is_finite below
+    max_val: Any = range_dict.get("max")
+    min_ok = min_val is not None and _is_finite(min_val)
+    max_ok = max_val is not None and _is_finite(max_val)
 
-    # A non-finite bound must always be rejected, regardless of allow_wrapped
-    # or value_bounds -- the ordering check below is skipped entirely when
-    # allow_wrapped=True, and value_bounds only catches NaN incidentally when
-    # a caller happens to supply it. require_positive already reports
-    # non-finite values below, so this is guarded to avoid a duplicate message.
+    # A non-finite or non-numeric bound is always reported, whatever allow_wrapped or
+    # value_bounds say; only bounds that passed this check are ever compared below.
+    # require_positive reports them with its own (positive) message instead.
     if not require_positive:
-        if min_val is not None and not math.isfinite(min_val):
+        if min_val is not None and not min_ok:
             errors.append(f"{field_name}.min ({min_val}) must be a finite number")
-        if max_val is not None and not math.isfinite(max_val):
+        if max_val is not None and not max_ok:
             errors.append(f"{field_name}.max ({max_val}) must be a finite number")
 
     if require_positive:
-        if min_val is not None and (not math.isfinite(min_val) or min_val <= 0):
+        if min_val is not None and (not min_ok or min_val <= 0):
             errors.append(f"{field_name}.min ({min_val}) must be positive")
-        if max_val is not None and (not math.isfinite(max_val) or max_val <= 0):
+        if max_val is not None and (not max_ok or max_val <= 0):
             errors.append(f"{field_name}.max ({max_val}) must be positive")
 
-    if (
+    if min_ok and max_ok and not allow_wrapped and min_val >= max_val:
+        errors.append(
+            f"{field_name}.min ({min_val}) must be less than {field_name}.max ({max_val})"
+        )
+    elif (
         min_val is not None
         and max_val is not None
         and not allow_wrapped
-        and (not math.isfinite(min_val) or not math.isfinite(max_val) or min_val >= max_val)
+        and not (min_ok and max_ok)
     ):
         errors.append(
             f"{field_name}.min ({min_val}) must be less than {field_name}.max ({max_val})"
@@ -195,9 +213,9 @@ def validate_numeric_range(
 
     if value_bounds is not None:
         lower, upper = value_bounds
-        if min_val is not None and not (lower <= min_val <= upper):
+        if min_ok and not (lower <= min_val <= upper):
             errors.append(f"{field_name}.min ({min_val}) should be in range [{lower}, {upper}]")
-        if max_val is not None and not (lower <= max_val <= upper):
+        if max_ok and not (lower <= max_val <= upper):
             errors.append(f"{field_name}.max ({max_val}) should be in range [{lower}, {upper}]")
 
     return errors

@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from xpcsjax.data.angle_filtering import (
+    angle_mask_in_range,
     normalize_angle_to_symmetric_range,
     normalize_range_bounds,
 )
@@ -162,10 +163,7 @@ class PhiAngleFilter:
                     f"Wrapped range [{min_angle}, {max_angle}] detected - "
                     "applying split mask across +/-180 deg boundary"
                 )
-                range_mask = (phi_angles_array >= min_angle) | (phi_angles_array <= max_angle)
-            else:
-                # Normal (non-wrapped) range
-                range_mask = (phi_angles_array >= min_angle) & (phi_angles_array <= max_angle)
+            range_mask = angle_mask_in_range(phi_angles_array, min_angle, max_angle)
             optimization_mask |= range_mask
 
             angles_in_range = np.sum(range_mask)
@@ -267,12 +265,7 @@ class PhiAngleFilter:
         }
 
         for min_angle, max_angle in _normalize_target_ranges(self.target_ranges):
-            # Mirror the wrapped-range logic from filter_angles_for_optimization:
-            # when min > max the range spans the ±180° boundary and must use |.
-            if min_angle > max_angle:
-                mask = (phi_angles_array >= min_angle) | (phi_angles_array <= max_angle)
-            else:
-                mask = (phi_angles_array >= min_angle) & (phi_angles_array <= max_angle)
+            mask = angle_mask_in_range(phi_angles_array, min_angle, max_angle)
             count = np.sum(mask)
             angles_in_range: np.ndarray | list[float] = phi_angles_array[mask] if count > 0 else []
 
@@ -414,12 +407,7 @@ if HAS_JAX:
         optimization_mask = jnp.zeros(len(phi_angles_jax), dtype=bool)
 
         for min_angle, max_angle in _normalize_target_ranges(target_ranges):
-            # Handle wrapped ranges (e.g., [170, -170]) spanning ±180° boundary,
-            # mirroring the logic in filter_angles_for_optimization.
-            if min_angle > max_angle:
-                range_mask = (phi_angles_jax >= min_angle) | (phi_angles_jax <= max_angle)
-            else:
-                range_mask = (phi_angles_jax >= min_angle) & (phi_angles_jax <= max_angle)
+            range_mask = angle_mask_in_range(phi_angles_jax, min_angle, max_angle)
             optimization_mask = optimization_mask | range_mask
 
         # Get indices and filtered angles. NOTE: single-argument jnp.where and
@@ -443,10 +431,7 @@ else:
         phi_arr = np.asarray(normalize_angle_to_symmetric_range(np.asarray(phi_angles)))
         mask = np.zeros(len(phi_arr), dtype=bool)
         for min_angle, max_angle in _normalize_target_ranges(target_ranges):
-            if min_angle > max_angle:
-                range_mask = (phi_arr >= min_angle) | (phi_arr <= max_angle)
-            else:
-                range_mask = (phi_arr >= min_angle) & (phi_arr <= max_angle)
+            range_mask = angle_mask_in_range(phi_arr, min_angle, max_angle)
             mask |= range_mask
         indices = np.where(mask)[0]
         return indices, phi_arr[mask]

@@ -7,7 +7,11 @@ Public API (lazy-loaded — heavy deps like JAX import on first use):
     data = load_xpcs_data("config.yaml")
     result = fit_nlsq(data, "config.yaml")
     print(result.parameters)
-    result.save("output/")
+
+    from pathlib import Path
+    from xpcsjax.service.persist import save_results_npz
+
+    save_results_npz(result, Path("output"))
 
 Env setup at import time is mirrored verbatim from homodyne/__init__.py.
 """

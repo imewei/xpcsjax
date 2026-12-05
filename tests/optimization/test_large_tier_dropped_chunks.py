@@ -98,25 +98,25 @@ def _break_first_chunk(monkeypatch):
     monkeypatch.setattr(CurveFit, "curve_fit", chunk_fit)
 
 
-def test_two_component_large_tier_cannot_leave_chunks_out(monkeypatch):
-    """Its residual is not pointwise over ``xdata``, so NLSQ refuses to chunk it.
-
-    The chunked solve therefore never starts, and no chunk can be dropped: the tier
-    raises and the wrapper escalates to the in-memory tier (#102).
-    """
+def _wrapper_large_tier(monkeypatch, broken_capture=None, max_retries=1, **wrapper_kwargs):
+    """Run the two_component wrapper with a forced LARGE tier whose first chunk fails."""
     from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
     from xpcsjax.optimization.nlsq import heterodyne_memory as hm
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks
 
     x = np.arange(400) / 100.0
     y = 2.0 * np.exp(-1.3 * x) + 1e-3 * np.random.default_rng(0).normal(size=400)
     finalised = []
+    with capture_dropped_chunks():  # install the chunk report once, before the spy wraps it
+        pass
     original = LargeDatasetFitter._finalize_chunked_results
 
     def spy(self, *args, **kwargs):
         finalised.append(1)
         return original(self, *args, **kwargs)
 
+    spy._xpcsjax_reports_chunks = True  # the report is already in `original`
     monkeypatch.setattr(LargeDatasetFitter, "_finalize_chunked_results", spy)
     monkeypatch.setattr(ad, "curve_fit_large", _chunked)
     monkeypatch.setattr(
@@ -127,17 +127,108 @@ def test_two_component_large_tier_cannot_leave_chunks_out(monkeypatch):
         ),
     )
     _break_first_chunk(monkeypatch)
+    if broken_capture is not None:  # installed after the setup above, so it fires inside fit()
+        from xpcsjax.optimization.nlsq import recovery
 
-    result = ad.NLSQWrapper(["a", "b"], max_retries=1).fit(
+        monkeypatch.setattr(recovery, "capture_dropped_chunks", broken_capture)
+
+    result = ad.NLSQWrapper(["a", "b"], max_retries=max_retries, **wrapper_kwargs).fit(
         lambda p: p[0] * jnp.exp(-p[1] * x) - y,
         np.array([1.0, 1.0]),
         (np.array([0.1, 0.1]), np.array([10.0, 10.0])),
         NLSQConfig(),
     )
+    return result, finalised
 
-    assert not finalised
-    assert result.metadata["strategy"] == "standard"
+
+def test_two_component_large_tier_that_drops_a_chunk_falls_back_to_the_full_fit(monkeypatch):
+    """The LARGE solve finalises over the remaining chunks; that is never the answer (#102)."""
+    result, finalised = _wrapper_large_tier(monkeypatch)
+
+    assert finalised, "the real LARGE backend must have finalised a partial result"
+    assert result.success and result.metadata["strategy"] == "standard"
     np.testing.assert_allclose(result.parameters, [2.0, 1.3], rtol=2e-3)
+
+
+def test_two_component_large_tier_without_recovery_reports_the_omitted_chunk(monkeypatch):
+    result, finalised = _wrapper_large_tier(monkeypatch, enable_recovery=False)
+
+    assert finalised
+    assert not result.success and result.convergence_reason == "dropped_chunks"
+    assert result.metadata["strategy"] == "large"
+    assert len(result.metadata["dropped_chunks"]) == 1
+    assert "indices [0]" in result.metadata["dropped_chunks"][0]
+    assert "left out 1 chunk" in result.message
+    # The partial fit's statistics describe partial data: none are reported.
+    assert result.covariance is None and result.uncertainties is None
+    assert result.reduced_chi_squared is None and result.final_cost is None
+    assert result.metadata["covariance_is_placeholder"] is True
+
+
+def test_incompatible_nlsq_internals_stay_loud_and_are_not_retried(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+    from xpcsjax.optimization.nlsq import recovery
+
+    calls = []
+
+    def broken_capture():
+        calls.append(1)
+        raise recovery.NLSQInternalsError("_n_unusable_cov_chunks is missing")
+
+    tiers = []
+    original_call_tier = ad.NLSQWrapper._call_tier
+
+    def spy_call_tier(self, *, tier, **kwargs):
+        tiers.append(tier)
+        return original_call_tier(self, tier=tier, **kwargs)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", spy_call_tier)
+    with pytest.raises(recovery.NLSQInternalsError):
+        _wrapper_large_tier(
+            monkeypatch, broken_capture=broken_capture, max_retries=3, enable_recovery=True
+        )
+    assert len(calls) == 1, "the wrapper must neither retry nor escalate past it"
+    assert ad.NLSQStrategy.STANDARD not in tiers, "no denser tier may run after the error"
+
+
+def test_a_dropped_chunk_is_not_retried_on_the_same_tier(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    tiers = []
+    original_call_tier = ad.NLSQWrapper._call_tier
+
+    def spy_call_tier(self, *, tier, **kwargs):
+        tiers.append(tier)
+        return original_call_tier(self, tier=tier, **kwargs)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", spy_call_tier)
+    result, _ = _wrapper_large_tier(monkeypatch, max_retries=3)
+
+    assert tiers.count(ad.NLSQStrategy.LARGE) == 1, "the same failing chunks must not be re-run"
+    assert result.success and result.metadata["strategy"] == "standard"
+
+
+def test_two_component_large_tier_without_a_fault_still_finishes_chunked(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    # An injected fault is what _wrapper_large_tier adds; here the chunks are healthy.
+    monkeypatch.setattr(ad, "curve_fit_large", _chunked)
+    x = np.arange(400) / 100.0
+    y = 2.0 * np.exp(-1.3 * x) + 1e-3 * np.random.default_rng(0).normal(size=400)
+    raw = ad.NLSQWrapper(["a", "b"], max_retries=1)._call_tier(
+        tier=ad.NLSQStrategy.LARGE,
+        wrapped_fn=lambda x, a, b: a * jnp.exp(-b * x),
+        xdata=x,
+        ydata=y,
+        p0=np.array([1.0, 1.0]),
+        lower_bounds=np.array([0.1, 0.1]),
+        upper_bounds=np.array([10.0, 10.0]),
+        n_data=400,
+        n_params=2,
+        method="trf",
+        loss="linear",
+    )
+    np.testing.assert_allclose(raw[0], [2.0, 1.3], rtol=2e-3)
 
 
 # --- #102: LargeDatasetExecutor ------------------------------------------------------

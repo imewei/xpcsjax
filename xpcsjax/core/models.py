@@ -565,8 +565,8 @@ class CombinedModel(PhysicsModelBase):
         contrast: float,
         offset: float,
         dt: float | None = None,
-    ) -> float:
-        """Compute chi-squared goodness of fit."""
+    ) -> jnp.ndarray:
+        """Compute chi-squared goodness of fit (a scalar JAX array)."""
         # The backend compute_chi_squared requires dt (physics factors are
         # dt-dependent); mirror the compute_g2 wrapper's None-guard + forward.
         if dt is None:
@@ -574,7 +574,7 @@ class CombinedModel(PhysicsModelBase):
                 "dt parameter is required and cannot be None. "
                 "Pass dt explicitly from configuration.",
             )
-        result: float = compute_chi_squared(
+        return compute_chi_squared(
             params,
             data,
             sigma,
@@ -587,7 +587,6 @@ class CombinedModel(PhysicsModelBase):
             offset,
             dt,
         )
-        return result
 
     def get_parameter_bounds(self) -> list[tuple[float, float]]:
         """Get bounds appropriate for analysis mode."""
@@ -679,8 +678,8 @@ def make_model(config_or_manager: Any) -> PhysicsModelBase:
 
     Examples
     --------
-    >>> cfg = ConfigManager("config.yaml")  # analysis_mode: two_component
-    >>> model = make_model(cfg)
+    >>> from xpcsjax.core.heterodyne_model import HeterodynePhysicsAdapter
+    >>> model = make_model({"analysis_mode": "two_component"})
     >>> isinstance(model, HeterodynePhysicsAdapter)
     True
     """

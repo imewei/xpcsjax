@@ -48,7 +48,8 @@ def compute_g2_batch(
     t2 : jnp.ndarray
         t2 time values, shape (n_t2,)
     phi_angles : jnp.ndarray
-        Phi angles in radians, shape (n_phi,)
+        Phi angles in degrees (passed unchanged to ``compute_g2_scaled``, which converts
+        with ``deg2rad``), shape (n_phi,)
     q : float
         Wave vector magnitude
     L : float
@@ -114,7 +115,8 @@ def compute_g2_batch_with_per_angle_scaling(
     t1, t2 : jnp.ndarray
         Time values
     phi_angles : jnp.ndarray
-        Phi angles in radians, shape (n_phi,)
+        Phi angles in degrees (passed unchanged to ``compute_g2_scaled``, which converts
+        with ``deg2rad``), shape (n_phi,)
     q, L, dt : float
         Experimental parameters
     contrasts : jnp.ndarray
@@ -357,7 +359,7 @@ def compute_theoretical_fits(
     result : Any
         NLSQ optimization result with physical parameters.
     data : dict[str, Any]
-        Experimental data with ``phi_angles_list``, ``c2_exp``, ``t1``, ``t2``.
+        Experimental data with ``phi_angles_list`` (in degrees), ``c2_exp``, ``t1``, ``t2``.
     metadata : dict[str, Any]
         Metadata with ``L``, ``dt``, ``q`` for theoretical computation.
     analysis_mode : AnalysisMode | None, optional

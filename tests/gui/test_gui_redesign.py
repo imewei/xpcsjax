@@ -308,6 +308,31 @@ def test_config_text_editor_disables_save_on_load_failure(qtbot, tmp_path):
     assert tmp_path.is_dir()  # untouched
 
 
+def test_config_text_editor_undecodable_file_is_a_read_error(qtbot, tmp_path):
+    """A49: a UTF-16 YAML file is a read error with Save disabled, not an exception."""
+    from xpcsjax.gui.views.config_dialogs import ConfigTextEditorDialog
+
+    path = tmp_path / "cfg.yaml"
+    raw = "analysis_mode: static_isotropic\n".encode("utf-16")
+    path.write_bytes(raw)
+    dlg = ConfigTextEditorDialog(path)
+    qtbot.addWidget(dlg)
+    assert dlg.load_error() is not None and not dlg._save_btn.isEnabled()
+    dlg.save()
+    assert path.read_bytes() == raw  # bytes untouched
+
+
+def test_config_text_editor_utf8_still_loads_and_saves(qtbot, tmp_path):
+    from xpcsjax.gui.views.config_dialogs import ConfigTextEditorDialog
+
+    path = tmp_path / "cfg.yaml"
+    path.write_text("name: caf\u00e9\n", encoding="utf-8")
+    dlg = ConfigTextEditorDialog(path)
+    qtbot.addWidget(dlg)
+    assert dlg.load_error() is None and dlg._save_btn.isEnabled()
+    assert "caf\u00e9" in dlg._editor.toPlainText()
+
+
 def test_create_config_dialog_raises_on_invalid_numeric(qtbot):
     """workflow LOW/agy NIT: a non-blank malformed numeric surfaces (not silently dropped)."""
     from xpcsjax.gui.views.config_dialogs import CreateConfigDialog

@@ -379,11 +379,11 @@ class StreamingExecutor(OptimizationExecutor):
 
         Notes
         -----
-        Only a residual function exposing ``jax_residual`` (the stratified,
-        full-batch residual) is supported. A plain callable is wrapped as
-        ``ydata - residual_fn(x, *params)`` against the FULL ``ydata``, which is
-        only meaningful when the optimizer evaluates one full-batch chunk; it is
-        not a chunk-local model. No in-package code path uses this executor.
+        A plain callable is evaluated per chunk on that chunk's own rows,
+        ``ydata[ids] - residual_fn(xdata[ids], *params)``. A residual exposing
+        ``jax_residual`` (the stratified, full-batch residual) is evaluated in full
+        and gathered at the chunk's rows, so each chunk costs one full-batch
+        evaluation. No in-package code path uses this executor.
         """
         if not STREAMING_AVAILABLE:
             raise RuntimeError(
@@ -410,23 +410,33 @@ class StreamingExecutor(OptimizationExecutor):
         # AdaptiveHybridStreamingOptimizer.fit expects a MODEL function
         # func(x, *params) -> predictions plus a data_source tuple, NOT a
         # residual fn. Our residual_fn computes y - predictions, so
-        # predictions = y - residual. Mirror fit_with_hybrid_streaming_optimizer
-        # (audit C8: the old positional call collided on `p0`).
+        # predictions = y - residual. The optimizer hands the model one chunk of
+        # ``x`` at a time, so the stream carries stable integer row ids instead of
+        # the predictors: each chunk gathers its own rows of ``xdata``/``ydata`` and
+        # compares like with like (arbitrary and repeated x values are preserved).
+        n_rows = int(np.shape(ydata)[0])
+        x_full = jnp.asarray(xdata)
+        y_full = jnp.asarray(ydata)
+        row_ids = np.arange(n_rows, dtype=np.float64)  # exact for n_rows < 2**53
+
         if hasattr(residual_fn, "jax_residual"):
 
-            def model_fn(x: Any, *params: float) -> Any:
+            def model_fn(ids: Any, *params: float) -> Any:
+                # The full-batch residual is evaluated once per call and gathered, so a chunk
+                # costs one full-batch evaluation: this callback is bounded to that contract.
+                rows = jnp.asarray(ids).astype(jnp.result_type(int))
                 residuals = residual_fn.jax_residual(jnp.asarray(params))
-                return ydata - residuals
+                return y_full[rows] - jnp.asarray(residuals)[rows]
 
         else:
 
-            def model_fn(x: Any, *params: float) -> Any:
-                residuals = residual_fn(x, *params)
-                return ydata - residuals
+            def model_fn(ids: Any, *params: float) -> Any:
+                rows = jnp.asarray(ids).astype(jnp.result_type(int))
+                return y_full[rows] - residual_fn(x_full[rows], *params)
 
         try:
             result = optimizer.fit(
-                data_source=(xdata, ydata),
+                data_source=(row_ids, ydata),
                 func=model_fn,
                 p0=initial_params,
                 bounds=bounds,

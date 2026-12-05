@@ -104,6 +104,10 @@ class MultiStartConfig:
     # initial-guess parameters. Callers that only check chi_squared (not
     # .success) could silently proceed with it. Opt-in to a hard RuntimeError.
     raise_on_total_failure: bool = False
+    # Solver progress settings (NLSQConfig.enable_progress_bar / verbose); defaults keep the
+    # multi-start progress bar on for callers that build this config directly.
+    enable_progress_bar: bool = True
+    verbose: int = 1
 
     @classmethod
     def from_nlsq_config(cls, nlsq_config: Any) -> MultiStartConfig:
@@ -134,6 +138,8 @@ class MultiStartConfig:
             refine_top_k=nlsq_config.multi_start_refine_top_k,
             refinement_ftol=nlsq_config.multi_start_refinement_ftol,
             degeneracy_threshold=nlsq_config.multi_start_degeneracy_threshold,
+            enable_progress_bar=getattr(nlsq_config, "enable_progress_bar", True),
+            verbose=getattr(nlsq_config, "verbose", 1),
         )
 
     def to_nlsq_global_config(self) -> Any:
@@ -1078,8 +1084,8 @@ def run_multistart_nlsq(
         starts,
         single_fit_func,
         n_workers,
-        enable_progress_bar=True,  # Always show progress for multi-start
-        verbose=1,
+        enable_progress_bar=config.enable_progress_bar,
+        verbose=config.verbose,
     )
 
     # Find best result

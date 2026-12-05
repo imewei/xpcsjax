@@ -11,6 +11,7 @@ and ensures parameter values remain within reasonable bounds for stable
 numerical computation.
 """
 
+import reprlib
 from dataclasses import dataclass, field
 
 import jax
@@ -208,18 +209,15 @@ def validate_parameters_detailed(
                     f"[{min_val:.6e}, {max_val:.6e}] by {violation_amount:.6e}",
                 )
             validated_count += 1
-        except (TypeError, ValueError) as e:
+        except (TypeError, ValueError, OverflowError) as e:
             if isinstance(param, jax.core.Tracer):
                 # Genuinely a JAX tracer that slipped past the check above.
                 continue
-            logger.debug(
-                "Could not validate parameter %s (value=%r): %s",
-                param_names[i] if i < len(param_names) else f"param_{i}",
-                param,
-                e,
-            )
-            continue
-
+            # A concrete value that cannot be read as a float (text, None, an int beyond float
+            # range) cannot be in bounds, so report it instead of skipping the parameter.
+            name = param_names[i] if i < len(param_names) else f"param_{i}"
+            logger.debug("Parameter %s (value=%s) is not numeric: %s", name, reprlib.repr(param), e)
+            violations.append(f"{name} = {reprlib.repr(param)} is not a finite real number")
     # Create result
     is_valid = len(violations) == 0
     if is_valid:

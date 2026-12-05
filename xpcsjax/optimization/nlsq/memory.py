@@ -29,10 +29,12 @@ Memory Threshold:
     >>> print(f"Threshold: {threshold_gb:.1f} GB")
 """
 
+import math
 import os
 import warnings
 from typing import Any
 
+from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.utils.logging import get_logger, log_phase
 
 # Module-level logger
@@ -208,7 +210,10 @@ def get_adaptive_memory_threshold(
         env_value = os.environ.get(MEMORY_FRACTION_ENV_VAR)
         if env_value is not None:
             try:
-                effective_fraction = float(env_value)
+                parsed = float(env_value)
+                if not math.isfinite(parsed):
+                    raise ValueError(env_value)
+                effective_fraction = parsed
                 fraction_source = "env"
             except ValueError:
                 warnings.warn(
@@ -379,8 +384,18 @@ def config_memory_fraction(config: Any) -> float | None:
     cfg = getattr(config, "config", config)
     if not isinstance(cfg, dict):
         return None
-    value = ((cfg.get("optimization") or {}).get("nlsq") or {}).get("memory_fraction")
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    value = extract_nlsq_settings(cfg).get("memory_fraction")
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        fraction = float(value)
+    except OverflowError:  # an int beyond float range
+        fraction = float("nan")
+    if not math.isfinite(fraction):
+        # Same policy as an absent key: the default budget applies.
+        logger.warning("Ignoring non-finite optimization.nlsq.memory_fraction=%r", value)
+        return None
+    return fraction
 
 
 def select_nlsq_strategy(

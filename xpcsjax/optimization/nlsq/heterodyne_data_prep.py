@@ -221,7 +221,7 @@ def prepare_fit_data(
     # Convert weights to sqrt for residual scaling:
     # residual_i = sqrt(w_i) * (model_i - data_i)
     # so that sum(residual²) = sum(w * (model - data)²)
-    sqrt_weights = np.sqrt(np.maximum(weights_flat, 0.0))
+    sqrt_weights = sqrt_mask_weights(weights_flat)
 
     n_data = int(np.sum(sqrt_weights > 0))
 
@@ -376,6 +376,12 @@ def noise_normalized_reduced_chi2(
     return float(ssr) / n_dof
 
 
+def sqrt_mask_weights(weights: Any) -> np.ndarray:
+    """``sqrt(weight)`` with a non-positive or non-finite weight masked to 0."""
+    w = np.asarray(weights, dtype=np.float64)
+    return np.sqrt(np.where(np.isfinite(w) & (w > 0), w, 0.0))
+
+
 def n_contributing_rows(weights_batch: Any) -> int:
     """Count the joint-residual rows that carry an observation.
 
@@ -388,7 +394,8 @@ def n_contributing_rows(weights_batch: Any) -> int:
 
     w = np.asarray(weights_batch)
     rows, cols = _offdiag_indices(int(w.shape[-1]))
-    return int(np.count_nonzero(w[..., rows, cols] > 0))
+    observed = w[..., rows, cols]
+    return int(np.count_nonzero(np.isfinite(observed) & (observed > 0)))
 
 
 def covariance_on_valid_rows(

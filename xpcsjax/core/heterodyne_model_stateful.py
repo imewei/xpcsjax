@@ -42,9 +42,20 @@ class HeterodyneModel:
 
     Examples
     --------
+    >>> config = {
+    ...     "analysis_mode": "two_component",
+    ...     "analyzer_parameters": {
+    ...         "dt": 0.1, "start_frame": 1, "end_frame": 8, "frame_step": 1,
+    ...         "time_unit": "seconds", "scattering": {"wavevector_q": 0.01},
+    ...     },
+    ... }
     >>> model = HeterodyneModel.from_config(config)
     >>> c2 = model.compute_correlation(phi_angle=45.0)
-    >>> residuals = model.compute_residuals(c2_data, phi_angle=45.0)
+    >>> c2.shape
+    (8, 8)
+    >>> residuals = model.compute_residuals(c2, phi_angle=45.0)
+    >>> residuals.ndim
+    1
     """
 
     # Core model
@@ -104,17 +115,24 @@ class HeterodyneModel:
         # propagate to the PerAngleScaling object (homodyne parity).
         scaling_cfg = config.get("scaling", {})
         space_scaling = param_manager.space.scaling_values
+        grouped = (config.get("parameters") or {}).get("scaling") or {}
+
+        def _initial(name: str) -> float:
+            # A grouped ``parameters.scaling.<name>.value`` the user wrote wins over the legacy
+            # ``scaling.initial_<name>``; with no grouped value the legacy key still applies.
+            entry = grouped.get(name)
+            if isinstance(entry, dict) and entry.get("value") is not None:
+                return float(space_scaling[name])
+            return float(scaling_cfg.get(f"initial_{name}", space_scaling[name]))
+
         scaling = PerAngleScaling.from_config(
             ScalingConfig(
                 n_angles=int(scaling_cfg.get("n_angles", 1)),
                 mode=str(scaling_cfg.get("mode", "constant")),
-                initial_contrast=float(
-                    scaling_cfg.get("initial_contrast", space_scaling["contrast"])
-                ),
-                initial_offset=float(scaling_cfg.get("initial_offset", space_scaling["offset"])),
+                initial_contrast=_initial("contrast"),
+                initial_offset=_initial("offset"),
             )
         )
-
         return cls(
             _model=TwoComponentModel(),
             param_manager=param_manager,

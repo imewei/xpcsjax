@@ -25,6 +25,7 @@ from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, hessian_covariance
 from xpcsjax.optimization.nlsq.data_prep import (
     observed_equal_sigma_rows,
@@ -591,7 +592,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     )
 
     requested_mode = ad_config.get("per_angle_mode", "auto")
-    threshold = int(ad_config.get("constant_scaling_threshold", DEFAULT_CONSTANT_SCALING_THRESHOLD))
+    # The shared resolver owns malformed-threshold handling (unusable values use the default).
+    threshold = ad_config.get("constant_scaling_threshold", DEFAULT_CONSTANT_SCALING_THRESHOLD)
     # n_phi is derived set-wise from phi_flat, matching the builder's
     # deduplication (build_heterodyne_pointwise_model's phi_unique).
     n_phi_resolved = len(set(stratified_data.phi_flat.tolist()))
@@ -710,8 +712,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         reg_config = AdaptiveRegularizationConfig(
             enable=True,
             mode=reg_cfg_dict.get("mode", "relative"),
-            lambda_base=float(reg_cfg_dict.get("lambda", 1.0)),
-            target_cv=float(reg_cfg_dict.get("target_cv", 0.10)),
+            lambda_base=safe_float(reg_cfg_dict.get("lambda"), 1.0),
+            target_cv=safe_float(reg_cfg_dict.get("target_cv"), 0.10),
             auto_tune_lambda=bool(reg_cfg_dict.get("auto_tune_lambda", True)),
             group_indices=group_indices_full,
         )
@@ -746,8 +748,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         )
         monitor_config = GradientMonitorConfig(
             enable=True,
-            ratio_threshold=float(gm_cfg_dict.get("ratio_threshold", 0.01)),
-            consecutive_triggers=int(gm_cfg_dict.get("consecutive_triggers", 5)),
+            ratio_threshold=safe_float(gm_cfg_dict.get("ratio_threshold"), 0.01),
+            consecutive_triggers=safe_int(gm_cfg_dict.get("consecutive_triggers"), 5),
             response_mode=gm_cfg_dict.get("response", "hierarchical"),
             check_interval=1,
         )
@@ -801,10 +803,10 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
 
         hier_config = HierarchicalConfig(
             enable=True,
-            max_outer_iterations=int(hier_cfg_dict.get("max_outer_iterations", 5)),
-            outer_tolerance=float(hier_cfg_dict.get("outer_tolerance", 1e-6)),
-            physical_max_iterations=int(hier_cfg_dict.get("physical_max_iterations", 100)),
-            per_angle_max_iterations=int(hier_cfg_dict.get("per_angle_max_iterations", 50)),
+            max_outer_iterations=safe_int(hier_cfg_dict.get("max_outer_iterations"), 5),
+            outer_tolerance=safe_float(hier_cfg_dict.get("outer_tolerance"), 1e-6),
+            physical_max_iterations=safe_int(hier_cfg_dict.get("physical_max_iterations"), 100),
+            per_angle_max_iterations=safe_int(hier_cfg_dict.get("per_angle_max_iterations"), 50),
         )
         hierarchical_optimizer = HierarchicalOptimizer(
             config=hier_config,

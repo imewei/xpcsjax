@@ -15,6 +15,24 @@ import sys
 import time
 
 
+def _parse_threads(text: str, previous: int | None) -> int | None:
+    """Parse an early ``--threads`` value; keep ``previous`` unless it is a positive integer.
+
+    A bad value is only reported here: argparse rejects it with a proper error later, and no
+    environment variable is written for it.
+    """
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        print(
+            f"Ignoring invalid --threads value (need a positive integer): {text!r}", file=sys.stderr
+        )
+        return previous
+    return value
+
+
 def _bootstrap_xla_env(argv: list[str] | None) -> None:
     """Seed XLA/JAX env vars from ``--threads`` / ``--no-jit`` before JAX loads.
 
@@ -48,18 +66,11 @@ def _bootstrap_xla_env(argv: list[str] | None) -> None:
     while i < len(raw):
         token = raw[i]
         if token == "--threads" and i + 1 < len(raw):
-            try:
-                threads = int(raw[i + 1])
-            except ValueError:
-                print(f"Ignoring unparseable --threads value: {raw[i + 1]!r}", file=sys.stderr)
+            threads = _parse_threads(raw[i + 1], threads)
             i += 2
             continue
         if token.startswith("--threads="):
-            raw_value = token.split("=", 1)[1]
-            try:
-                threads = int(raw_value)
-            except ValueError:
-                print(f"Ignoring unparseable --threads value: {raw_value!r}", file=sys.stderr)
+            threads = _parse_threads(token.split("=", 1)[1], threads)
             i += 1
             continue
         if token == "--no-jit":

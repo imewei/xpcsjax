@@ -275,7 +275,7 @@ class ConfigTextEditorDialog(QDialog):
         try:
             self._editor.setPlainText(self._path.read_text(encoding="utf-8"))
             self._load_error = None
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:  # UnicodeError: e.g. a UTF-16 file
             self._load_error = str(exc)
             self._editor.setPlainText("")
         if self._load_error is None:

@@ -396,3 +396,22 @@ def test_compute_pool_matches_direct_kernel() -> None:
             # shutdown is idempotent
             pool.shutdown()
             pool.shutdown()
+
+
+@shm_required
+def test_shared_arrays_accept_positive_infinity_mask_sentinel_and_reject_other_bad_sigma() -> None:
+    phi = np.zeros(3)
+    t1 = np.array([1.0, 2.0, 3.0])
+    g2 = np.array([1.1, 1.2, 1.3])
+    # +inf is the serial kernels' deliberate zero-weight sentinel; it must reach the workers.
+    with pa.OOCSharedArrays(phi, t1, t1, g2, np.array([1.0, np.inf, 1.0]), [(0, 3)]) as shared:
+        ref = shared.get_refs()["sigma"]
+        blk = shared_memory.SharedMemory(name=ref["shm_name"], create=False)
+        try:
+            view = np.ndarray(ref["shape"], dtype=ref["dtype"], buffer=blk.buf)
+            assert np.isposinf(view[1]) and view[0] == 1.0
+        finally:
+            blk.close()
+    for bad in (np.nan, -np.inf, 0.0, -1.0):
+        with pytest.raises(ValueError, match="sigma"):
+            pa.OOCSharedArrays(phi, t1, t1, g2, np.array([1.0, bad, 1.0]), [(0, 3)])

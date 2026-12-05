@@ -98,7 +98,7 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
     >>> params = model.get_default_parameters()
     >>> import jax.numpy as jnp
     >>> t1, t2 = jnp.meshgrid(jnp.arange(64.0), jnp.arange(64.0), indexing="ij")
-    >>> c2 = model.compute_g1(params, t1, t2, jnp.array(0.0), q=0.01, L=0.0)
+    >>> c2 = model.compute_g1(params, t1, t2, jnp.array(0.0), q=0.01, L=0.0, dt=0.1)
     >>> c2.shape
     (64, 64)
     """
@@ -162,8 +162,8 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
             Geometric length, unused by the heterodyne kernel and kept only for
             interface compatibility with :class:`PhysicsModelBase`.
         dt : float or None, default=None
-            Time step. If ``None``, inferred from the ``t1`` diagonal spacing
-            (falling back to ``1.0`` when fewer than two time points).
+            Time step in seconds, from ``analyzer_parameters.dt``. Required: ``None``
+            raises ``ValueError`` (it is never inferred from the time axis or defaulted).
 
         Returns
         -------

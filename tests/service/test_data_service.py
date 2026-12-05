@@ -99,3 +99,35 @@ def test_resolve_phi_angles_parses_comma_string():
 
 def test_resolve_phi_angles_none_when_no_source():
     assert svc_data.resolve_phi_angles(_cm({})) is None
+
+
+def test_explicit_phi_subset_overrides_the_configured_phi_window(monkeypatch):
+    # The real angle filter runs here (the tests above mock it away). The default
+    # static window [-10, 10] would otherwise drop the explicitly requested 90 deg.
+    base = {
+        "c2_exp": np.arange(3 * 4 * 4, dtype=float).reshape(3, 4, 4),
+        "phi_angles_list": np.array([0.0, 45.0, 90.0]),
+    }
+    monkeypatch.setattr(
+        svc_data, "load_xpcs_data", lambda config_dict: {k: v.copy() for k, v in base.items()}
+    )
+    cfg = {
+        "analysis_mode": "static_isotropic",
+        "phi_filtering": {"enabled": True, "target_ranges": [{"min_angle": -10.0, "max_angle": 10.0}]},
+    }
+    out = svc_data.load_dataset(_cm(cfg), phi_subset=[0.0, 90.0])
+    assert out["phi_angles_list"].tolist() == [0.0, 90.0]
+    assert out["c2_exp"].shape[0] == 2
+    # no subset -> the configured window still applies
+    out = svc_data.load_dataset(_cm(cfg), phi_subset=None)
+    assert out["phi_angles_list"].tolist() == [0.0]
+
+
+def test_explicit_phi_subset_still_normalizes_angles(monkeypatch):
+    base = {"c2_exp": np.zeros((2, 3, 3)), "phi_angles_list": np.array([0.0, 270.0])}
+    monkeypatch.setattr(
+        svc_data, "load_xpcs_data", lambda config_dict: {k: v.copy() for k, v in base.items()}
+    )
+    cfg = {"analysis_mode": "static_isotropic", "phi_filtering": {"enabled": True, "target_ranges": [{"min_angle": -10.0, "max_angle": 10.0}]}}
+    out = svc_data.load_dataset(_cm(cfg), phi_subset=[0.0, -90.0])
+    assert out["phi_angles_list"].tolist() == [0.0, -90.0]

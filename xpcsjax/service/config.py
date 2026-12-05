@@ -228,7 +228,7 @@ def validate_config(config: dict) -> ValidationReport:
         for name, value in zip(names, values, strict=False):
             try:
                 numeric = float(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):  # OverflowError: int beyond float range
                 errors.append(f"{name}: value {value!r} is not numeric")
                 continue
             if name in expected:

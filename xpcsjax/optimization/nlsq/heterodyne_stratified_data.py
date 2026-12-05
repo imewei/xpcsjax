@@ -173,9 +173,10 @@ def build_heterodyne_stratified_data(
             w_arr = w_arr[np.newaxis, ...]
         # Broadcast to (n_phi, n_t, n_t)
         w_arr = np.broadcast_to(w_arr, (n_phi, n_t, n_t)).copy()
-        # sigma = 1/sqrt(weight); weight <= 0 -> inf so the pixel's residual is 0.
+        # sigma = 1/sqrt(weight); a non-positive or non-finite weight -> inf so the
+        # pixel's residual is 0 (a mask, not an observation).
         with np.errstate(divide="ignore", invalid="ignore"):
-            sigma = np.where(w_arr > 0, 1.0 / np.sqrt(w_arr), np.inf)
+            sigma = np.where(np.isfinite(w_arr) & (w_arr > 0), 1.0 / np.sqrt(w_arr), np.inf)
     else:
         # Unweighted: None sentinel instead of a dense (n_phi, n_t, n_t) ones
         # array. create_stratified_chunks forwards None unchanged; the engine and

@@ -222,9 +222,16 @@ def _validate_data_structure(data: dict[str, Any], report: DataQualityReport) ->
             )
 
 
+# Text entries the loader attaches to the data dict (the load_degradations list of strings);
+# they are not arrays, so the numeric checks and statistics skip them.
+_NARRATIVE_KEYS = frozenset({"load_degradations"})
+
+
 def _validate_data_integrity(data: dict[str, Any], report: DataQualityReport) -> None:
     """Validate data integrity (finite values, reasonable ranges)."""
     for key, value in data.items():
+        if key in _NARRATIVE_KEYS:
+            continue
         if isinstance(value, (np.ndarray, list)) or hasattr(value, "shape"):
             # Convert to numpy for validation
             arr = np.asarray(value)
@@ -632,6 +639,8 @@ def _compute_data_statistics(data: dict[str, Any], report: DataQualityReport) ->
         stats = {}
 
         for key, value in data.items():
+            if key in _NARRATIVE_KEYS:
+                continue
             if isinstance(value, (np.ndarray, list)) or hasattr(value, "shape"):
                 arr = np.asarray(value)
 

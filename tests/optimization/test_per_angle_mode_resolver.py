@@ -65,3 +65,16 @@ def test_n_optimized_truth_table(mode, n_phi, expected):
 def test_n_optimized_rejects_unresolved_token():
     with pytest.raises(ValueError, match="unknown per_angle_mode"):
         n_optimized("auto", 10)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad", ["five", float("inf"), float("nan")])
+def test_unusable_threshold_uses_the_default_and_says_so(bad, caplog):
+    with caplog.at_level("WARNING"):
+        assert resolve_per_angle_mode("auto", 4, bad) == "averaged"  # default 3 <= n_phi 4
+    assert "constant_scaling_threshold" in caplog.text
+
+
+def test_unset_threshold_uses_the_default_quietly(caplog):
+    with caplog.at_level("WARNING"):
+        assert resolve_per_angle_mode("auto", 4, None) == "averaged"
+    assert "constant_scaling_threshold" not in caplog.text

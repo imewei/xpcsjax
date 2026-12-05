@@ -65,7 +65,7 @@ def test_bin_skip_raises_instead_of_misaligning(tmp_path):
     path = tmp_path / "aps_u.h5"
     _write_aps_u_file(path, n_processed_bins=3, n_matrices=2)
     loader = _loader()
-    with pytest.raises(XPCSDataFormatError, match="exceeds available matrices"):
+    with pytest.raises(XPCSDataFormatError, match="inconsistent between the processed_bins mapping"):
         loader._load_aps_u_format(str(path))
 
 
@@ -79,3 +79,43 @@ def test_matched_bins_and_matrices_load_cleanly(tmp_path):
     # proves execution reached (and passed) the fixed block under test.
     result = loader._load_aps_u_format(str(path))
     assert result["c2_exp"].shape[0] == 1
+
+
+
+def _write_gapped_aps_u_file(path, *, processed_bins, keys) -> None:
+    """q-grid of len(processed_bins) points, n_phi=1; matrix ``k`` has c2[0, 1] == k + 1."""
+    n_t = 4
+    with h5py.File(path, "w") as f:
+        f.create_dataset("xpcs/twotime/processed_bins", data=np.asarray(processed_bins, dtype=np.int64))
+        f.create_dataset(
+            "xpcs/qmap/dynamic_v_list_dim0", data=np.linspace(0.01, 0.02, max(processed_bins))
+        )
+        f.create_dataset("xpcs/qmap/dynamic_v_list_dim1", data=np.array([0.0]))
+        grp = f.create_group("xpcs/twotime/correlation_map")
+        for k, key in enumerate(keys):
+            half = np.zeros((n_t, n_t))
+            half[0, 1] = k + 1
+            grp.create_dataset(key, data=half)
+
+
+def test_missing_middle_matrix_raises_instead_of_pairing_the_next_one(tmp_path):
+    """c2_00002 is gone: bin 2 (q=0.015) must not silently receive c2_00003's data."""
+    path = tmp_path / "gap.h5"
+    _write_gapped_aps_u_file(path, processed_bins=[1, 2, 3], keys=["c2_00001", "c2_00003"])
+    loader = _loader()
+    loader.settings = loader_settings(q=0.015, dt=0.1, start_frame=1, end_frame=4)
+    with pytest.raises(XPCSDataFormatError, match="inconsistent between the processed_bins mapping"):
+        loader._load_aps_u_format(str(path))
+
+
+def test_nonconsecutive_processed_bins_with_equal_counts_keep_the_positional_mapping(tmp_path):
+    path = tmp_path / "nonconsecutive.h5"
+    _write_gapped_aps_u_file(
+        path, processed_bins=[1, 3, 5], keys=["c2_00001", "c2_00003", "c2_00005"]
+    )
+    loader = _loader()
+    loader.settings = loader_settings(q=0.015, dt=0.1, start_frame=1, end_frame=4)
+    result = loader._load_aps_u_format(str(path))
+    assert result["c2_exp"].shape[0] == 1
+    # Bin 3 (position 1) -> the second matrix, exactly as before this guard existed.
+    assert float(result["c2_exp"][0, 0, 1]) == 2.0

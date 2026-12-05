@@ -101,3 +101,17 @@ for pkg in (
 ):
 """
     assert _extract_collect_all_names(synthetic_spec) == {"matplotlib", "numpy"}
+
+
+def test_spec_script_resolves_from_spec_dir_and_builds_onedir():
+    # PyInstaller resolves Analysis scripts relative to the spec file's directory, and a
+    # one-dir build needs exclude_binaries=True on the EXE (COLLECT gathers the binaries).
+    import re
+    from pathlib import Path
+
+    spec = Path(__file__).resolve().parents[2] / "packaging" / "xpcsjax-gui.spec"
+    src = spec.read_text(encoding="utf-8")
+    match = re.search(r"Analysis\(\[\"([^\"]+)\"\]", src)
+    assert match is not None
+    assert (spec.parent / match.group(1)).is_file()
+    assert re.search(r"EXE\([^)]*exclude_binaries=True", src)

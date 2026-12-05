@@ -40,6 +40,12 @@ logger = get_logger(__name__)
 # Negative lookbehind excludes ${var}, which is already valid Template syntax.
 _OLD_FORMAT_RE = re.compile(r"(?<!\$)\{(\w+)(?::[^}]*)?\}")
 
+# Bumped when a cache written by an older version may hold rows the loader no longer accepts.
+# 2.1: APS-U/APS-old matrices are only paired with (q, phi) rows when their counts agree, and
+# APS-old keeps only rows inside the q band (no nearest-ten widening); an older cache built
+# from an inconsistent file or a widened band carries mislabelled rows and bypasses those checks.
+CACHE_VERSION = "2.1"
+
 
 def migrate_cache_template(template: str) -> str:
     """Auto-convert old {var} format templates to ${var} syntax.
@@ -273,9 +279,13 @@ def load_from_cache(
         # The axes are produced by arbitrary tools (arange*dt vs linspace differ in the last
         # bit), so this consistency check allows rounding; the dt comparison above is exact.
         tol = 1e-12 * loader.settings.dt
-        if cached_t1.shape != t1.shape or not (
-            np.allclose(cached_t1, t1, rtol=1e-12, atol=tol)
-            and np.allclose(cached_t2, t2, rtol=1e-12, atol=tol)
+        if (
+            cached_t1.shape != t1.shape
+            or cached_t2.shape != t2.shape
+            or not (
+                np.allclose(cached_t1, t1, rtol=1e-12, atol=tol)
+                and np.allclose(cached_t2, t2, rtol=1e-12, atol=tol)
+            )
         ):
             from xpcsjax.data.xpcs_loader import XPCSDataFormatError
 
@@ -357,7 +367,7 @@ def save_to_cache(loader: XPCSDataLoader, data: dict[str, Any], cache_path: str)
         # DATA-1 fallbacks that shaped these rows (e.g. filter fell back to all
         # data); replayed on a cache hit so a warm load is not silently "clean".
         "load_degradations": [str(r) for r in getattr(loader, "load_degradations", [])],
-        "cache_version": "2.0",
+        "cache_version": CACHE_VERSION,
         "selective_q_caching": True,
         # q_tolerance_fraction drives the q-band width used to select which
         # (q, phi) rows get cached (_load_aps_old_format); like dt, it isn't
@@ -473,6 +483,22 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
                 "match; serving the cache as-is (delete and regenerate if "
                 "the content actually changed).",
             )
+
+    if stat is not None and cache_metadata.get("cache_version") != CACHE_VERSION:
+        # Rebuild from the source file when it is there (one os.stat, no HDF5 read on a hit);
+        # offline caches (no source) and explicit source NPZs (stat is None) stay readable.
+        raise CacheStaleError(
+            f"Cache was written by an older loader (cache_version="
+            f"{cache_metadata.get('cache_version')!r}, current {CACHE_VERSION!r}) and may "
+            "hold unvalidated rows; rebuilding it from the source file."
+        )
+    if cache_metadata.get("cache_version") != CACHE_VERSION:
+        logger.warning(
+            "Serving a cache written by an older loader (cache_version=%r, current %r) because "
+            "there is no source file to rebuild it from; it may hold unvalidated rows.",
+            cache_metadata.get("cache_version"),
+            CACHE_VERSION,
+        )
 
     current_config_q = loader.settings.q
     cached_config_q = cache_metadata.get("config_wavevector_q")

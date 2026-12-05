@@ -43,7 +43,7 @@ _PLAIN = (
 )
 
 
-def _layer2_fit(data, n_phi, resolved=None):
+def _layer2_fit(data, n_phi, resolved=None, regularization=None):
     return hs.fit_with_stratified_hybrid_streaming(
         stratified_data=data,
         per_angle_scaling=True,
@@ -64,7 +64,7 @@ def _layer2_fit(data, n_phi, resolved=None):
         anti_degeneracy_config={
             "per_angle_mode": "individual",
             "hierarchical": {"enable": True, "max_outer_iterations": 1},
-            "regularization": {"enable": False},
+            "regularization": regularization or {"enable": False},
             "gradient_monitoring": {"enable": False},
         },
     )
@@ -228,3 +228,40 @@ def test_chunk_only_input_is_checked_over_all_its_rows():
     assert np.all(np.isfinite(popt))
     with pytest.raises(NLSQTimeAxisError, match="one time axis"):
         _layer2_fit(*_chunk_only(0.05))
+
+
+@pytest.mark.parametrize("bad", [10**400, float("inf"), float("nan")])
+@pytest.mark.parametrize("enable", [False, True])
+def test_unrepresentable_regularization_numbers_do_not_abort_streaming(bad, enable):
+    """A disabled or enabled L3 block with unusable numbers falls back to local defaults (A51)."""
+    out = _layer2_fit(
+        *small._laminar_dataset(),
+        regularization={"enable": enable, "lambda": bad, "target_cv": bad, "max_cv": bad},
+    )
+    assert out is not None
+
+
+def test_unique_streaming_axes_sorted_float64_for_chunks_and_flat():
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import _unique_streaming_axes
+
+    def chunk(phi, t1, t2):
+        return SimpleNamespace(
+            phi=np.asarray(phi, np.float32), t1=np.asarray(t1, np.float32), t2=np.asarray(t2)
+        )
+
+    chunks = SimpleNamespace(
+        chunks=[chunk([2, 1, 2], [0.5, 0, 0.5], [0, 0.5, 0]), chunk([3], [1], [1])]
+    )
+    flat = SimpleNamespace(
+        phi_flat=np.array([2, 1, 3], np.float32),
+        t1_flat=np.array([0.5, 0, 1], np.float32),
+        t2_flat=np.array([0, 0.5, 1]),
+    )
+    for data in (chunks, flat):
+        phi, t1, t2 = _unique_streaming_axes(data)
+        assert [a.dtype for a in (phi, t1, t2)] == [np.float64] * 3
+        np.testing.assert_array_equal(phi, [1, 2, 3])
+        np.testing.assert_array_equal(t1, [0, 0.5, 1])
+        np.testing.assert_array_equal(t2, [0, 0.5, 1])

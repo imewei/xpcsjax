@@ -280,23 +280,27 @@ class GradientCollapseMonitor:
                 self.best_loss = loss
                 self.best_params = params.copy()
 
-        # No per-angle scaling block to compare against (e.g. frozen/constant
-        # per-angle mode): a zero per_angle_grad_norm is then definitional, not
-        # diagnostic, so the ratio-based collapse check below is meaningless —
-        # skip it rather than let denom=0 unconditionally report inf/COLLAPSE.
-        if self.per_angle_indices.size == 0:
+        # No per-angle scaling block to compare against (e.g. frozen/constant per-angle mode):
+        # a zero per_angle_grad_norm is then definitional, not diagnostic, so the ratio-based
+        # collapse check is meaningless and stays disabled. Independently configured watched
+        # parameters are still checked; with none configured the monitor returns early.
+        has_ratio = self.per_angle_indices.size > 0
+        if not has_ratio and not self.config.watch_parameters:
             return "OK"
-
         # Compute gradient norms
         physical_grad_norm = np.linalg.norm(gradients[self.physical_indices])
-        per_angle_grad_norm = np.linalg.norm(gradients[self.per_angle_indices])
+        per_angle_grad_norm = (
+            np.linalg.norm(gradients[self.per_angle_indices]) if has_ratio else 0.0
+        )
 
         # Compute ratio. A zero / non-finite per-angle(scaling) denominator
         # means the scaling block itself collapsed (the opposite degeneracy
         # end) -> ratio is inf, which the dual-ended trigger below treats as a
         # collapse rather than masking it with a tiny epsilon.
         denom = per_angle_grad_norm
-        if denom > 0 and np.isfinite(denom):
+        if not has_ratio:
+            ratio = float("nan")  # no ratio exists without a scaling block
+        elif denom > 0 and np.isfinite(denom):
             ratio = float(physical_grad_norm / denom)
         else:
             ratio = float("inf")
@@ -312,38 +316,40 @@ class GradientCollapseMonitor:
             }
         )
 
-        # Check for collapse at either degeneracy end: a low ratio (physical
-        # block collapsing) OR a non-finite ratio (scaling block collapsed,
-        # denom was zero/non-finite). Since `inf < threshold` is False, the
-        # latter would be silently missed by a single-ended test.
-        triggered = (ratio < self.config.ratio_threshold) or (not np.isfinite(ratio))
-        if triggered:
-            self.consecutive_count += 1
-        else:
-            self.consecutive_count = 0
-            # Re-arm detection after recovery so future collapses are tracked
-            self.collapse_detected = False
+        ratio_collapse_triggered = False
+        if has_ratio:
+            # Check for collapse at either degeneracy end: a low ratio (physical
+            # block collapsing) OR a non-finite ratio (scaling block collapsed,
+            # denom was zero/non-finite). Since `inf < threshold` is False, the
+            # latter would be silently missed by a single-ended test.
+            triggered = (ratio < self.config.ratio_threshold) or (not np.isfinite(ratio))
+            if triggered:
+                self.consecutive_count += 1
+            else:
+                self.consecutive_count = 0
+                # Re-arm detection after recovery so future collapses are tracked
+                self.collapse_detected = False
 
-        # Trigger collapse detection (re-arms after recovery)
-        ratio_collapse_triggered = self.consecutive_count >= self.config.consecutive_triggers
-        if ratio_collapse_triggered and not self.collapse_detected:
-            self.collapse_detected = True
-            event = CollapseEvent(
-                iteration=iteration,
-                ratio=float(ratio),
-                physical_grad_norm=float(physical_grad_norm),
-                per_angle_grad_norm=float(per_angle_grad_norm),
-                response_mode=self.config.response_mode,
-            )
-            self.collapse_events.append(event)
+            # Trigger collapse detection (re-arms after recovery)
+            ratio_collapse_triggered = self.consecutive_count >= self.config.consecutive_triggers
+            if ratio_collapse_triggered and not self.collapse_detected:
+                self.collapse_detected = True
+                event = CollapseEvent(
+                    iteration=iteration,
+                    ratio=float(ratio),
+                    physical_grad_norm=float(physical_grad_norm),
+                    per_angle_grad_norm=float(per_angle_grad_norm),
+                    response_mode=self.config.response_mode,
+                )
+                self.collapse_events.append(event)
 
-            logger.warning(
-                f"GRADIENT COLLAPSE DETECTED at iteration {iteration}! "
-                f"ratio={ratio:.6f} (threshold={self.config.ratio_threshold})"
-            )
-            logger.warning(f"  Physical gradient norm: {physical_grad_norm:.6e}")
-            logger.warning(f"  Per-angle gradient norm: {per_angle_grad_norm:.6e}")
-            logger.warning(f"  Response mode: {self.config.response_mode}")
+                logger.warning(
+                    f"GRADIENT COLLAPSE DETECTED at iteration {iteration}! "
+                    f"ratio={ratio:.6f} (threshold={self.config.ratio_threshold})"
+                )
+                logger.warning(f"  Physical gradient norm: {physical_grad_norm:.6e}")
+                logger.warning(f"  Per-angle gradient norm: {per_angle_grad_norm:.6e}")
+                logger.warning(f"  Response mode: {self.config.response_mode}")
 
         # NEW (Dec 2025): Check watched parameters for gradient collapse
         # This specifically monitors parameters like gamma_dot_t0 that can
@@ -425,15 +431,18 @@ class GradientCollapseMonitor:
             }
 
         ratios = [h["ratio"] for h in self.history]
+        # A monitor with no scaling block records NaN ratios (no ratio exists): report NaN stats
+        # instead of letting nanmin/nanmean of an all-NaN list warn.
+        valid = [r for r in ratios if not np.isnan(r)]
         physical_norms = [h["physical_grad_norm"] for h in self.history]
 
         diag = {
             "enabled": self.config.enable,
             "n_checks": len(self.history),
-            "min_ratio": float(np.nanmin(ratios)),
-            "max_ratio": float(np.nanmax(ratios)),
-            "mean_ratio": float(np.nanmean(ratios)),
-            "final_ratio": ratios[-1] if ratios else None,
+            "min_ratio": float(np.nanmin(valid)) if valid else float("nan"),
+            "max_ratio": float(np.nanmax(valid)) if valid else float("nan"),
+            "mean_ratio": float(np.nanmean(valid)) if valid else float("nan"),
+            "final_ratio": ratios[-1] if ratios else None,  # NaN when no scaling block
             "min_physical_grad": float(np.nanmin(physical_norms)),
             "max_physical_grad": float(np.nanmax(physical_norms)),
             "mean_physical_grad": float(np.nanmean(physical_norms)),
@@ -464,10 +473,11 @@ class GradientCollapseMonitor:
 
         logger.info("Gradient Collapse Monitor Summary:")
         logger.info(f"  Checks performed: {diag['n_checks']}")
-        logger.info(
-            f"  Gradient ratio: min={diag['min_ratio']:.6f}, "
-            f"max={diag['max_ratio']:.6f}, mean={diag['mean_ratio']:.6f}"
-        )
+        if not np.isnan(diag["min_ratio"]):
+            logger.info(
+                f"  Gradient ratio: min={diag['min_ratio']:.6f}, "
+                f"max={diag['max_ratio']:.6f}, mean={diag['mean_ratio']:.6f}"
+            )
         logger.info(f"  Threshold: {diag['threshold']}")
 
         if diag["collapse_detected"]:
@@ -562,8 +572,8 @@ def gradient_monitor_diagnostics(monitor, *, mechanism="per_iteration_gradient_r
     is tagged ``mechanism="post_solve_fallback"`` so callers run the post-solve
     covariance-condition check instead.
     """
-    ratios = [float(h["ratio"]) for h in monitor.history]
-    n_obs = len(ratios)
+    n_obs = len(monitor.history)
+    ratios = [r for r in (float(h["ratio"]) for h in monitor.history) if not np.isnan(r)]
     return {
         "collapse_detected": bool(monitor.collapse_detected),
         "trigger_count": int(len(monitor.collapse_events)),

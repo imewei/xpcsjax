@@ -26,6 +26,7 @@ from xpcsjax.optimization.exceptions import NLSQOptimizationError
 from xpcsjax.optimization.nlsq.anti_degeneracy_controller import (
     AntiDegeneracyController,
 )
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, gauss_newton_covariance
 from xpcsjax.optimization.nlsq.data_prep import (
     full_sigma_grid,
@@ -824,10 +825,10 @@ def fit_with_stratified_least_squares(
 
     # Extract convergence tolerances from NLSQConfig (BUG-14 fix)
     cfg = nlsq_config_dict or {}
-    opt_ftol = float(cfg.get("ftol", cfg.get("tolerance", 1e-8)))
-    opt_xtol = float(cfg.get("xtol", 1e-8))
-    opt_gtol = float(cfg.get("gtol", 1e-8))
-    opt_max_nfev = int(cfg.get("max_iterations", 1000))
+    opt_ftol = safe_float(cfg.get("ftol", cfg.get("tolerance")), 1e-8)
+    opt_xtol = safe_float(cfg.get("xtol"), 1e-8)
+    opt_gtol = safe_float(cfg.get("gtol"), 1e-8)
+    opt_max_nfev = safe_int(cfg.get("max_iterations"), 1000)
 
     ls = LeastSquares(enable_stability=True, enable_diagnostics=True)
 

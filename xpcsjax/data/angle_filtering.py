@@ -55,12 +55,26 @@ def normalize_angle_to_symmetric_range(angle: float | np.ndarray) -> float | np.
     -150.0
     >>> normalize_angle_to_symmetric_range(-210.0)
     150.0
-    >>> normalize_angle_to_symmetric_range(np.array([0, 90, 210, -210]))
-    array([  0.,  90., -150.,  150.])
-    >>> normalize_angle_to_symmetric_range(np.array([180, -180, 360]))
-    array([180., -180.,   0.])
+    >>> normalize_angle_to_symmetric_range(np.array([0.0, 90.0, 210.0, -210.0]))
+    array([   0.,   90., -150.,  150.])
+    >>> normalize_angle_to_symmetric_range(np.array([180.0, -180.0, 360.0]))
+    array([ 180., -180.,    0.])
     """
     angle_array = np.asarray(angle)
+    if np.issubdtype(angle_array.dtype, np.integer):
+        # Unsigned ints wrap on `wrapped - 360` (359 -> 65535 for uint16) and narrow ints
+        # overflow on `% 360`, so do the arithmetic in int64. uint64 can exceed int64, so its
+        # modulo is taken first in its own dtype (exact for any magnitude).
+        if angle_array.dtype == np.uint64:
+            wrapped = (angle_array % np.uint64(360)).astype(np.int64)
+        else:
+            wrapped = angle_array.astype(np.int64) % 360
+        wrapped = np.where(wrapped > 180, wrapped - 360, wrapped)
+        in_range = (angle_array >= -180) & (angle_array <= 180)
+        normalized = np.where(
+            in_range, np.where(in_range, angle_array, 0).astype(np.int64), wrapped
+        )
+        return float(normalized) if np.isscalar(angle) else normalized
     wrapped = angle_array % 360
     wrapped = np.where(wrapped > 180, wrapped - 360, wrapped)
     # Inputs already within the symmetric range are returned unchanged
@@ -133,12 +147,26 @@ def angle_in_range(angle: float, min_angle: float, max_angle: float) -> bool:
     >>> angle_in_range(0.0, 170.0, -170.0)  # Outside wrapped range
     False
     """
-    if min_angle <= max_angle:
-        # Normal range (doesn't span ±180° boundary)
-        return min_angle <= angle <= max_angle
-    # Wrapped range (spans ±180° boundary)
-    # Angle matches if it's >= min_angle OR <= max_angle
-    return angle >= min_angle or angle <= max_angle
+    return bool(angle_mask_in_range(np.asarray(angle), min_angle, max_angle))
+
+
+def angle_mask_in_range(angles: Any, min_angle: float, max_angle: float) -> Any:
+    """Vectorized :func:`angle_in_range` for normalized NumPy or JAX arrays.
+
+    +180 and -180 are the same direction (``normalize_angle_to_symmetric_range`` keeps
+    whichever endpoint it was given), so a closed ordinary window holding one endpoint
+    holds the other: ``[170, 180]`` keeps -180 and ``[-180, -170]`` keeps +180. A wrapped
+    window (``min_angle > max_angle``) already contains both endpoints. The bounds are
+    plain floats, so the extra masks are chosen outside any traced code.
+    """
+    if min_angle > max_angle:
+        return (angles >= min_angle) | (angles <= max_angle)
+    mask = (angles >= min_angle) & (angles <= max_angle)
+    if min_angle <= 180 <= max_angle:
+        mask = mask | (angles == -180)
+    if min_angle <= -180 <= max_angle:
+        mask = mask | (angles == 180)
+    return mask
 
 
 def apply_angle_filtering(

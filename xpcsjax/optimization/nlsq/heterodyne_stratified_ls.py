@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import (
     _chunked_jacfwd_dense,
     gauss_newton_covariance,
@@ -505,10 +506,10 @@ def _run_hierarchical_layers(
 
     hier_config = HierarchicalConfig(
         enable=True,
-        max_outer_iterations=int(hier_cfg.get("max_outer_iterations", 5)),
-        outer_tolerance=float(hier_cfg.get("outer_tolerance", 1e-6)),
-        physical_max_iterations=int(hier_cfg.get("physical_max_iterations", 100)),
-        per_angle_max_iterations=int(hier_cfg.get("per_angle_max_iterations", 50)),
+        max_outer_iterations=safe_int(hier_cfg.get("max_outer_iterations"), 5),
+        outer_tolerance=safe_float(hier_cfg.get("outer_tolerance"), 1e-6),
+        physical_max_iterations=safe_int(hier_cfg.get("physical_max_iterations"), 100),
+        per_angle_max_iterations=safe_int(hier_cfg.get("per_angle_max_iterations"), 50),
     )
     optimizer = HierarchicalOptimizer(
         config=hier_config,

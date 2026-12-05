@@ -90,7 +90,13 @@ class FitQueueController(QObject):
         Ignores a ``run_id`` that is already active or pending (defensive — run
         ids are unique UUIDs, but a duplicate would corrupt slot accounting).
         """
-        if run_id in self._handles or any(j.run_id == run_id for j in self._pending):
+        # A run id is unique per run; while a cancelled worker with this id is still winding
+        # down it may write into the directory, so the id cannot start again until it is reaped.
+        if (
+            run_id in self._handles
+            or run_id in self._cancelling
+            or any(j.run_id == run_id for j in self._pending)
+        ):
             return
         self._output_dirs[run_id] = str(output_dir)
         self._pending.append(
@@ -115,7 +121,10 @@ class FitQueueController(QObject):
         ``MainWindow._per_run_output_dir``'s ``<base>/runs/<run_id>`` contract) —
         so a misconfigured shared output dir is never blown away. Best-effort.
         """
-        out = self._output_dirs.pop(run_id, None)
+        self._remove_run_dir(run_id, self._output_dirs.pop(run_id, None))
+
+    @staticmethod
+    def _remove_run_dir(run_id: str, out: str | None) -> None:
         if not out:
             return
         path = Path(out)
@@ -160,7 +169,9 @@ class FitQueueController(QObject):
             handle.reaped.connect(partial(self._on_cancel_reaped, run_id))
             handle.cancel()  # non-blocking: signals sent + reader torn down
             self._cancelled.discard(run_id)  # no Died will arrive; don't leak the marker
-            self._cleanup_output_dir(run_id)  # remove the partial per-run output dir
+            # Sweep now but keep the _output_dirs entry: the worker may still write until it is
+            # reaped, and _cleanup_output_dir sweeps again (and pops) on reap or shutdown.
+            self._remove_run_dir(run_id, self._output_dirs.get(run_id))
             self.run_status_changed.emit(run_id, "cancelled")
             self._try_start_next()  # promote the next queued job into the freed slot
         elif handle is not None:
@@ -208,15 +219,23 @@ class FitQueueController(QObject):
                 handle._cancel_blocking()
             handle.shutdown()  # join the reader QThread (app close / atexit)
         self._handles.clear()  # drop the now-dead handles (no stale references)
-        for handle in list(self._cancelling.values()):
+        for run_id, handle in list(self._cancelling.items()):
             if handle.is_running():
                 handle._cancel_blocking()
             handle.shutdown()
+            # Quitting before the reap timer: `reaped` will never fire, so sweep here.
+            self._cleanup_output_dir(run_id)
         self._cancelling.clear()
 
     def _on_cancel_reaped(self, run_id: str) -> None:
-        """Drop the keep-alive reference once a non-blocking cancel finishes."""
+        """Drop the keep-alive reference once a non-blocking cancel finishes.
+
+        Also removes anything the cancelled worker wrote between ``cancel()`` and now.
+        ``enqueue`` refuses ``run_id`` while it is in ``_cancelling``, so no newer run can
+        own the directory yet.
+        """
         self._cancelling.pop(run_id, None)
+        self._cleanup_output_dir(run_id)
 
     def _try_start_next(self) -> None:
         while self._pending and len(self._handles) < self._max:
