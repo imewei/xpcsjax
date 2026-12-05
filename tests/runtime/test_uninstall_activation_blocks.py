@@ -105,3 +105,15 @@ def test_legacy_header_followed_by_user_code_keeps_it():
 def test_legacy_block_abandoned_when_another_marker_appears_before_closure():
     text = f"{_LEGACY}\nif true; then\n{_COMP_OPEN}\n: c\n{_COMP_CLOSE}\nB=2\n"
     assert uninstall._remove_xpcsjax_blocks(text, "fi") == f"{_LEGACY}\nif true; then\nB=2\n"
+
+
+def test_unmatched_begin_marker_is_reported_not_silently_skipped(tmp_path, caplog):
+    activate = tmp_path / "bin" / "activate"
+    activate.parent.mkdir()
+    text = f"xpcsjax is mentioned\n{_XLA_OPEN}\nunrelated\n"
+    activate.write_text(text, encoding="utf-8")
+    with patch.object(uninstall, "get_venv_path", return_value=tmp_path):
+        with caplog.at_level("WARNING", logger="xpcsjax.uninstall_scripts"):
+            assert uninstall.cleanup_xla_activation_scripts() is False
+    assert "without a matching END marker" in caplog.text
+    assert activate.read_text() == text

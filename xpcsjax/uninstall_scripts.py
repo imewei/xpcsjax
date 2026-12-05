@@ -11,12 +11,15 @@ CLI Entry Point: xpcsjax-cleanup
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
 from xpcsjax.io.json_utils import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 
 class CleanupTarget(NamedTuple):
@@ -460,6 +463,12 @@ def cleanup_xla_activation_scripts(
 
         new_content = _remove_xpcsjax_blocks(content, end_marker)
         if new_content == content:
+            if "# >>> xpcsjax " in content:
+                logger.warning(
+                    "%s has an xpcsjax BEGIN marker without a matching END marker; "
+                    "it was left unchanged. Remove the block by hand.",
+                    script_path,
+                )
             continue
         if verbose:
             action = "Would modify" if dry_run else "Modifying"
