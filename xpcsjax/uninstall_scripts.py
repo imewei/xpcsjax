@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+from xpcsjax.io.json_utils import atomic_write_text
+
 
 class CleanupTarget(NamedTuple):
     """A file or directory to clean up."""
@@ -337,14 +339,11 @@ def _remove_xpcsjax_blocks(content: str, end_marker: str) -> str:
     str
         ``content`` with all xpcsjax-injected blocks removed.
     """
-    _XPCSJAX_BEGIN_HEADERS = (
-        "# >>> xpcsjax completion >>>",
-        "# >>> xpcsjax xla_config >>>",
-    )
-    _XPCSJAX_END_HEADERS = (
-        "# <<< xpcsjax completion <<<",
-        "# <<< xpcsjax xla_config <<<",
-    )
+    # Each BEGIN marker pairs with the END marker of its own kind.
+    _MARKER_PAIRS = {
+        "# >>> xpcsjax completion >>>": "# <<< xpcsjax completion <<<",
+        "# >>> xpcsjax xla_config >>>": "# <<< xpcsjax xla_config <<<",
+    }
     _XPCSJAX_LEGACY_HEADERS = (
         "# xpcsjax shell completion (auto-added by xpcsjax-post-install)",
         "# xpcsjax XLA configuration (auto-added by xpcsjax-post-install)",
@@ -353,56 +352,64 @@ def _remove_xpcsjax_blocks(content: str, end_marker: str) -> str:
 
     lines = content.split("\n")
     result: list[str] = []
-    skipping = False
-    using_end_marker = False  # Track whether to use explicit END marker
-    depth = 0
+    all_markers = set(_MARKER_PAIRS) | set(_MARKER_PAIRS.values())
 
-    for line in lines:
-        stripped = line.strip()
+    def opens_block(line: str) -> bool:
+        return line.startswith(("if ", "if\t")) or (
+            end_marker == "end"
+            and (line in ("if", "for", "while") or line.startswith(("for ", "while ")))
+        )
 
-        if not skipping:
-            if stripped in _XPCSJAX_BEGIN_HEADERS:
-                skipping = True
-                using_end_marker = True
-                depth = 0
-                continue
-            if stripped in _XPCSJAX_LEGACY_HEADERS:
-                skipping = True
-                using_end_marker = False
-                depth = 0
-                continue
-            result.append(line)
-        else:
-            # Explicit END marker takes precedence over shell-syntax depth
-            # tracking — block boundaries are now declarative.
-            if using_end_marker and stripped in _XPCSJAX_END_HEADERS:
-                skipping = False
-                continue
+    def legacy_block_end(start: int) -> int | None:
+        """Index just past the closing shell line of a legacy block, or ``None`` if it is not one.
 
-            if not using_end_marker:
-                # Legacy mode: track shell syntax depth.
-                if end_marker == "fi":
-                    if stripped.startswith("if ") or stripped.startswith("if\t"):
-                        depth += 1
-                    elif (
-                        stripped == end_marker
-                        or stripped.startswith("fi ")
-                        or stripped.startswith("fi;")
-                    ):
-                        depth -= 1
-                        if depth <= 0:
-                            skipping = False
-                            continue
-                else:
-                    if stripped in ("if", "for", "while") or any(
-                        stripped.startswith(kw) for kw in ("if ", "for ", "while ")
-                    ):
-                        depth += 1
-                    elif stripped == end_marker:
-                        depth -= 1
-                        if depth <= 0:
-                            skipping = False
-                            continue
+        The block must open on the first non-blank line after the header and close before
+        any other xpcsjax marker; anything else is user content and is kept.
+        """
+        depth = 0
+        for k in range(start, len(lines)):
+            inner = lines[k].strip()
+            if not inner and depth == 0:
+                continue
+            if inner in all_markers or inner in _XPCSJAX_LEGACY_HEADERS:
+                return None
+            if depth == 0 and not opens_block(inner):
+                return None
+            if opens_block(inner):
+                depth += 1
+            elif inner == end_marker or (end_marker == "fi" and inner.startswith(("fi ", "fi;"))):
+                depth -= 1
+                if depth <= 0:
+                    return k + 1
+        return None
+
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        end_header = _MARKER_PAIRS.get(stripped)
+        if end_header is not None:
+            # Search for the matching END of the same kind, but give up at the first other
+            # marker (a new BEGIN or a mismatched END): the block is malformed and the lines
+            # between neighbouring markers are not ours to delete.
+            close = None
+            for k in range(i + 1, len(lines)):
+                inner = lines[k].strip()
+                if inner == end_header:
+                    close = k
+                    break
+                if inner in all_markers:
+                    break
+            if close is not None:
+                i = close + 1
+                continue
+        elif stripped in _XPCSJAX_LEGACY_HEADERS:
+            # Legacy single-line header: remove only when its shell block closes.
+            stop = legacy_block_end(i + 1)
+            if stop is not None:
+                i = stop
+                continue
+        result.append(lines[i])
+        i += 1
 
     return "\n".join(result)
 
@@ -451,21 +458,22 @@ def cleanup_xla_activation_scripts(
         if "xpcsjax" not in content:
             continue
 
+        new_content = _remove_xpcsjax_blocks(content, end_marker)
+        if new_content == content:
+            continue
         if verbose:
             action = "Would modify" if dry_run else "Modifying"
             print(f"{action}: {script_path} (removing xpcsjax config)")
-
-        if not dry_run:
-            new_content = _remove_xpcsjax_blocks(content, end_marker)
-            if new_content != content:
-                try:
-                    script_path.write_text(new_content, encoding="utf-8")
-                    modified = True
-                except OSError as e:
-                    if verbose:
-                        print(f"  Failed: {e}")
-        else:
+        if dry_run:
             modified = True
+            continue
+        try:
+            # Publish atomically: an interrupted rewrite must never leave a truncated script.
+            atomic_write_text(script_path, new_content)
+            modified = True
+        except OSError as e:
+            if verbose:
+                print(f"  Failed: {e}")
 
     return modified
 

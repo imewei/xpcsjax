@@ -150,6 +150,7 @@ def test_cli_b5(tmp_path, monkeypatch, caplog):
                     "end_frame": 3,
                     "frame_step": 1,
                     "time_unit": "seconds",
+                    "scattering": {"wavevector_q": 0.0054},
                 },
                 "initial_parameters": {
                     "parameter_names": ["D0", "alpha", "D_offset"],

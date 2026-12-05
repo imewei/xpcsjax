@@ -110,7 +110,7 @@ def _build_laminar_stratified_data():
     return strat, init, (lower, upper), n_phi
 
 
-def _fit(execute_layers: bool, *, regularization: bool = True):
+def _fit(execute_layers: bool, *, regularization: bool = True, nlsq_config: dict | None = None):
     from xpcsjax.config.parameter_registry import AnalysisMode
     from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
         fit_with_stratified_least_squares,
@@ -142,7 +142,7 @@ def _fit(execute_layers: bool, *, regularization: bool = True):
         _LOG,
         target_chunk_size=2000,
         anti_degeneracy_config=ad,
-        nlsq_config_dict={"max_iterations": 100},
+        nlsq_config_dict={"max_iterations": 100} if nlsq_config is None else nlsq_config,
         analysis_mode=AnalysisMode.LAMINAR_FLOW,
     )
     return popt, info
@@ -196,3 +196,14 @@ def test_flag_on_l2_without_l3():
     assert "hierarchical" in ad_on
     assert "regularization" not in ad_on  # L3 not configured
     assert info_on["final_cost"] <= info_off["final_cost"] * (1.0 + 1e-3)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 10**400, "oops"])
+@pytest.mark.parametrize("key", ["max_iterations", "ftol", "xtol", "gtol", "tolerance"])
+def test_unrepresentable_solver_options_use_the_local_defaults(key, bad):
+    """Raw YAML numerics must not abort the stratified solve (A51)."""
+    popt, info = _fit(
+        False,
+        nlsq_config={"max_iterations": 100, key: bad} if key != "max_iterations" else {key: bad},
+    )
+    assert np.all(np.isfinite(popt)) and info is not None

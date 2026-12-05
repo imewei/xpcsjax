@@ -17,6 +17,7 @@ This module wraps the resulting style into a single
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from typing import Any
 
@@ -109,8 +110,15 @@ def validate_output_dir(output_dir: Path | None) -> None:
         raise PathValidationError(f"Null bytes not allowed in path: {shown}")
     if _has_traversal_component(output_dir):
         raise PathValidationError(f"Path traversal detected in output directory: {shown}")
-    if output_dir.exists() and not output_dir.is_dir():
-        raise PathValidationError(f"Output path exists but is not a directory: {shown}")
+    # The nearest existing ancestor decides: a file anywhere on the path means mkdir fails
+    # later (``Path.exists`` is False below a file, so the leaf alone is not enough).
+    for candidate in (output_dir, *output_dir.parents):
+        if os.path.lexists(candidate):
+            if not candidate.is_dir():
+                raise PathValidationError(
+                    f"Output path exists but is not a directory: {str(candidate)!r}"
+                )
+            break
 
 
 def load_and_merge_config(

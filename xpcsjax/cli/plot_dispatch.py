@@ -32,6 +32,7 @@ from xpcsjax.cli.plot_families.simulated import (
     _plot_simulated_from_config,
     resolve_phi_angles_for_sim,
 )
+from xpcsjax.config.instrument_settings import InstrumentSettingsError
 from xpcsjax.utils.logging import get_logger, log_exception
 
 if TYPE_CHECKING:
@@ -88,9 +89,16 @@ def dispatch_plots(
     Returns
     -------
     int
-        ``0`` on success — by convention, individual plot failures are logged
-        but do not produce a non-zero exit code. Returns ``0`` even when no
-        plots are produced (caller decides whether that is an error).
+        ``0`` on success — by convention, individual plot *rendering* failures are
+        logged and isolated per family but do not produce a non-zero exit code. Returns
+        ``0`` even when no plots are produced (caller decides whether that is an error).
+
+    Raises
+    ------
+    InstrumentSettingsError
+        For ``--plot-simulated-data`` when the configuration's instrument settings (dt, frames,
+        ``frame_step``, ``time_unit``, q) are missing or unsupported. This is a configuration
+        error, not a rendering failure, so it propagates (the CLI exits non-zero).
     """
     plots_dir = resolve_plots_dir(args, config_manager)
 
@@ -137,6 +145,8 @@ def dispatch_plots(
                         config_manager, contrast, offset, phi_str, plots_dir, data
                     )
                 )
+            except InstrumentSettingsError:
+                raise  # unusable instrument configuration: exit non-zero, not a plot failure
             except Exception as exc:
                 log_exception(
                     logger,

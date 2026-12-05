@@ -17,6 +17,7 @@ from typing import Any
 
 from xpcsjax.config.instrument_settings import instrument_problems
 from xpcsjax.config.manager import ConfigManager
+from xpcsjax.io.json_utils import atomic_write_text
 from xpcsjax.service.config import ValidationReport, available_modes
 from xpcsjax.utils.logging import get_logger
 
@@ -184,8 +185,9 @@ def generate_config(
             content = _fill(content, key, value)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(content)
+    # A failed write must not damage an existing file, and without ``overwrite`` a file another
+    # process created after the check above is never replaced (FileExistsError).
+    atomic_write_text(output_path, content, overwrite=overwrite)
 
     logger.info("Generated xpcsjax configuration: %s (mode=%s)", output_path, mode)
     return output_path
@@ -253,7 +255,7 @@ def validate_config_file(config_path: Path | str) -> ValidationReport:
             parsed = yaml.safe_load(f)
     except yaml.YAMLError as exc:
         return ValidationReport(ok=False, errors=[f"Failed to parse YAML: {exc}"])
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:  # UnicodeError: e.g. a UTF-16 file
         return ValidationReport(ok=False, errors=[f"Failed to read file: {exc}"])
 
     if not isinstance(parsed, dict):

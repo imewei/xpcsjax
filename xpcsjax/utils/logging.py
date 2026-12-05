@@ -158,10 +158,11 @@ _JSON_SAFE_MAX_DEPTH = 20
 def _json_safe(obj: Any, _depth: int = 0) -> Any:
     import math
 
-    # Recursion guard: deeply nested structures degrade to a bounded repr rather
-    # than escaping as a RecursionError (logging is observational only).
+    # Recursion guard: deeply nested structures degrade to a fixed marker rather than
+    # escaping as a RecursionError. Never repr() the subtree: it is past the point where
+    # key redaction can still run, so it could print secrets.
     if _depth > _JSON_SAFE_MAX_DEPTH:
-        return repr(obj)[:500]
+        return "<truncated: nesting too deep>"
 
     if isinstance(obj, dict):
         return {

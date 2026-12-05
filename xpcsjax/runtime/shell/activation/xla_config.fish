@@ -49,7 +49,7 @@ function _xpcsjax_configure_xla
                 set device_count 4
             end
         case '*'
-            if string match -qr '^\d+$' $mode
+            if string match -qr '^0*[1-9][0-9]*$' $mode
                 set device_count $mode
             else
                 echo "Unknown XLA mode: $mode" >&2
