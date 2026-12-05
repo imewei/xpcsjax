@@ -62,3 +62,12 @@ def test_well_shaped_stored_residuals_are_kept(tmp_path):
     path.parent.mkdir(parents=True)
     np.savez(path, c2_exp=exp, c2_fitted=model, residuals=stored)
     np.testing.assert_array_equal(load_viz_bundle(tmp_path).residuals, stored)
+
+
+@pytest.mark.parametrize("key", ["c2_fitted", "residuals", "t1"])
+def test_dropped_nonnumeric_array_is_logged(tmp_path, caplog, key):
+    extra = {key: np.array(["bad", "data"])}
+    with caplog.at_level("WARNING", logger="xpcsjax.gui.viz_bundle"):
+        bundle = load_viz_bundle(_write(tmp_path, **extra))
+    assert bundle is not None
+    assert f"Ignoring {key!r}" in caplog.text

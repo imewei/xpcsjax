@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from numpy.lib.npyio import NpzFile
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -31,9 +34,16 @@ def _get(npz: NpzFile, key: str) -> np.ndarray | None:
     return np.asarray(npz[key]) if key in npz.files else None
 
 
-def _numeric_axis(values: np.ndarray | None) -> np.ndarray | None:
+def _numeric_axis(values: np.ndarray | None, name: str = "array") -> np.ndarray | None:
     """Drop an optional array that is not real-numeric (axes, model, residuals)."""
-    return values if values is not None and values.dtype.kind in "iuf" else None
+    if values is None:
+        return None
+    if values.dtype.kind not in "iuf":
+        logger.warning(
+            "Ignoring %r in the plot bundle: dtype %s is not real-numeric", name, values.dtype
+        )
+        return None
+    return values
 
 
 def load_viz_bundle(result_dir: str | Path) -> VizBundle | None:
@@ -53,14 +63,14 @@ def load_viz_bundle(result_dir: str | Path) -> VizBundle | None:
         return None
     try:
         with np.load(fitted_path) as npz:
-            exp = _numeric_axis(_get(npz, "c2_exp"))
+            exp = _numeric_axis(_get(npz, "c2_exp"), "c2_exp")
             if exp is None:  # absent or not readable as numbers: nothing to show
                 return None
             # A text/complex model or residual array is treated as absent: exp-only views, or
             # the residuals are recomputed from a valid model below.
-            model = _numeric_axis(_get(npz, "c2_fitted"))
-            residuals = _numeric_axis(_get(npz, "residuals"))
-            t1, t2, phi = (_numeric_axis(_get(npz, key)) for key in ("t1", "t2", "phi_angles"))
+            model = _numeric_axis(_get(npz, "c2_fitted"), "c2_fitted")
+            residuals = _numeric_axis(_get(npz, "residuals"), "residuals")
+            t1, t2, phi = (_numeric_axis(_get(npz, key), key) for key in ("t1", "t2", "phi_angles"))
     except (OSError, ValueError, EOFError, zipfile.BadZipFile):
         return None  # unreadable or truncated archive: treated as a missing bundle
 
