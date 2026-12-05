@@ -1622,9 +1622,6 @@ def _fit_joint_averaged_multi_phi(
         regularizer = AdaptiveRegularizer(reg_config, n_phi=n_phi, n_params=len(x0))
         n_penalty_rows = len(regularizer.group_indices)
 
-        # ``sqrt_lambda`` is captured by reference so the diagnostic value
-        # is still tied to the configured lambda; the penalty contribution
-        # itself is degenerate-zero by construction (see comment above).
         _n_penalty_rows_capture = n_penalty_rows
 
         def joint_residual_fn(x: np.ndarray) -> Any:  # type: ignore[return-value]

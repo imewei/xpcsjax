@@ -23,6 +23,12 @@ def test_invalid_regularization_strength_is_a_field_error(lam):
     assert any("group_variance_lambda" in e for e in errors)
 
 
+@pytest.mark.parametrize("lam", [-1.0, float("nan")])
+def test_strength_is_not_validated_while_layer_three_is_off(lam):
+    """The dispatcher skips the check for mode "none", so a config it accepts must validate."""
+    assert NLSQConfig(regularization_mode="none", group_variance_lambda=lam).validate() == []
+
+
 def test_zero_strength_is_valid():
     assert NLSQConfig(regularization_mode="adaptive", group_variance_lambda=0.0).validate() == []
 

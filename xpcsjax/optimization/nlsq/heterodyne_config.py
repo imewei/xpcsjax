@@ -809,7 +809,12 @@ class NLSQConfig:
                 f"must be one of {valid_per_angle_modes}"
             )
 
-        lam_error = regularization_strength_error(self.group_variance_lambda)
+        # Layer 3 off ("none") never reads the strength, so validate() must not reject it either.
+        lam_error = (
+            None
+            if self.regularization_mode == "none"
+            else regularization_strength_error(self.group_variance_lambda)
+        )
         if lam_error:
             errors.append(lam_error)
         valid_regularization_modes = ("none", "tikhonov", "adaptive")

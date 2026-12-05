@@ -98,7 +98,7 @@ def _break_first_chunk(monkeypatch):
     monkeypatch.setattr(CurveFit, "curve_fit", chunk_fit)
 
 
-def _wrapper_large_tier(monkeypatch, **wrapper_kwargs):
+def _wrapper_large_tier(monkeypatch, broken_capture=None, max_retries=1, **wrapper_kwargs):
     """Run the two_component wrapper with a forced LARGE tier whose first chunk fails."""
     from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
     from xpcsjax.optimization.nlsq import heterodyne_memory as hm
@@ -127,8 +127,12 @@ def _wrapper_large_tier(monkeypatch, **wrapper_kwargs):
         ),
     )
     _break_first_chunk(monkeypatch)
+    if broken_capture is not None:  # installed after the setup above, so it fires inside fit()
+        from xpcsjax.optimization.nlsq import recovery
 
-    result = ad.NLSQWrapper(["a", "b"], max_retries=1, **wrapper_kwargs).fit(
+        monkeypatch.setattr(recovery, "capture_dropped_chunks", broken_capture)
+
+    result = ad.NLSQWrapper(["a", "b"], max_retries=max_retries, **wrapper_kwargs).fit(
         lambda p: p[0] * jnp.exp(-p[1] * x) - y,
         np.array([1.0, 1.0]),
         (np.array([0.1, 0.1]), np.array([10.0, 10.0])),
@@ -171,11 +175,37 @@ def test_incompatible_nlsq_internals_stay_loud_and_are_not_retried(monkeypatch):
         calls.append(1)
         raise recovery.NLSQInternalsError("_n_unusable_cov_chunks is missing")
 
-    monkeypatch.setattr(recovery, "capture_dropped_chunks", broken_capture)
+    tiers = []
+    original_call_tier = ad.NLSQWrapper._call_tier
+
+    def spy_call_tier(self, *, tier, **kwargs):
+        tiers.append(tier)
+        return original_call_tier(self, tier=tier, **kwargs)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", spy_call_tier)
     with pytest.raises(recovery.NLSQInternalsError):
-        _wrapper_large_tier(monkeypatch, enable_recovery=True)
+        _wrapper_large_tier(
+            monkeypatch, broken_capture=broken_capture, max_retries=3, enable_recovery=True
+        )
     assert len(calls) == 1, "the wrapper must neither retry nor escalate past it"
-    assert ad.NLSQWrapper  # the tier cascade itself is untouched
+    assert ad.NLSQStrategy.STANDARD not in tiers, "no denser tier may run after the error"
+
+
+def test_a_dropped_chunk_is_not_retried_on_the_same_tier(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    tiers = []
+    original_call_tier = ad.NLSQWrapper._call_tier
+
+    def spy_call_tier(self, *, tier, **kwargs):
+        tiers.append(tier)
+        return original_call_tier(self, tier=tier, **kwargs)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", spy_call_tier)
+    result, _ = _wrapper_large_tier(monkeypatch, max_retries=3)
+
+    assert tiers.count(ad.NLSQStrategy.LARGE) == 1, "the same failing chunks must not be re-run"
+    assert result.success and result.metadata["strategy"] == "standard"
 
 
 def test_two_component_large_tier_without_a_fault_still_finishes_chunked(monkeypatch):

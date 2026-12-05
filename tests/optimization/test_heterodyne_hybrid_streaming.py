@@ -2304,7 +2304,7 @@ def test_streaming_unrepresentable_layer_numbers_use_defaults(bad):
         fit_with_stratified_hybrid_streaming_heterodyne as fit_fn,
     )
 
-    model, c2, phi = _make_synthetic_heterodyne(n_phi=2, n_t=6)
+    model, c2, phi = _make_synthetic_heterodyne(n_phi=3, n_t=6)
     strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
     lo, hi = model.param_manager.get_bounds()
     popt, _pcov, info = fit_fn(
@@ -2338,6 +2338,8 @@ def test_streaming_unrepresentable_layer_numbers_use_defaults(bad):
         },
     )
     assert np.all(np.isfinite(popt))
-    assert (
-        info["anti_degeneracy"]["per_angle_mode"] == "individual"
-    )  # default threshold 3 > n_phi 2
+    # n_phi == 3 meets the default threshold of 3 (``averaged``); an inf/nan threshold used
+    # as-is would give ``individual``, so this tells a defaulted value from a raw one.
+    # A huge but valid integer threshold is a real setting, not a bad value: n_phi < 10**400.
+    expected = "individual" if bad == 10**400 else "averaged"
+    assert info["anti_degeneracy"]["per_angle_mode"] == expected

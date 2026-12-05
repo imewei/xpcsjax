@@ -1089,7 +1089,7 @@ class NLSQWrapper(NLSQAdapterBase):
                             "covariance_is_placeholder": True,  # absent on purpose
                         },
                     )
-                    continue
+                    break  # the same chunks fail again; the cascade takes the full-data tier
 
                 # Apply convergence heuristics (same as NLSQAdapter)
                 success, message, reason = _assess_convergence(
