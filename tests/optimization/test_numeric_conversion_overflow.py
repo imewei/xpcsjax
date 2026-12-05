@@ -130,10 +130,12 @@ def _l4_cfg(**gm):
         {"consecutive_triggers": float("nan")},
     ],
 )
-def test_l4_gate_keeps_defaults_for_unusable_values(gm):
+def test_l4_gate_keeps_defaults_for_unusable_values(gm, caplog):
     from xpcsjax.optimization.nlsq.wrapper import _homodyne_l4_monitoring_enabled
 
-    assert _homodyne_l4_monitoring_enabled(_l4_cfg(**gm)) == (True, 0.01, 5)
+    with caplog.at_level("WARNING"):
+        assert _homodyne_l4_monitoring_enabled(_l4_cfg(**gm)) == (True, 0.01, 5)
+    assert "is not a finite number" in caplog.text
 
 
 def test_l4_gate_accepts_numeric_strings_and_ints():

@@ -297,14 +297,22 @@ def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
             context="gradient_monitoring.ratio_threshold",
         )
     except (TypeError, ValueError):
-        pass
+        _memory_logger.warning(
+            "gradient_monitoring.ratio_threshold=%r is not a finite number; using %r",
+            gm.get("ratio_threshold"),
+            ratio_threshold,
+        )
     try:
         raw_triggers = gm.get("consecutive_triggers", consecutive_triggers)
         consecutive_triggers = int(
             coerce_finite_float(raw_triggers, context="consecutive_triggers")
         )
     except (TypeError, ValueError):
-        pass
+        _memory_logger.warning(
+            "gradient_monitoring.consecutive_triggers=%r is not a finite number; using %r",
+            gm.get("consecutive_triggers"),
+            consecutive_triggers,
+        )
     return enabled, ratio_threshold, consecutive_triggers
 
 
