@@ -319,8 +319,8 @@ def fit_with_out_of_core_accumulation(
     # a fit routes to OUT_OF_CORE instead of STANDARD/CHUNKED.
     nlsq_cfg = dict_section(dict_section(cfg_dict, "optimization"), "nlsq")
     # Relative parameter change (per-component max, not norm). `.get(key,
-    # default)` only substitutes when the key is absent — an explicit
-    # `null` in the YAML must be guarded separately or `float(None)` raises.
+    # default)` substitutes only when the key is absent; `safe_float` also maps an
+    # explicit YAML `null` to the default.
     xtol = safe_float(nlsq_cfg.get("xtol"), 1e-8)
     # Relative cost function change
     ftol = safe_float(nlsq_cfg.get("ftol", nlsq_cfg.get("tolerance")), 1e-8)

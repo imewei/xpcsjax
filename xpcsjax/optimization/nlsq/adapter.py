@@ -578,8 +578,7 @@ def get_or_create_model(
         # Performance Optimization (Spec 001 - FR-006, T042): Use batched vmap
         # computation instead of Python loop for better performance.
 
-        # One conversion per call. The previous per-array cache could serve stale t1/t2 after
-        # an in-place edit of a writable xdata, and the copy is cheap next to the g1 batch.
+        # One conversion per call; the copy is cheap next to the g1 batch.
         xdata_jax = jnp.asarray(xdata)
         t1_batch = xdata_jax[:, 0]
         t2_batch = xdata_jax[:, 1]

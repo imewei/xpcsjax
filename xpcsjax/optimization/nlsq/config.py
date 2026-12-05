@@ -17,6 +17,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -683,8 +684,7 @@ class NLSQConfig:
             full_config = {}
 
         # Extract optimization.nlsq section
-        optimization = full_config.get("optimization") or {}
-        nlsq_config = optimization.get("nlsq") or {}
+        nlsq_config = extract_nlsq_settings(full_config)
 
         if not nlsq_config:
             logger.warning(f"No optimization.nlsq section found in {yaml_path}, using defaults")

@@ -1622,14 +1622,12 @@ def _fit_joint_averaged_multi_phi(
         regularizer = AdaptiveRegularizer(reg_config, n_phi=n_phi, n_params=len(x0))
         n_penalty_rows = len(regularizer.group_indices)
 
-        _n_penalty_rows_capture = n_penalty_rows
-
         def joint_residual_fn(x: np.ndarray) -> Any:  # type: ignore[return-value]
             r = base_residual_fn(x)
             # In averaged mode each "group" has a single scaling scalar, so std = 0 and the
             # penalty is exactly zero whatever lambda is. K rows of zeros keep the augmented
             # length ``n_data + K`` without multiplying by sqrt(lambda).
-            penalty_rows = jnp.zeros(_n_penalty_rows_capture, dtype=jnp.float64)
+            penalty_rows = jnp.zeros(n_penalty_rows, dtype=jnp.float64)
             return jnp.concatenate([r, penalty_rows])
     else:
         joint_residual_fn = base_residual_fn  # type: ignore[assignment]
