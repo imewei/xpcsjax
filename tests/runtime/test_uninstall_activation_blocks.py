@@ -1,6 +1,5 @@
 """A62: activation-script cleanup removes only complete, matching xpcsjax blocks, atomically."""
 
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -37,7 +36,6 @@ def test_interrupted_rewrite_leaves_the_original_script_intact(tmp_path):
     activate = tmp_path / "bin" / "activate"
     activate.parent.mkdir()
     activate.write_text(original, encoding="utf-8")
-    real_replace = uninstall.atomic_write_text
 
     def failing(path, text, **kw):
         raise OSError("simulated full disk")
@@ -48,7 +46,6 @@ def test_interrupted_rewrite_leaves_the_original_script_intact(tmp_path):
         assert activate.read_text() == original
         assert uninstall.cleanup_xla_activation_scripts() is True
     assert activate.read_text() == "export BEFORE=1\nexport AFTER=2\n"
-    assert real_replace is uninstall.atomic_write_text
 
 
 def test_dry_run_reports_only_what_a_real_run_would_change(tmp_path):
@@ -58,7 +55,6 @@ def test_dry_run_reports_only_what_a_real_run_would_change(tmp_path):
     with patch.object(uninstall, "get_venv_path", return_value=tmp_path):
         assert uninstall.cleanup_xla_activation_scripts(dry_run=True) is False
         assert uninstall.cleanup_xla_activation_scripts() is False
-    assert isinstance(activate, Path)
 
 
 def test_failure_at_publication_leaves_original_and_no_stray_temp_file(tmp_path):

@@ -63,6 +63,21 @@ def test_explicit_data_overrides_are_honoured_for_laminar():
     assert fit_nlsq_cmaes(data, cfg) is not None
 
 
+def test_a_numeric_string_gap_is_rejected_here_as_on_the_local_route():
+    data, cfg = _bare("laminar_flow", all=True)
+    data["dt"], data["L"] = 0.1, "1.0e6"
+    with pytest.raises(InstrumentSettingsError, match="stator_rotor_gap"):
+        fit_nlsq_cmaes(data, cfg)
+
+
+def test_an_unreadable_analysis_mode_is_an_error_not_a_static_no_gap_fit():
+    from xpcsjax.optimization.nlsq.core import _resolve_gap_for_local_fit
+
+    cfg = ConfigManager(config_override=_config("laminar_flow"))
+    with pytest.raises(ValueError, match="bogus"):
+        _resolve_gap_for_local_fit(cfg, None, "bogus")
+
+
 def test_static_ignores_an_invalid_gap_it_never_uses():
     data, cfg = _bare("static_isotropic", L=True)
     data["dt"], data["L"] = 0.1, "not a gap"
@@ -137,7 +152,7 @@ def test_local_explicit_invalid_data_gap_is_rejected_for_laminar_but_ignored_for
     with pytest.raises(InstrumentSettingsError, match="stator_rotor_gap"):
         _normalize_data_to_object(data, cfg, log)
     data, cfg = _local("static_isotropic", data_extra={"L": bad})
-    assert _normalize_data_to_object(data, cfg, log).L in (bad, 0.0)
+    assert _normalize_data_to_object(data, cfg, log).L == 0.0
 
 
 def test_local_explicit_none_gap_falls_back_to_configuration():

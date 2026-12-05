@@ -774,7 +774,7 @@ def _log_optimization_results(
 def _resolve_gap_for_local_fit(
     config: Any, explicit: Any = None, analysis_mode: Any = None
 ) -> float:
-    """Return the gap ``L`` for the local fit, from the configuration only.
+    """Return the gap ``L`` for the local fit.
 
     An ``explicit`` value (data ``L``) takes precedence when valid and is validated like the
     configured one; ``None`` falls back to the configuration. ``analysis_mode``, when given,
@@ -786,13 +786,9 @@ def _resolve_gap_for_local_fit(
     never used as a fallback). Every other mode returns ``NO_GAP_KERNEL_ARG``.
     """
     cfg = getattr(config, "config", None) or {}
-    try:
-        # A caller-supplied mode (direct ``NLSQWrapper.fit``) outranks the config default.
-        mode = (
-            AnalysisMode(analysis_mode) if analysis_mode is not None else _get_analysis_mode(config)
-        )
-    except ValueError:
-        mode = None
+    # A caller-supplied mode (direct ``NLSQWrapper.fit``) outranks the config default. An
+    # unreadable mode raises ``ValueError``: it must not read as a static "no gap" fit.
+    mode = AnalysisMode(analysis_mode) if analysis_mode is not None else _get_analysis_mode(config)
     if mode != AnalysisMode.LAMINAR_FLOW:
         return NO_GAP_KERNEL_ARG
     key = "analyzer_parameters.geometry.stator_rotor_gap"
@@ -1545,6 +1541,8 @@ class _SingleFitWorker:
                 covariance=result.covariance if hasattr(result, "covariance") else None,
                 recovery_actions=list(result.recovery_actions),
             )
+        except InstrumentSettingsError:
+            raise  # a configuration error, not a failed start
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
             return SingleStartResult(
                 start_idx=0,
@@ -2472,38 +2470,31 @@ def fit_nlsq_cmaes(
         # Instrument settings are never defaulted: a missing dt, or a missing gap in
         # laminar_flow, would otherwise be fitted with an invented value and "converge".
         analyzer_params = config_dict.get("analyzer_parameters") or {}
-        geometry = analyzer_params.get("geometry") or {}
         dt_raw = data.get("dt")
         if dt_raw is None:
             dt_raw = analyzer_params.get("dt")
-        # The gap only exists for laminar_flow; static modes ignore it entirely.
-        L_raw = None
-        if is_laminar_flow:
-            L_raw = data.get("L")
-            if L_raw is None:
-                L_raw = geometry.get("stator_rotor_gap")
-        _missing = []
-        _invalid = []
-        for _name, _raw, _needed in (
-            ("analyzer_parameters.dt", dt_raw, True),
-            ("analyzer_parameters.geometry.stator_rotor_gap", L_raw, is_laminar_flow),
-        ):
-            if _raw is None:
-                if _needed:
-                    _missing.append(_name)
-                continue
+        _missing: list[str] = []
+        _invalid: list[str] = []
+        _structural: tuple[str, ...] = ()
+        if dt_raw is None:
+            _missing.append("analyzer_parameters.dt")
+        else:
             try:
-                _num = coerce_finite_float(_raw, context=_name)
+                if coerce_finite_float(dt_raw, context="analyzer_parameters.dt") <= 0:
+                    _invalid.append(f"analyzer_parameters.dt={dt_raw!r} must be > 0")
             except (TypeError, ValueError):
-                _invalid.append(f"{_name}={_raw!r} must be a finite number")
-                continue
-            if _num <= 0:
-                _invalid.append(f"{_name}={_raw!r} must be > 0")
+                _invalid.append(f"analyzer_parameters.dt={dt_raw!r} must be a finite number")
+        # The gap rules live in one place; static modes get the no-gap constant from it.
+        L_val = NO_GAP_KERNEL_ARG
+        try:
+            L_val = _resolve_gap_for_local_fit(config, data.get("L"), analysis_mode)
+        except InstrumentSettingsError as gap_error:
+            _missing.extend(gap_error.missing)
+            _invalid.extend(gap_error.invalid)
+            _structural = gap_error.structural
         if _missing or _invalid:
-            raise InstrumentSettingsError(tuple(_missing), tuple(_invalid))
+            raise InstrumentSettingsError(tuple(_missing), tuple(_invalid), _structural)
         dt_val = float(dt_raw)
-        # Static modes have no shear gap: the kernel argument is the no-gap constant.
-        L_val = float(L_raw) if L_raw is not None else NO_GAP_KERNEL_ARG
 
         # Pre-compute physics factors (outside the traced function for efficiency)
         wavevector_q_squared_half_dt = 0.5 * (q**2) * dt_val
@@ -2802,6 +2793,8 @@ def fit_nlsq_cmaes(
                         "[CMA-ES] NLSQ warm-start did not improve fit, "
                         "using original starting point"
                     )
+            except InstrumentSettingsError:
+                raise  # a configuration error, not a failed warm start
             except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
                 logger.warning(f"[CMA-ES] NLSQ warm-start failed: {e}")
 

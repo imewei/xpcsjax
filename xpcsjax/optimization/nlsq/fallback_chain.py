@@ -113,8 +113,12 @@ def solver_progress_options(
         try:
             verbose = max(0, min(int(raw_verbose), default_verbose))
         except (TypeError, ValueError, OverflowError):
-            pass  # unreadable: keep the default level
-    enabled = progress_cfg.get("enable", True) is not False
+            logger.warning(
+                "progress.verbose=%r is not an integer; keeping the default", raw_verbose
+            )
+    from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool
+
+    enabled = safe_bool(progress_cfg.get("enable"), True)  # quoted "false" is off, unset is on
     if not enabled:
         verbose = 0
     return verbose, bool(default_show_progress and enabled and verbose > 0)

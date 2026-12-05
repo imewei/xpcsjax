@@ -16,6 +16,10 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 
+from xpcsjax.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
 PerAngleMode = Literal["constant", "averaged", "individual"]
 
 DEFAULT_CONSTANT_SCALING_THRESHOLD = 3
@@ -59,6 +63,12 @@ def resolve_per_angle_mode(
             threshold = max(int(constant_scaling_threshold), 1)
         except (TypeError, ValueError, OverflowError):
             # Raw YAML (inf, nan, text): fall back to the documented default.
+            if constant_scaling_threshold is not None:  # None is the unset value
+                logger.warning(
+                    "constant_scaling_threshold=%r is not an integer; using the default %d",
+                    constant_scaling_threshold,
+                    DEFAULT_CONSTANT_SCALING_THRESHOLD,
+                )
             threshold = DEFAULT_CONSTANT_SCALING_THRESHOLD
         return "averaged" if n_phi >= threshold else "individual"
     raise ValueError(

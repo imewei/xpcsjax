@@ -98,7 +98,7 @@ def dispatch_plots(
     InstrumentSettingsError
         For ``--plot-simulated-data`` when the configuration's instrument settings (dt, frames,
         ``frame_step``, ``time_unit``, q) are missing or unsupported. This is a configuration
-        error, not a rendering failure, so it propagates (the CLI exits non-zero).
+        error, not a rendering failure, so it propagates to the caller.
     """
     plots_dir = resolve_plots_dir(args, config_manager)
 

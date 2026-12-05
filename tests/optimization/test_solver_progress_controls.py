@@ -24,10 +24,19 @@ from xpcsjax.optimization.nlsq.fallback_chain import solver_progress_options
         ({"verbose": 1}, (1, True)),
         ({"verbose": 5}, (2, True)),  # never raised above the default
         ({"verbose": "junk"}, (2, True)),
+        ({"enable": "false"}, (0, False)),  # a quoted YAML boolean is read as a boolean
+        ({"enable": "true"}, (2, True)),
+        ({"enable": None}, (2, True)),  # null means unset
     ],
 )
 def test_solver_progress_options(cfg, expected):
     assert solver_progress_options(cfg, 2, True) == expected
+
+
+def test_unreadable_verbose_is_reported(caplog):
+    with caplog.at_level("WARNING"):
+        assert solver_progress_options({"verbose": "junk"}, 2, True) == (2, True)
+    assert "progress.verbose='junk'" in caplog.text
 
 
 def test_no_progress_flag_when_strategy_has_none():
