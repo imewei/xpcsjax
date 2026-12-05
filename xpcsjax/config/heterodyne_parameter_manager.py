@@ -18,7 +18,7 @@ from xpcsjax.config.heterodyne_physics_validators import (
     HeterodyneValidationResult,
     validate_parameters,
 )
-from xpcsjax.config.types import BoundDict
+from xpcsjax.config.types import BoundDict, coerce_finite_float
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -498,8 +498,9 @@ class HeterodyneParameterManager:
         Raises
         ------
         ValueError
-            If ``name`` is not a known parameter, or if the change would
-            violate a ``tied_parameters`` invariant (see below).
+            If ``name`` is not a known parameter, if the change would
+            violate a ``tied_parameters`` invariant (see below), or if a physics
+            parameter with equal bounds is asked to vary.
         """
         if name not in ALL_PARAM_NAMES_WITH_SCALING:
             raise ValueError(f"Unknown parameter: {name}")
@@ -526,6 +527,13 @@ class HeterodyneParameterManager:
                 "target becomes undefined. Manage ties via tied_parameters "
                 "config, not set_vary."
             )
+        if vary and name in ALL_PARAM_NAMES:
+            lo, hi = self.space.bounds.get(name, (None, None))
+            if lo is not None and lo == hi:
+                raise ValueError(
+                    f"set_vary: '{name}' has equal bounds ({lo}); widen them with set_bounds "
+                    "before letting it vary."
+                )
         self.space.vary[name] = vary
         # Varying status change affects active/fixed and index caches
         self._active_params_cache = None
@@ -549,8 +557,9 @@ class HeterodyneParameterManager:
         Raises
         ------
         ValueError
-            If ``name`` is not a known parameter, if ``lower > upper``, or if equal
-            bounds would fix a tied parameter.
+            If ``name`` is not a known parameter, a bound is not a finite number,
+            ``lower > upper``, or equal bounds would fix a tied parameter. Nothing is
+            changed when it raises.
 
         Notes
         -----
@@ -559,6 +568,9 @@ class HeterodyneParameterManager:
         """
         if name not in ALL_PARAM_NAMES_WITH_SCALING:
             raise ValueError(f"Unknown parameter: {name}")
+        # Reject NaN/inf/non-numeric bounds before anything is mutated.
+        lower = coerce_finite_float(lower, context=f"set_bounds({name!r}) lower")
+        upper = coerce_finite_float(upper, context=f"set_bounds({name!r}) upper")
         if lower > upper:
             raise ValueError(f"Inverted bound for {name!r}: lower={lower} > upper={upper}")
         if lower == upper and name in ALL_PARAM_NAMES:
