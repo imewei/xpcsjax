@@ -63,7 +63,6 @@ References
 from __future__ import annotations
 
 import time
-import weakref
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -228,15 +227,16 @@ def _make_cache_key(
     Returns
     -------
     ModelCacheKey
-        Hashable, immutable key for cache lookup. ``q``/``dt`` are rounded to
-        10 decimal places to avoid floating-point precision mismatches.
+        Hashable, immutable key for cache lookup. ``q``/``dt`` are keyed exactly:
+        the cached closure bakes them in, and values differing only past the 10th
+        decimal still give different predictions.
     """
     return ModelCacheKey(
         analysis_mode=analysis_mode,
         phi_angles=tuple(np.sort(np.unique(phi_angles))),
-        q=round(q, 10),  # Avoid floating-point precision issues
+        q=float(q),  # exact: the closure bakes q in, nearby values give different models
         per_angle_scaling=per_angle_scaling,
-        dt=round(dt, 10) if dt is not None else None,
+        dt=float(dt) if dt is not None else None,
         L=float(L),
     )
 
@@ -527,18 +527,6 @@ def get_or_create_model(
     # Pre-convert phi_unique to JAX array for use in closure
     phi_unique_jax = jnp.array(phi_unique)
 
-    # Cache for xdata JAX conversion — avoids redundant jnp.array() on every call.
-    # NLSQ passes the same xdata repeatedly during optimization; only params change.
-    # Keyed by id(xdata); size-limited to 4 entries for streaming mode safety.
-    # Cache xdata->JAX conversion keyed on id(xdata). CPython recycles object
-    # ids after an array is freed, so a bare id key can return a STALE conversion
-    # for a different array that happens to reuse the id (this closure persists in
-    # the module-level _model_cache, so the window spans fits). Guard it by storing
-    # a weakref to the source array in the value and verifying identity on a hit;
-    # an eviction callback drops the entry (releasing its device arrays) the moment
-    # the source array is GC'd, so a recycled id can never resolve to stale data.
-    _xdata_cache: dict[int, tuple[weakref.ref, jnp.ndarray, jnp.ndarray, jnp.ndarray]] = {}
-
     def model_func(xdata: np.ndarray, *params: float) -> np.ndarray:
         """Compute predicted g2 values for NLSQ curve_fit.
 
@@ -590,33 +578,13 @@ def get_or_create_model(
         # Performance Optimization (Spec 001 - FR-006, T042): Use batched vmap
         # computation instead of Python loop for better performance.
 
-        # Extract time arrays from xdata with caching (xdata is always concrete
-        # numpy). jnp.array() copies, so re-converting the SAME array object every
-        # optimizer iteration is pure waste — but keying on id(xdata) alone is
-        # unsafe because CPython recycles ids. Verify the cached entry's weakref
-        # still points to THIS array before trusting it; on a stale/dead entry,
-        # recompute. The eviction callback keeps the table free of dead entries.
-        xdata_id = id(xdata)
-        _cached = _xdata_cache.get(xdata_id)
-        if _cached is not None and _cached[0]() is xdata:
-            _, t1_batch, t2_batch, phi_indices = _cached
-        else:
-            t1_batch = jnp.array(xdata[:, 0])
-            t2_batch = jnp.array(xdata[:, 1])
-            # phi_idx is precomputed in _flatten_xpcs_data
-            phi_indices = jnp.array(xdata[:, 2]).astype(jnp.int32)
-            if len(_xdata_cache) < 4:  # Limit cache for streaming mode
-
-                def _evict(_r: Any, _k: int = xdata_id) -> None:
-                    _xdata_cache.pop(_k, None)
-
-                try:
-                    _ref: weakref.ref | None = weakref.ref(xdata, _evict)
-                except TypeError:
-                    _ref = None  # unweakreferenceable source: skip caching
-                if _ref is not None:
-                    _xdata_cache[xdata_id] = (_ref, t1_batch, t2_batch, phi_indices)
-
+        # One conversion per call. The previous per-array cache could serve stale t1/t2 after
+        # an in-place edit of a writable xdata, and the copy is cheap next to the g1 batch.
+        xdata_jax = jnp.asarray(xdata)
+        t1_batch = xdata_jax[:, 0]
+        t2_batch = xdata_jax[:, 1]
+        # phi_idx is precomputed in _flatten_xpcs_data
+        phi_indices = xdata_jax[:, 2].astype(jnp.int32)
         # Look up phi values from precomputed indices (simple indexing, no gather)
         phi_batch = phi_unique_jax[phi_indices]
 

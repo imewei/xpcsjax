@@ -330,13 +330,11 @@ optimization:
                                   # memory_efficient: low-RAM environments
 
     # -----------------------------------------------------------------------
-    # MEMORY ROUTING — choose ONE
+    # MEMORY ROUTING
     # -----------------------------------------------------------------------
-    # Adaptive:  memory_fraction (use a percentage of available RAM)
-    # Fixed:     memory_threshold_gb (use an explicit GB threshold)
+    # memory_fraction: share of available RAM a fit may use
     # Override via env: NLSQ_MEMORY_FRACTION=0.5 forces 50% on any run.
     memory_fraction: 0.75         # use 75% of available RAM
-    # memory_threshold_gb: 48.0   # OR fixed 48 GB threshold
 
     # -----------------------------------------------------------------------
     # CONVERGENCE — all must be > 0

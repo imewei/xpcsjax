@@ -25,6 +25,43 @@ from xpcsjax.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def is_backend_budget_stop(result: Any) -> bool:
+    """Return True when the backend reports an exhausted evaluation budget (``success=False``, status 0)."""
+    return getattr(result, "success", None) is False and getattr(result, "status", None) == 0
+
+
+def apply_backend_outcome(result: Any, info: dict[str, Any], status: str) -> str:
+    """Fold a backend-declared outcome into ``info`` and the convergence status.
+
+    Copies the evaluation count (``nfev``) and success flag into ``info`` when the result object
+    carries them. A backend that reports ``success=False`` is never labelled converged: status
+    ``0`` (evaluation budget exhausted) with a usable candidate becomes ``"max_iter"`` (kept, not
+    escalated, never a success), any other backend failure becomes ``"failed"``. A result with no
+    metadata (a plain ``(popt, pcov)`` tuple) keeps the caller's heuristic status.
+    """
+    nfev = getattr(result, "nfev", None)
+    if isinstance(nfev, (int, np.integer)) and not isinstance(nfev, bool) and nfev >= 0:
+        info.setdefault("nfev", int(nfev))
+    success = getattr(result, "success", None)
+    if success is None:
+        return status
+    info["success"] = bool(success)
+    if bool(success) or status != "converged":
+        return status
+    code = getattr(result, "status", info.get("status"))
+    return "max_iter" if code == 0 else "failed"
+
+
+def is_allocation_failure(error: BaseException) -> bool:
+    """Report a typed ``MemoryError`` or an out-of-memory / ``RESOURCE_EXHAUSTED`` message.
+
+    Every fallback tier is denser than the one that ran out of memory, and a retry repeats the
+    same allocation, so callers surface this condition instead of retrying or degrading.
+    """
+    text = str(error).lower()
+    return isinstance(error, MemoryError) or "resource_exhausted" in text or "out of memory" in text
+
+
 def _is_soft_failure(convergence_status: str) -> bool:
     """Detect a completed-but-unconverged strategy attempt.
 
@@ -50,6 +87,37 @@ class OptimizationStrategy(Enum):
     LARGE = "large"
     CHUNKED = "chunked"
     STREAMING = "streaming"
+
+
+def _progress_block(config: Any) -> Any:
+    from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
+
+    return extract_nlsq_settings(config).get("progress")
+
+
+def solver_progress_options(
+    progress_cfg: Any, default_verbose: int, default_show_progress: bool
+) -> tuple[int, bool]:
+    """Apply the user's ``optimization.nlsq.progress`` controls to a solver call.
+
+    ``progress_cfg`` is the raw ``progress`` mapping (``enable`` / ``verbose``) or ``None``.
+    Without it the defaults pass through unchanged. ``enable: false`` or ``verbose: 0`` silences
+    the iteration table and the progress bar; a smaller positive ``verbose`` lowers the level but
+    never raises it above the default.
+    """
+    if not isinstance(progress_cfg, dict):
+        return default_verbose, default_show_progress
+    verbose = default_verbose
+    raw_verbose = progress_cfg.get("verbose")
+    if raw_verbose is not None:
+        try:
+            verbose = max(0, min(int(raw_verbose), default_verbose))
+        except (TypeError, ValueError, OverflowError):
+            pass  # unreadable: keep the default level
+    enabled = progress_cfg.get("enable", True) is not False
+    if not enabled:
+        verbose = 0
+    return verbose, bool(default_show_progress and enabled and verbose > 0)
 
 
 def _get_strategy_info(strategy: OptimizationStrategy) -> dict:
@@ -214,6 +282,7 @@ def handle_nlsq_result(
             "fun",
             "jac",
             "optimality",
+            "status",
         ]:
             if hasattr(result, attr):
                 info[attr] = getattr(result, attr)
@@ -322,6 +391,9 @@ def execute_optimization_with_fallback(
     while current_strategy is not None:
         try:
             strategy_info = _get_strategy_info(current_strategy)
+            _solver_verbose, _solver_show = solver_progress_options(
+                _progress_block(config), 2, strategy_info["supports_progress"]
+            )
             log.info(f"Attempting optimization with {current_strategy.value} strategy...")
 
             if current_strategy == OptimizationStrategy.STREAMING and streaming_available:
@@ -410,8 +482,8 @@ def execute_optimization_with_fallback(
                             gtol=1e-6,
                             ftol=1e-6,
                             max_nfev=5000,
-                            verbose=2,
-                            show_progress=strategy_info["supports_progress"],
+                            verbose=_solver_verbose,
+                            show_progress=_solver_show,
                             stability="auto",
                             rescale_data=False,
                         )
@@ -442,13 +514,14 @@ def execute_optimization_with_fallback(
                     _dbg_cb = _get_debug_curvefit_callback()
                     if _dbg_cb is not None and "callback" not in _std_kwargs:
                         _std_kwargs["callback"] = _dbg_cb
-                    popt, pcov = curve_fit_fn(
+                    result = curve_fit_fn(
                         wrapped_residual_fn,
                         xdata,
                         ydata,
                         p0=validated_params.tolist(),
                         **_std_kwargs,
                     )
+                    popt, pcov = result
                     info = {}
 
                 log.info("NLSQ Result Analysis:")
@@ -480,10 +553,12 @@ def execute_optimization_with_fallback(
                 recovery_actions = []
                 # Honest status: a detected stagnation on the final attempt is a
                 # failure, not a convergence (mirrors recovery.py).
-                if params_unchanged or uncertainties_zero:
+                if is_backend_budget_stop(result) and np.all(np.isfinite(popt)):
+                    convergence_status = apply_backend_outcome(result, info, "converged")
+                elif params_unchanged or uncertainties_zero:
                     convergence_status = "failed"
                 else:
-                    convergence_status = "converged"
+                    convergence_status = apply_backend_outcome(result, info, "converged")
 
                 if _is_soft_failure(convergence_status):
                     raise RuntimeError(
@@ -501,13 +576,15 @@ def execute_optimization_with_fallback(
             break
 
         except (
+            MemoryError,
             ValueError,
             RuntimeError,
             TypeError,
             AttributeError,
             OSError,
-            MemoryError,
         ) as e:
+            if is_allocation_failure(e):
+                raise
             strategy_attempts.append(current_strategy)
 
             fallback_strategy = get_fallback_strategy(current_strategy)

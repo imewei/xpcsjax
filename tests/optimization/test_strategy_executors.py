@@ -230,13 +230,16 @@ def test_streaming_executor_calls_real_fit_api(monkeypatch: pytest.MonkeyPatch) 
     p0 = np.array([1.0, 2.0])
     ex.StreamingExecutor().execute(_resid, xdata, ydata, p0, None, "soft_l1", 1.0, _logger())
     call = _FakeOpt.last_call
-    # data_source is the (xdata, ydata) tuple, not the residual fn.
+    # data_source is a (row ids, ydata) tuple, not the residual fn: the optimizer hands the model
+    # chunks of the ids, and the model gathers those rows of xdata/ydata itself.
     assert isinstance(call["data_source"], tuple)
-    np.testing.assert_array_equal(call["data_source"][0], xdata)
+    np.testing.assert_array_equal(call["data_source"][0], np.arange(len(ydata)))
     np.testing.assert_array_equal(call["data_source"][1], ydata)
-    # func is a model function: model(x, *params) == ydata - residual.
+    # func is a model function: model(ids, *params) == ydata[ids] - residual(xdata[ids], *params).
     model = call["func"]
-    np.testing.assert_allclose(model(xdata, *p0), ydata - _resid(xdata, *p0))
+    ids = call["data_source"][0]
+    np.testing.assert_allclose(model(ids, *p0), ydata - _resid(xdata, *p0))
+    np.testing.assert_allclose(model(ids[1:], *p0), ydata[1:] - _resid(xdata[1:], *p0))
 
 
 def test_streaming_executor_missing_pcov_is_nan_placeholder(

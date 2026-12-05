@@ -28,6 +28,25 @@ def test_diagnostics_flag_still_reads_enabled():
     assert _is_nlsq_diagnostics_enabled(cfg) is True
 
 
+_BAD_ANTI_DEGENERACY = [
+    {"optimization": "auto"},
+    {"optimization": {"nlsq": "auto"}},
+    {"optimization": {"nlsq": {"anti_degeneracy": "auto"}}},
+    {"optimization": {"nlsq": {"anti_degeneracy": None}}},
+]
+
+
+@pytest.mark.parametrize("extra", _BAD_ANTI_DEGENERACY)
+def test_out_of_core_fit_reads_a_scalar_optional_section_as_absent(monkeypatch, extra):
+    """STANDARD ignores ``anti_degeneracy: auto`` with a warning; OUT_OF_CORE must too (A78)."""
+    _force_strategy(monkeypatch, "OUT_OF_CORE")
+    data = _synthetic_data("laminar_flow")
+    cm = ConfigManager(config_override=_config("laminar_flow", extra_top=extra))
+    res = fit_nlsq_jax(data, cm, use_adapter=False)
+    assert res.recovery_actions == ["out_of_core_delegation"]
+    assert np.all(np.isfinite(np.asarray(res.parameters)))
+
+
 @pytest.mark.parametrize("extra", _NULL_SECTIONS)
 def test_out_of_core_fit_tolerates_null_sections(monkeypatch, extra):
     _force_strategy(monkeypatch, "OUT_OF_CORE")
@@ -41,6 +60,8 @@ def test_out_of_core_fit_tolerates_null_sections(monkeypatch, extra):
 @pytest.mark.parametrize(
     "optimization",
     [
+        "auto",
+        {"nlsq": "auto"},
         {"nlsq": {"cmaes": None}},
         {"nlsq": {"multi_start": None}},
         {"nlsq": {"anti_degeneracy": None}},

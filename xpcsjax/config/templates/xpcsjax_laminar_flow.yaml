@@ -307,9 +307,8 @@ optimization:
     workflow: "auto"              # informational only — xpcsjax routes itself
     goal: "quality"               # "quality" | "robust" | "fast" | "memory_efficient"
 
-    # Memory routing — adaptive percentage (preferred) OR fixed GB threshold
+    # Memory routing — fraction of available RAM
     memory_fraction: 0.75
-    # memory_threshold_gb: 48.0
 
     # Convergence — bump max_iterations to 20k–30k for high-shear data
     max_iterations: 10000

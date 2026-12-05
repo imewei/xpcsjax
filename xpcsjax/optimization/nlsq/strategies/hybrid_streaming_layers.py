@@ -36,6 +36,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from xpcsjax.optimization.nlsq.adaptive_regularization import AdaptiveRegularizer
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.gradient_monitor import (
     GradientCollapseMonitor,
     GradientMonitorConfig,
@@ -342,10 +343,14 @@ def configure_streaming_layers(
         # n_physical defined unconditionally above
         hier_config = HierarchicalConfig(
             enable=True,
-            max_outer_iterations=hierarchical_config.get("max_outer_iterations", 5),
-            outer_tolerance=float(hierarchical_config.get("outer_tolerance", 1e-6)),
-            physical_max_iterations=hierarchical_config.get("physical_max_iterations", 100),
-            per_angle_max_iterations=hierarchical_config.get("per_angle_max_iterations", 50),
+            max_outer_iterations=safe_int(hierarchical_config.get("max_outer_iterations"), 5),
+            outer_tolerance=safe_float(hierarchical_config.get("outer_tolerance"), 1e-6),
+            physical_max_iterations=safe_int(
+                hierarchical_config.get("physical_max_iterations"), 100
+            ),
+            per_angle_max_iterations=safe_int(
+                hierarchical_config.get("per_angle_max_iterations"), 50
+            ),
         )
         hierarchical_optimizer = HierarchicalOptimizer(
             config=hier_config,
@@ -377,10 +382,10 @@ def configure_streaming_layers(
     # Layer 3: Adaptive Relative Regularization Configuration
     # Replaces/enhances the basic group variance regularization with CV-based approach
     regularization_mode = regularization_config.get("mode", "relative")
-    regularization_lambda = float(regularization_config.get("lambda", 1.0))
-    target_cv = float(regularization_config.get("target_cv", 0.10))
-    target_contribution = float(regularization_config.get("target_contribution", 0.10))
-    max_cv = float(regularization_config.get("max_cv", 0.20))
+    regularization_lambda = safe_float(regularization_config.get("lambda"), 1.0)
+    target_cv = safe_float(regularization_config.get("target_cv"), 0.10)
+    target_contribution = safe_float(regularization_config.get("target_contribution"), 0.10)
+    max_cv = safe_float(regularization_config.get("max_cv"), 0.20)
     auto_tune_lambda = bool(regularization_config.get("auto_tune_lambda", True))
 
     adaptive_regularizer = None
@@ -496,13 +501,13 @@ def configure_streaming_layers(
 
         monitor_config = GradientMonitorConfig(
             enable=True,
-            ratio_threshold=float(gradient_monitoring_config.get("ratio_threshold", 0.01)),
+            ratio_threshold=safe_float(gradient_monitoring_config.get("ratio_threshold"), 0.01),
             consecutive_triggers=gradient_monitoring_config.get("consecutive_triggers", 5),
             response_mode=gradient_monitoring_config.get("response", "hierarchical"),
             # NEW (Dec 2025): Watch gamma_dot_t0 specifically for gradient collapse
             # This detects when shear parameter gradient vanishes during L-BFGS warmup
             watch_parameters=_watch_parameters,
-            watch_threshold=float(gradient_monitoring_config.get("watch_threshold", 1e-8)),
+            watch_threshold=safe_float(gradient_monitoring_config.get("watch_threshold"), 1e-8),
         )
         gradient_monitor = GradientCollapseMonitor(
             config=monitor_config,
@@ -551,9 +556,9 @@ def configure_streaming_layers(
 
         sw_config = ShearWeightingConfig(
             enable=True,
-            min_weight=float(shear_weighting_config.get("min_weight", 0.3)),
-            alpha=float(shear_weighting_config.get("alpha", 1.0)),
-            update_frequency=int(shear_weighting_config.get("update_frequency", 1)),
+            min_weight=safe_float(shear_weighting_config.get("min_weight"), 0.3),
+            alpha=safe_float(shear_weighting_config.get("alpha"), 1.0),
+            update_frequency=safe_int(shear_weighting_config.get("update_frequency"), 1),
             initial_phi0=initial_phi0,
             normalize=shear_weighting_config.get("normalize", True),
         )

@@ -13,6 +13,7 @@ device-side arrays and uses pre-computed flat indices rather than padded
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, cast
 
 import jax
@@ -21,6 +22,49 @@ import numpy as np
 
 from xpcsjax.core.physics_nlsq import compute_g2_scaled
 from xpcsjax.utils.logging import get_logger
+
+
+def common_chunk_q_and_l(chunks: Any) -> tuple[float, float]:
+    """Return the ``(q, L)`` shared by every chunk (tolerances: q 1e-9, L 1e-6).
+
+    Raises
+    ------
+    ValueError
+        If the chunks carry different ``q`` or ``L`` values.
+    """
+    q_values = [float(chunk.q) for chunk in chunks]
+    L_values = [float(chunk.L) for chunk in chunks]
+    if not all(abs(q - q_values[0]) < 1e-9 for q in q_values):
+        raise ValueError("Inconsistent q values across chunks")
+    if not all(abs(L - L_values[0]) < 1e-6 for L in L_values):
+        raise ValueError("Inconsistent L values across chunks")
+    return q_values[0], L_values[0]
+
+
+def common_chunk_dt(chunks: Any) -> float | None:
+    """Return the one ``dt`` shared by every chunk, or ``None`` when no chunk sets it.
+
+    Both stratified residual evaluators bake a single ``dt`` into their kernel, so chunks that
+    disagree (including a mix of ``None`` and a number) would silently be evaluated with the
+    first chunk's value.
+
+    Raises
+    ------
+    ValueError
+        If the chunks carry different ``dt`` values.
+    """
+    values = [None if c.dt is None else float(c.dt) for c in chunks]
+    first = values[0]
+    for value in values[1:]:
+        if (value is None) != (first is None) or (
+            value is not None
+            and first is not None
+            and not math.isclose(value, first, rel_tol=1e-12, abs_tol=0.0)
+        ):
+            raise ValueError(
+                f"Inconsistent dt values across chunks: {sorted(map(str, set(values)))}"
+            )
+    return first
 
 
 class StratifiedResidualFunction:
@@ -409,9 +453,10 @@ class StratifiedResidualFunction:
         self.chunk_boundaries = jnp.array(boundaries, dtype=jnp.int64)
 
         # Store common chunk parameters (assumed same for all chunks)
+        common_chunk_q_and_l(self.chunks)  # reject chunks that disagree before using the first
         self._chunk_q = cast(float, self.chunks_jax[0]["q"])
         self._chunk_L = cast(float, self.chunks_jax[0]["L"])
-        self._chunk_dt = cast(float | None, self.chunks_jax[0]["dt"])
+        self._chunk_dt = common_chunk_dt(self.chunks)
 
         # Store global unique arrays (A4: read directly from the precomputed
         # global attrs instead of a per-chunk metadata dict).

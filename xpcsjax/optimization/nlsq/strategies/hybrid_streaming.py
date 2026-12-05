@@ -435,6 +435,29 @@ def _bin_to_grid(
     return np.clip(raw, 0, len(grid) - 1)
 
 
+def _unique_streaming_axes(stratified_data: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return sorted unique ``(phi, t1, t2)`` axes as float64 arrays.
+
+    Chunked data is reduced with one rolling ``np.union1d`` per coordinate, so only the
+    accumulated axis plus the current chunk's temporary are alive: memory does not grow with
+    repeated chunks. Flat data takes one ``np.unique`` per coordinate. Floating outputs are cast to
+    float64 after the reduction (small arrays), matching the old ``tolist()``/``set`` round trip
+    that promoted float32 inputs.
+    """
+    names = (("phi", "phi_flat"), ("t1", "t1_flat"), ("t2", "t2_flat"))
+    chunks = getattr(stratified_data, "chunks", None)
+    axes: list[np.ndarray] = []
+    for chunk_name, flat_name in names:
+        if chunks is not None and len(chunks) > 0:
+            axis = np.unique(np.asarray(getattr(chunks[0], chunk_name)))
+            for chunk in chunks[1:]:
+                axis = np.union1d(axis, getattr(chunk, chunk_name))
+        else:
+            axis = np.unique(np.asarray(getattr(stratified_data, flat_name)))
+        axes.append(axis.astype(np.float64) if np.issubdtype(axis.dtype, np.floating) else axis)
+    return axes[0], axes[1], axes[2]
+
+
 def fit_with_stratified_hybrid_streaming(
     stratified_data: Any,
     per_angle_scaling: bool,
@@ -549,19 +572,8 @@ def fit_with_stratified_hybrid_streaming(
     # Every branch indexes t1 and t2 into one grid built from t1, so differing
     # time sets would move or drop rows. This comes before the configuration is
     # read: the route turns a ValueError into a stratified least-squares fit.
-    all_phi = []
-    all_t1 = []
-    all_t2 = []
-    if hasattr(stratified_data, "chunks"):
-        for chunk in stratified_data.chunks:
-            all_phi.extend(chunk.phi.tolist())
-            all_t1.extend(chunk.t1.tolist())
-            all_t2.extend(chunk.t2.tolist())
-    else:
-        all_phi = stratified_data.phi_flat.tolist()
-        all_t1 = stratified_data.t1_flat.tolist()
-        all_t2 = stratified_data.t2_flat.tolist()
-    if not np.array_equal(np.unique(all_t1), np.unique(all_t2)):
+    phi_unique, t1_unique, t2_unique = _unique_streaming_axes(stratified_data)
+    if not np.array_equal(t1_unique, t2_unique):
         raise NLSQTimeAxisError(
             "streaming needs one time axis for t1 and t2: they hold different times"
         )
@@ -623,16 +635,8 @@ def fit_with_stratified_hybrid_streaming(
     # group_variance_indices will be auto-computed if not provided
     group_variance_indices_raw = config_dict.get("group_variance_indices", None)
 
-    # Compute n_phi early for auto-computing group_variance_indices
-    # Extract unique phi angles from stratified data
-    all_phi_early = []
-    if hasattr(stratified_data, "chunks") and len(stratified_data.chunks) > 0:
-        for chunk in stratified_data.chunks:
-            all_phi_early.extend(chunk.phi.tolist())
-    else:
-        all_phi_early = stratified_data.phi_flat.tolist()
-    n_phi = len(set(all_phi_early))
-    phi_unique = np.array(sorted(set(all_phi_early)))  # For shear weighting
+    # n_phi comes from the unique axes computed once above (no per-row Python lists)
+    n_phi = len(phi_unique)
 
     # is_laminar_flow (shear present) gates ONLY Layer 5 (shear weighting) and the
     # shear-specific bounds/popt handling below. Layers 1-4 (per-angle reparam,
@@ -968,8 +972,6 @@ def fit_with_stratified_hybrid_streaming(
     logger.debug(f"Global metadata: q={q}, L={L}, dt={dt}")
 
     # Extract unique values for theory computation
-    phi_unique = np.array(sorted(set(all_phi)))
-    t1_unique = np.array(sorted(set(all_t1)))
     n_phi = len(phi_unique)
 
     logger.info(f"Unique values: {n_phi} phi, {len(t1_unique)} t1")

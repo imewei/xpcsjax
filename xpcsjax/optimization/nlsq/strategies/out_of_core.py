@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from xpcsjax.config.types import dict_section
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import _inverse_normal_matrix, finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import count_residual_rows
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
@@ -58,7 +59,7 @@ def _effective_param_count_for_ooc(
 
     ad_config = anti_degeneracy_config or {}
     per_angle_mode = ad_config.get("per_angle_mode", "auto")
-    threshold = int(ad_config.get("constant_scaling_threshold", 3))
+    threshold = safe_int(ad_config.get("constant_scaling_threshold"), 3)
 
     # Only treat "constant" as frozen-scaling when the caller actually passed
     # a reduced (physics-only) parameter vector. The OOC L-M loop has no
@@ -310,7 +311,7 @@ def fit_with_out_of_core_accumulation(
         f"Full Physics Setup: n_phi={n_phi}, n_t1={n_t1}, n_t2={n_t2}, "
         f"q={q_val:.4e}, L={L_val:.4e}, dt={dt_val:.4e}"
     )
-    max_iter = (cfg_dict.get("optimization") or {}).get("max_iterations", 50)
+    max_iter = safe_int(dict_section(cfg_dict, "optimization").get("max_iterations"), 50)
 
     # Convergence tolerances (multi-criteria, matching standard NLSQ). Read
     # from the same optimization.nlsq block the sibling stratified_ls.py path
@@ -320,11 +321,9 @@ def fit_with_out_of_core_accumulation(
     # Relative parameter change (per-component max, not norm). `.get(key,
     # default)` only substitutes when the key is absent — an explicit
     # `null` in the YAML must be guarded separately or `float(None)` raises.
-    xtol_raw = nlsq_cfg.get("xtol")
-    xtol = 1e-8 if xtol_raw is None else float(xtol_raw)
+    xtol = safe_float(nlsq_cfg.get("xtol"), 1e-8)
     # Relative cost function change
-    ftol_raw = nlsq_cfg.get("ftol", nlsq_cfg.get("tolerance"))
-    ftol = 1e-8 if ftol_raw is None else float(ftol_raw)
+    ftol = safe_float(nlsq_cfg.get("ftol", nlsq_cfg.get("tolerance")), 1e-8)
     lm_lambda = 0.01  # Initial damping
     rel_change = float("inf")  # Initialize to prevent NameError at loop exit
     cost_change = float("inf")  # Initialize for multi-criteria convergence

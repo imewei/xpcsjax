@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+from xpcsjax.config.types import dict_section
+
 if TYPE_CHECKING:
     from xpcsjax.config.parameter_registry import AnalysisMode
 
@@ -32,9 +34,11 @@ def extract_nlsq_settings(config: Any) -> dict[str, Any]:
     """Return the ``optimization.nlsq`` settings sub-tree from ``config`` (if any).
 
     Accepts either a ``ConfigManager``-like object (``.config`` dict attr) or
-    a plain dict. ``or {}`` (not ``.get(k, {})``) so a present-but-null YAML
-    section (``optimization:`` / ``nlsq:`` with no body) degrades to defaults
-    instead of raising ``AttributeError`` on the next ``.get()``.
+    a plain dict. Each level goes through
+    :func:`xpcsjax.config.types.dict_section`, so a null or non-mapping
+    ``optimization`` / ``nlsq`` section degrades to defaults (with a warning)
+    instead of raising ``AttributeError`` on the next ``.get()``. This is the
+    one parser of that parent path; callers must not re-read it.
     """
     config_dict = None
     if hasattr(config, "config") and isinstance(config.config, dict):
@@ -45,5 +49,5 @@ def extract_nlsq_settings(config: Any) -> dict[str, Any]:
     if not config_dict:
         return {}
 
-    nlsq_settings = (config_dict.get("optimization") or {}).get("nlsq") or {}
+    nlsq_settings = dict_section(dict_section(config_dict, "optimization"), "nlsq")
     return cast(dict[str, Any], nlsq_settings)

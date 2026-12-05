@@ -238,6 +238,19 @@ def test_direct_all_held_constant_fit_names_the_problem():
         fit_nlsq_multi_phi(model, c2, phi, config)
 
 
+@pytest.mark.parametrize("cmaes", [False, True], ids=["local", "cmaes"])
+def test_direct_all_held_single_angle_fit_names_the_problem(cmaes):
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_jax
+
+    model, c2, phi = _held_model(n_phi=1, all_physics=True)
+    config = NLSQConfig.from_dict({"analysis_mode": "two_component", "max_iterations": 3})
+    config.enable_cmaes = cmaes
+
+    with pytest.raises(ValueError, match="nothing left to optimize"):
+        fit_nlsq_jax(model, c2[0], float(phi[0]), config)
+
+
 @pytest.mark.parametrize("failing", [False, True], ids=["success", "failure"])
 def test_direct_single_angle_fit_returns_the_full_vector_with_held_entries(failing, monkeypatch):
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig

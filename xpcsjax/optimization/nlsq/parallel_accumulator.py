@@ -274,7 +274,53 @@ def create_ooc_kernels(
     import jax
     import jax.numpy as jnp
 
-    from xpcsjax.core.physics_nlsq import compute_g2_scaled
+    from xpcsjax.core.jax_backend import _compute_g1_total_core
+    from xpcsjax.core.physics_utils import PI
+    from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+    from xpcsjax.optimization.nlsq.data_prep import same_time_axis
+
+    # The elementwise kernels read one time axis for t1 and t2 (as every other entry does).
+    if not same_time_axis(t1_unique_global, t2_unique_global, dt_val):
+        raise NLSQTimeAxisError(
+            "out-of-core kernels need one time axis for t1 and t2: they hold different times"
+        )
+
+    time_grid = jnp.asarray(t1_unique_global)
+    phi_grid = jnp.asarray(phi_unique)
+    wavevector_q_squared_half_dt = 0.5 * (q_val**2) * dt_val
+    sinc_prefactor = 0.5 / PI * q_val * L_val * dt_val
+
+    def residual_fn(p: Any, phi_c: Any, t1_c: Any, t2_c: Any, g2_c: Any, sigma: Any) -> Any:
+        """Weighted residuals of one chunk, evaluated only at its own rows.
+
+        Each row's theory comes from the elementwise g1 cores with the full checked time grid
+        closed over (one cumulative integral of length ``n_t``), so a chunk costs
+        ``O(chunk + n_t)`` instead of building the ``n_phi * n_t1 * n_t2`` grid.
+        """
+        if per_angle_scaling:
+            angle_idx = jnp.clip(jnp.searchsorted(phi_grid, phi_c), 0, n_phi - 1)
+            contrast = p[:n_phi][angle_idx]
+            offset = p[n_phi : 2 * n_phi][angle_idx]
+            physical_params = p[2 * n_phi :]
+        else:
+            contrast, offset, physical_params = p[0], p[1], p[2:]
+        g1 = _compute_g1_total_core(
+            physical_params,
+            t1_c,
+            t2_c,
+            phi_c,
+            wavevector_q_squared_half_dt,
+            sinc_prefactor,
+            dt_val,
+            time_grid=time_grid,
+        )
+        g2_theory = offset + contrast * g1**2
+        # Guard sigma<=0 (mirrors heterodyne_stratified_data.py): an unguarded 1/sigma turns one
+        # degenerate chunk into inf/nan that poisons J.T @ J for the WHOLE out-of-core
+        # accumulation. sigma=+inf is the deliberate mask sentinel: weight 0.
+        w = jnp.where(sigma > 0, 1.0 / sigma, 1.0)
+        res = (g2_c - g2_theory) * w
+        return jnp.where(jnp.abs(t1_c - t2_c) > 1e-15, res, 0.0)
 
     @jax.jit
     def compute_chunk_accumulators(
@@ -282,170 +328,17 @@ def create_ooc_kernels(
     ) -> Any:
         """Compute J^T J, J^T r, and chi2 for a chunk."""
 
-        def r_fn(curr_p: Any) -> Any:
-            if per_angle_scaling:
-                contrast_arr = curr_p[:n_phi]
-                offset_arr = curr_p[n_phi : 2 * n_phi]
-                physical_params = curr_p[2 * n_phi :]
-            else:
-                contrast_scalar = curr_p[0]
-                offset_scalar = curr_p[1]
-                physical_params = curr_p[2:]
+        def chunk_residual(curr_p: Any) -> Any:
+            return residual_fn(curr_p, phi_c, t1_c, t2_c, g2_c, sigma)
 
-            if per_angle_scaling:
-                compute_g2_vmap = jax.vmap(
-                    lambda phi_val, c_val, o_val: jnp.squeeze(
-                        compute_g2_scaled(
-                            params=physical_params,
-                            t1=t1_unique_global,
-                            t2=t2_unique_global,
-                            phi=phi_val,
-                            q=q_val,
-                            L=L_val,
-                            contrast=c_val,
-                            offset=o_val,
-                            dt=dt_val,
-                        )
-                    ),
-                    in_axes=(0, 0, 0),
-                )
-                g2_theory_grid = compute_g2_vmap(phi_unique, contrast_arr, offset_arr)
-            else:
-                compute_g2_vmap = jax.vmap(  # type: ignore[assignment]
-                    lambda phi_val: jnp.squeeze(
-                        compute_g2_scaled(
-                            params=physical_params,
-                            t1=t1_unique_global,
-                            t2=t2_unique_global,
-                            phi=phi_val,
-                            q=q_val,
-                            L=L_val,
-                            contrast=contrast_scalar,
-                            offset=offset_scalar,
-                            dt=dt_val,
-                        )
-                    ),
-                    in_axes=0,
-                )
-                g2_theory_grid = compute_g2_vmap(phi_unique)  # type: ignore[call-arg]
-
-            g2_theory_flat = g2_theory_grid.flatten()
-            # Cast to int64 BEFORE multiplication to prevent int32 overflow.
-            # jnp.searchsorted returns int32; for large OOC datasets
-            # (n_phi=100, n_t1=5000, n_t2=5000) the product 99 * 25_000_000 = 2.475B
-            # exceeds int32 max (2.147B), silently wrapping to a negative index.
-            # Explicit clamp to grid bounds: searchsorted returns len(grid) for
-            # any value beyond the last grid point. Without this clamp such an
-            # index would silently gather the wrong (or, after the int64 product,
-            # an out-of-range) cell. The chunk data should always lie on the grid
-            # it was built from, so the clamp is defensive — it bounds float drift.
-            phi_indices = jnp.clip(
-                jnp.searchsorted(phi_unique, phi_c).astype(jnp.int64),
-                0,
-                phi_unique.shape[0] - 1,
-            )
-            t1_indices = jnp.clip(
-                jnp.searchsorted(t1_unique_global, t1_c).astype(jnp.int64),
-                0,
-                t1_unique_global.shape[0] - 1,
-            )
-            t2_indices = jnp.clip(
-                jnp.searchsorted(t2_unique_global, t2_c).astype(jnp.int64),
-                0,
-                t2_unique_global.shape[0] - 1,
-            )
-            flat_indices = phi_indices * (n_t1 * n_t2) + t1_indices * n_t2 + t2_indices
-            g2_theory_chunk = g2_theory_flat[flat_indices]
-
-            # Guard sigma<=0 (mirrors heterodyne_stratified_data.py): an unguarded
-            # 1/sigma turns one degenerate chunk into inf/nan that poisons J.T @ J
-            # for the WHOLE out-of-core accumulation, surfacing as a misattributed
-            # "bad initial parameters" error far from the actual cause.
-            w = jnp.where(sigma > 0, 1.0 / sigma, 1.0)
-            res = (g2_c - g2_theory_chunk) * w
-            return jnp.where(jnp.abs(t1_c - t2_c) > 1e-15, res, 0.0)
-
-        J = jax.jacfwd(r_fn)(p)
-        r = r_fn(p)
+        r = chunk_residual(p)
+        J = jax.jacfwd(chunk_residual)(p)
         return J.T @ J, J.T @ r, jnp.sum(r**2)
 
     @jax.jit
     def compute_chunk_chi2(p: Any, phi_c: Any, t1_c: Any, t2_c: Any, g2_c: Any, sigma: Any) -> Any:
         """Compute chi2 for a chunk (no Jacobian)."""
-        if per_angle_scaling:
-            contrast_arr = p[:n_phi]
-            offset_arr = p[n_phi : 2 * n_phi]
-            physical_params = p[2 * n_phi :]
-        else:
-            contrast_scalar = p[0]
-            offset_scalar = p[1]
-            physical_params = p[2:]
-
-        if per_angle_scaling:
-            compute_g2_vmap = jax.vmap(
-                lambda phi_val, c_val, o_val: jnp.squeeze(
-                    compute_g2_scaled(
-                        params=physical_params,
-                        t1=t1_unique_global,
-                        t2=t2_unique_global,
-                        phi=phi_val,
-                        q=q_val,
-                        L=L_val,
-                        contrast=c_val,
-                        offset=o_val,
-                        dt=dt_val,
-                    )
-                ),
-                in_axes=(0, 0, 0),
-            )
-            g2_theory_grid = compute_g2_vmap(phi_unique, contrast_arr, offset_arr)
-        else:
-            compute_g2_vmap = jax.vmap(  # type: ignore[assignment]
-                lambda phi_val: jnp.squeeze(
-                    compute_g2_scaled(
-                        params=physical_params,
-                        t1=t1_unique_global,
-                        t2=t2_unique_global,
-                        phi=phi_val,
-                        q=q_val,
-                        L=L_val,
-                        contrast=contrast_scalar,
-                        offset=offset_scalar,
-                        dt=dt_val,
-                    )
-                ),
-                in_axes=0,
-            )
-            g2_theory_grid = compute_g2_vmap(phi_unique)  # type: ignore[call-arg]
-
-        g2_theory_flat = g2_theory_grid.flatten()
-        # Cast to int64 BEFORE multiplication to prevent int32 overflow (same fix
-        # as compute_chunk_accumulators above).
-        # Explicit clamp to grid bounds (see the matching block above): bounds
-        # out-of-range searchsorted results before they index the flat grid.
-        phi_indices = jnp.clip(
-            jnp.searchsorted(phi_unique, phi_c).astype(jnp.int64),
-            0,
-            phi_unique.shape[0] - 1,
-        )
-        t1_indices = jnp.clip(
-            jnp.searchsorted(t1_unique_global, t1_c).astype(jnp.int64),
-            0,
-            t1_unique_global.shape[0] - 1,
-        )
-        t2_indices = jnp.clip(
-            jnp.searchsorted(t2_unique_global, t2_c).astype(jnp.int64),
-            0,
-            t2_unique_global.shape[0] - 1,
-        )
-        flat_indices = phi_indices * (n_t1 * n_t2) + t1_indices * n_t2 + t2_indices
-        g2_theory_chunk = g2_theory_flat[flat_indices]
-
-        # Guard sigma<=0 (see compute_chunk_accumulators above for rationale).
-        w = jnp.where(sigma > 0, 1.0 / sigma, 1.0)
-        res = (g2_c - g2_theory_chunk) * w
-        res = jnp.where(jnp.abs(t1_c - t2_c) > 1e-15, res, 0.0)
-        return jnp.sum(res**2)
+        return jnp.sum(residual_fn(p, phi_c, t1_c, t2_c, g2_c, sigma) ** 2)
 
     return compute_chunk_accumulators, compute_chunk_chi2
 
@@ -656,8 +549,10 @@ class OOCSharedArrays:
         # silently launder corrupted uncertainty data into unit weights. Match
         # core.py's fit_nlsq_cmaes contract: fail loudly before the fit starts.
         if sigma_flat is not None:
-            if not np.all(np.isfinite(sigma_flat)):
-                raise ValueError("sigma values must be finite")
+            # +inf is the deliberate mask sentinel (zero weight, counted as masked by the serial
+            # kernel and the DOF count), so only NaN is rejected as non-finite here.
+            if np.any(np.isnan(sigma_flat)):
+                raise ValueError("sigma values must be finite (+inf marks a masked point)")
             if np.any(sigma_flat <= 0):
                 raise ValueError("sigma values must be strictly positive")
 

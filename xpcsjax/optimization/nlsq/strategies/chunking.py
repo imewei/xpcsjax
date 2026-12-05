@@ -861,7 +861,8 @@ def create_angle_stratified_indices(
         Index array specifying stratified ordering, shape (n_points,)
         Use: data_stratified = data_original[indices]
     chunk_sizes : list[int]
-        Size of each stratified chunk (CRITICAL for correct re-chunking)
+        Size of each stratified chunk (CRITICAL for correct re-chunking); empty when
+        ``phi`` has no points.
 
     """
     n_points = len(phi)
@@ -869,13 +870,27 @@ def create_angle_stratified_indices(
     # Convert to numpy
     phi_np = np.array(phi) if not isinstance(phi, np.ndarray) else phi
 
+    # No points: an empty order and no chunks (so no zero-row Jacobian work downstream),
+    # decided before any angle analysis (np.min of an empty array raises).
+    if n_points == 0:
+        return np.arange(0), []
+
     # Analyze angle distribution
     stats = analyze_angle_distribution(phi_np)
 
     # Single angle: return identity index (no stratification)
     if stats.n_angles == 1:
         logger.info("Single phi angle detected, no stratification needed")
-        return np.arange(n_points), [n_points]  # Single chunk with all points
+        # Identity order, but still bounded: contiguous chunks of at most
+        # target_chunk_size rows (a short remainder last), so a single-angle
+        # out-of-core solve never allocates one unbounded Jacobian chunk.
+        size = int(target_chunk_size)
+        if size < 1 or n_points <= size:
+            return np.arange(n_points), [n_points]
+        sizes = [size] * (n_points // size)
+        if n_points % size:
+            sizes.append(n_points % size)
+        return np.arange(n_points), sizes
 
     logger.info(
         f"Creating stratified indices for {n_points:,} points across {stats.n_angles} angles "

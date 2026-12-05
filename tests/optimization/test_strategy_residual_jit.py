@@ -207,3 +207,45 @@ def test_log_diagnostics_runs() -> None:
         _stratified(), per_angle_scaling=False, physical_param_names=_PHYSICAL
     )
     rf.log_diagnostics()  # should not raise
+
+
+def _chunks_with_dt(*dts):
+    chunks = []
+    for dt in dts:
+        chunk = _full_grid_chunk()
+        chunk.dt = dt
+        chunks.append(chunk)
+    return chunks
+
+
+@pytest.mark.parametrize("dts", [(1.0, 2.0), (None, 1.0), (1.0, None)])
+def test_inconsistent_chunk_dt_is_rejected_by_both_evaluators(dts) -> None:
+    from xpcsjax.optimization.nlsq.strategies.residual import StratifiedResidualFunction
+
+    data = _stratified(_chunks_with_dt(*dts))
+    with pytest.raises(ValueError, match="dt"):
+        StratifiedResidualFunctionJIT(data, True, _PHYSICAL)
+    with pytest.raises(ValueError, match="dt"):
+        StratifiedResidualFunction(data, True, _PHYSICAL)
+
+
+def test_all_none_dt_fallback_and_equal_dt_still_build() -> None:
+    from xpcsjax.optimization.nlsq.strategies.residual import common_chunk_dt
+
+    assert common_chunk_dt(_chunks_with_dt(None, None)) is None
+    assert common_chunk_dt(_chunks_with_dt(0.1, 0.1 * (1 + 1e-14))) == 0.1
+    StratifiedResidualFunctionJIT(_stratified(_chunks_with_dt(1.0, 1.0)), True, _PHYSICAL)
+
+
+@pytest.mark.parametrize("field", ["q", "L"])
+@pytest.mark.parametrize(
+    "cls_name", ["StratifiedResidualFunction", "StratifiedResidualFunctionJIT"]
+)
+def test_both_stratified_constructors_reject_inconsistent_q_and_l(field, cls_name):
+    from xpcsjax.optimization.nlsq.strategies import residual, residual_jit
+
+    chunks = _chunks_with_dt(1.0, 1.0)
+    setattr(chunks[1], field, getattr(chunks[1], field) * 2)
+    cls = getattr(residual if cls_name == "StratifiedResidualFunction" else residual_jit, cls_name)
+    with pytest.raises(ValueError, match=f"Inconsistent {field} values"):
+        cls(_stratified(chunks), True, _PHYSICAL)
