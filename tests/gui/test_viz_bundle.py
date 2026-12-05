@@ -39,3 +39,39 @@ def test_exp_only_when_no_fitted_surface(tmp_path):
     b = load_viz_bundle(tmp_path)
     assert b is not None and b.exp_c2.shape == (2, 8, 8)
     assert b.model_c2 is None and b.residuals is None
+
+
+def _write_fitted(tmp_path, **arrays):
+    path = tmp_path / "plots" / "simulated_data" / "c2_fitted_data.npz"
+    path.parent.mkdir(parents=True)
+    np.savez(path, **arrays)
+    return path
+
+
+def test_text_model_is_dropped_but_experimental_panel_is_kept(tmp_path):
+    _write_fitted(tmp_path, c2_exp=np.ones((1, 4, 4)), c2_fitted=np.full((1, 4, 4), "invalid"))
+    bundle = load_viz_bundle(tmp_path)
+    assert bundle is not None and bundle.model_c2 is None and bundle.residuals is None
+
+
+def test_text_residuals_are_recomputed_from_a_valid_model(tmp_path):
+    _write_fitted(
+        tmp_path,
+        c2_exp=np.ones((1, 4, 4)),
+        c2_fitted=np.full((1, 4, 4), 0.5),
+        residuals=np.full((1, 4, 4), "bad"),
+    )
+    bundle = load_viz_bundle(tmp_path)
+    assert bundle is not None
+    np.testing.assert_allclose(bundle.residuals, 0.5)
+
+
+def test_non_numeric_experimental_array_is_a_missing_bundle(tmp_path):
+    _write_fitted(tmp_path, c2_exp=np.full((1, 4, 4), "bad"))
+    assert load_viz_bundle(tmp_path) is None
+
+
+def test_truncated_archive_is_a_missing_bundle(tmp_path):
+    path = _write_fitted(tmp_path, c2_exp=np.ones((1, 4, 4)))
+    path.write_bytes(path.read_bytes()[:-12])
+    assert load_viz_bundle(tmp_path) is None

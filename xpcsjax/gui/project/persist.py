@@ -51,7 +51,10 @@ def save_project(project: Project, path: str | Path) -> None:
     back against the project-file directory on load.
     """
     path = Path(path)
-    base = path.resolve().parent
+    # Anchor to the resolved PARENT only: os.replace() below swaps the file at `path` itself
+    # (a final symlink is replaced, not followed), so the stored paths must be relative to
+    # where the file will actually live.
+    base = path.parent.resolve()
     payload = {
         "schema": _SCHEMA,
         "datasets": [

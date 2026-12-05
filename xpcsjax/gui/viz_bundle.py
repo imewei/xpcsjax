@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,10 +31,16 @@ def _get(npz: NpzFile, key: str) -> np.ndarray | None:
     return np.asarray(npz[key]) if key in npz.files else None
 
 
+def _numeric_axis(values: np.ndarray | None) -> np.ndarray | None:
+    """Drop an optional array that is not real-numeric (axes, model, residuals)."""
+    return values if values is not None and values.dtype.kind in "iuf" else None
+
+
 def load_viz_bundle(result_dir: str | Path) -> VizBundle | None:
     """Load the interactive-plot bundle from ``<result_dir>/plots/simulated_data/c2_fitted_data.npz``.
 
-    Returns ``None`` if that artifact is absent/unreadable or has no ``c2_exp``.
+    Returns ``None`` if that artifact is absent/unreadable (including a truncated archive) or has
+    no real-numeric ``c2_exp``.
     ``residuals`` is read directly when the fit already stored it
     (``nlsq_plots.py:1158``); if a model surface is present but residuals
     weren't stored, they're recomputed here as plain ``exp - model`` numpy
@@ -45,24 +52,22 @@ def load_viz_bundle(result_dir: str | Path) -> VizBundle | None:
     if not fitted_path.is_file():
         return None
     try:
-        # mmap_mode="r" avoids eagerly reading the whole (potentially 100s-MB,
-        # see io/json_utils.py) c2 arrays into RAM up front -- pages are faulted
-        # in lazily as the grid/raster views actually touch them. It is a no-op
-        # (silently ignored, not an error) for the default LZMA/DEFLATE-compressed
-        # NPZ this fit-plotting path writes (nlsq_plots.py:1226 `compression=`);
-        # it only pays off when a caller writes with `compression="none"`.
-        with np.load(fitted_path, mmap_mode="r") as npz:
-            exp = _get(npz, "c2_exp")
-            if exp is None:
+        with np.load(fitted_path) as npz:
+            exp = _numeric_axis(_get(npz, "c2_exp"))
+            if exp is None:  # absent or not readable as numbers: nothing to show
                 return None
-            model = _get(npz, "c2_fitted")
-            residuals = _get(npz, "residuals")
-            t1, t2, phi = _get(npz, "t1"), _get(npz, "t2"), _get(npz, "phi_angles")
-    except (OSError, ValueError):
-        return None
+            # A text/complex model or residual array is treated as absent: exp-only views, or
+            # the residuals are recomputed from a valid model below.
+            model = _numeric_axis(_get(npz, "c2_fitted"))
+            residuals = _numeric_axis(_get(npz, "residuals"))
+            t1, t2, phi = (_numeric_axis(_get(npz, key)) for key in ("t1", "t2", "phi_angles"))
+    except (OSError, ValueError, EOFError, zipfile.BadZipFile):
+        return None  # unreadable or truncated archive: treated as a missing bundle
 
     if model is not None and model.shape != exp.shape:
         model, residuals = None, None
+    if residuals is not None and residuals.shape != exp.shape:
+        residuals = None  # a malformed residual array is treated as absent and recomputed below
     if model is None:
         residuals = None  # no model surface -> exp-only views
     elif residuals is None:
