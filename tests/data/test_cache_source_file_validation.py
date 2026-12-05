@@ -443,12 +443,14 @@ def test_pre_validation_managed_cache_is_rebuilt_when_source_is_present(tmp_path
         loader._validate_cache_q_vector(legacy)
 
 
-def test_pre_validation_cache_stays_readable_offline_and_as_explicit_npz(tmp_path):
+def test_pre_validation_cache_stays_readable_offline_and_as_explicit_npz(tmp_path, caplog):
     # No source HDF5 on disk (offline) -> nothing to rebuild from, so the cache is kept.
     offline = _loader(tmp_path, "gone.h5")
     meta = {"cache_version": "2.0", "config_wavevector_q": 0.05, "selective_q_caching": True,
             "dt": 0.1, "requested_start_frame": 1, "requested_end_frame": 4}
-    offline._validate_cache_q_vector(meta)
+    with caplog.at_level("WARNING"):
+        offline._validate_cache_q_vector(meta)
+    assert "older loader" in caplog.text and "no source file" in caplog.text
     # An explicit source NPZ is not a managed cache entry either.
     explicit = _loader(tmp_path, "data.npz")
     explicit._validate_cache_q_vector(dict(meta))

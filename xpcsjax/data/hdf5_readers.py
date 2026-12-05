@@ -261,11 +261,11 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
         q_tolerance = selected_q * q_tolerance_value
         q_matching_indices = np.where(np.abs(dqlist - selected_q) <= q_tolerance)[0]
 
-        if len(q_matching_indices) == 0:  # e.g. a negative or non-finite q_tolerance_fraction
+        if len(q_matching_indices) == 0:  # a bad tolerance is rejected above, so a bad q is left
             raise XPCSDataFormatError(
-                f"No APS-old rows fall inside the configured q band around q={selected_q:.6g} "
-                f"(q_tolerance_fraction={q_tolerance_fraction!r}); the tolerance must be a "
-                "finite number >= 0."
+                f"No APS-old rows fall inside the q band around the selected q={selected_q:.6g} "
+                f"(q_tolerance_fraction={q_tolerance_fraction!r}); the selected q must be a "
+                f"finite positive wavevector: {hdf_path}"
             )
         # Only rows inside the configured q band are kept: widening to the nearest rows by
         # distance would mix unrelated q rings, while the fit uses q_list[0] as one scalar q.

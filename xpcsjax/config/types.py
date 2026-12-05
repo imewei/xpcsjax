@@ -91,8 +91,10 @@ def coerce_finite_float(value: Any, *, context: str) -> float:
     Raises
     ------
     ValueError
-        If ``value`` coerces to ``NaN`` / ``±inf``, is an int beyond float range (or is not numeric — the
-        underlying ``float()`` raises, preserving the prior failure mode).
+        If ``value`` coerces to ``NaN`` / ``±inf``, is an int beyond float range, or is a
+        string that is not a number.
+    TypeError
+        If ``value`` is not numeric (for example ``None``); the underlying ``float()`` raises.
     """
     if isinstance(value, bool):
         # bool is an int subclass -- float(True)/float(False) silently coerce

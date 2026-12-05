@@ -492,6 +492,13 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
             f"{cache_metadata.get('cache_version')!r}, current {CACHE_VERSION!r}) and may "
             "hold unvalidated rows; rebuilding it from the source file."
         )
+    if cache_metadata.get("cache_version") != CACHE_VERSION:
+        logger.warning(
+            "Serving a cache written by an older loader (cache_version=%r, current %r) because "
+            "there is no source file to rebuild it from; it may hold unvalidated rows.",
+            cache_metadata.get("cache_version"),
+            CACHE_VERSION,
+        )
 
     current_config_q = loader.settings.q
     cached_config_q = cache_metadata.get("config_wavevector_q")

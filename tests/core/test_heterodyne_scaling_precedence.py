@@ -27,7 +27,7 @@ def test_grouped_values_win_over_legacy_block():
     assert model.param_manager.space.scaling_values == {"contrast": 0.7, "offset": 1.2}
 
 
-def test_each_value_resolves_independently():
+def test_each_value_resolves_per_key():
     model = HeterodyneModel.from_config(
         _cfg(
             scaling={"initial_contrast": 0.3, "initial_offset": 1.0},

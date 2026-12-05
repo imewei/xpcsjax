@@ -78,6 +78,20 @@ def test_closest_q_tie_takes_the_first():
 
 
 @pytest.mark.parametrize("section", ["performance", "v2_features"])
+def test_wrong_typed_optional_section_gets_defaults_with_a_warning(tmp_path, section, caplog):
+    import yaml
+
+    cfg = _cfg(tmp_path)
+    cfg[section] = False
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    with caplog.at_level("WARNING"):
+        loader = XPCSDataLoader(config_path=str(path))
+    assert section in caplog.text
+    assert loader.config["performance"]["memory_pressure_monitoring"] is True
+
+
+@pytest.mark.parametrize("section", ["performance", "v2_features"])
 def test_blank_optional_section_gets_defaults_and_settings_still_load(tmp_path, section):
     import yaml
 

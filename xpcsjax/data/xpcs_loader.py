@@ -70,6 +70,7 @@ from xpcsjax.config.instrument_settings import (
     InstrumentSettingsError,
     require_instrument_settings,
 )
+from xpcsjax.config.types import dict_section
 from xpcsjax.core.diagonal_correction import (
     apply_diagonal_correction_batch,
 )
@@ -592,8 +593,8 @@ class XPCSDataLoader:
 
     def _process_v2_config_enhancements(self) -> None:
         """Process v2 configuration enhancements and set defaults."""
-        if not isinstance(self.config.get("v2_features"), dict):
-            self.config["v2_features"] = {}  # absent or a blank ``v2_features:`` section
+        # absent or blank -> {}; a wrong-typed section is replaced by defaults with a warning
+        self.config["v2_features"] = dict_section(self.config, "v2_features")
 
         v2_defaults = {
             "output_format": "auto",  # 'numpy', 'jax', 'auto'
@@ -612,8 +613,7 @@ class XPCSDataLoader:
             "memory_pressure_monitoring": True,
         }
 
-        if not isinstance(self.config.get("performance"), dict):
-            self.config["performance"] = {}  # absent or a blank ``performance:`` section
+        self.config["performance"] = dict_section(self.config, "performance")
 
         for key, default_value in performance_defaults.items():
             if key not in self.config["performance"]:

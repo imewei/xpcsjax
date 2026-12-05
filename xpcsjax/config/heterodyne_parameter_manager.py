@@ -557,9 +557,11 @@ class HeterodyneParameterManager:
         Raises
         ------
         ValueError
-            If ``name`` is not a known parameter, a bound is not a finite number,
+            If ``name`` is not a known parameter, a bound is NaN or infinite,
             ``lower > upper``, or equal bounds would fix a tied parameter. Nothing is
             changed when it raises.
+        TypeError
+            If a bound is not numeric (for example ``None``). Nothing is changed.
 
         Notes
         -----
