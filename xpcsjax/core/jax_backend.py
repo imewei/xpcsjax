@@ -39,6 +39,7 @@ Relationship to ``xpcsjax.core.physics_nlsq``:
 import threading
 from collections import OrderedDict
 from functools import partial
+from typing import Any
 
 # jax>=0.8.2 is an unconditional hard dependency (pyproject.toml) imported
 # before this module by xpcsjax/__init__.py, so the ImportError fallback this
@@ -1012,6 +1013,45 @@ def compute_g1_total(
     )
 
 
+def validate_public_time_inputs(t1: Any, t2: Any, dt: Any) -> None:
+    """Reject ``dt`` and ``(t1, t2)`` that the g2 kernel would silently misread.
+
+    Only concrete (non-traced) values are checked, so jitted/vmapped callers are
+    unaffected; the low-level kernels keep their documented preconditions. ``dt`` must be
+    a positive finite number (``dt <= 0`` gives a flat 1.5 correlation, NaN gives all
+    NaN). ``t1`` and ``t2`` must be one time axis (the kernel reads the axis from ``t1``
+    only), by the same rule as the NLSQ entries
+    (:func:`xpcsjax.optimization.nlsq.data_prep.require_single_time_axis`). Unlike the
+    NLSQ kernel in ``physics_nlsq`` (which evaluates a single ``t1 != t2`` point and is
+    fed element-wise pooled rows, so it is left alone), this kernel ignores ``t2``
+    for any axis length, including one point, so every mismatch is rejected.
+
+    Raises
+    ------
+    ValueError
+        If ``dt`` is not a positive finite number.
+    NLSQTimeAxisError
+        If ``t1`` and ``t2`` hold different times, or a 2-D grid is not ``indexing="ij"``.
+    """
+    if not isinstance(dt, jax.core.Tracer):
+        try:
+            dt_value = float(dt)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"dt must be a positive finite number, got {dt!r}") from exc
+        if not (np.isfinite(dt_value) and dt_value > 0.0):
+            raise ValueError(f"dt must be a positive finite number, got {dt!r}")
+    if isinstance(t1, jax.core.Tracer) or isinstance(t2, jax.core.Tracer):
+        return
+    a, b = np.asarray(t1), np.asarray(t2)
+    if a.size and b.size:
+        # Local import: optimization depends on core, not the reverse, at import time.
+        from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis
+
+        require_single_time_axis(
+            {"t1": a, "t2": b, "g2": a, "dt": None if isinstance(dt, jax.core.Tracer) else dt}
+        )
+
+
 def compute_g2_scaled(
     params: jnp.ndarray,
     t1: jnp.ndarray,
@@ -1074,9 +1114,10 @@ def compute_g2_scaled(
     >>> g2.shape
     (1, 3, 3)
     """
-    # Note: dt validation moved to caller to avoid JAX tracing issues.
-    # The residual function validates dt before JIT compilation.
-    # If dt validation is needed here, it must be done before the function is traced.
+    # Concrete dt / time axes are validated here; traced values skip the check (see
+    # validate_public_time_inputs), and the residual function still validates dt before JIT.
+    if dt is not None:
+        validate_public_time_inputs(t1, t2, dt)
 
     # Handle 1D time arrays by creating meshgrids (cached for performance).
     # get_cached_meshgrid may skip meshgrid for large 1D arrays (>2000 elements,
@@ -1186,7 +1227,7 @@ def compute_g2_scaled_with_factors(
 
 
 @partial(jit, static_argnums=(6, 7, 10))
-def compute_chi_squared(
+def _compute_chi_squared_jit(
     params: jnp.ndarray,
     data: jnp.ndarray,
     sigma: jnp.ndarray,
@@ -1241,6 +1282,38 @@ def compute_chi_squared(
     return jnp.sum(residuals**2)
 
 
+def compute_chi_squared(
+    params: jnp.ndarray,
+    data: jnp.ndarray,
+    sigma: jnp.ndarray,
+    t1: jnp.ndarray,
+    t2: jnp.ndarray,
+    phi: jnp.ndarray,
+    q: float,
+    L: float,
+    contrast: float,
+    offset: float,
+    dt: float,
+) -> jnp.ndarray:
+    """Compute chi-squared goodness of fit (public entry).
+
+    Checks the concrete ``dt`` and ``(t1, t2)`` with
+    :func:`validate_public_time_inputs`, then evaluates the jitted
+    ``_compute_chi_squared_jit`` (which ``gradient_chi2`` / ``hessian_chi2`` differentiate
+    directly, so tracing and autodiff are unaffected). Parameters and return value are
+    those of :func:`_compute_chi_squared_jit`.
+
+    Raises
+    ------
+    ValueError
+        If ``dt`` is not a positive finite number.
+    NLSQTimeAxisError
+        If ``t1`` and ``t2`` hold different times.
+    """
+    validate_public_time_inputs(t1, t2, dt)
+    return _compute_chi_squared_jit(params, data, sigma, t1, t2, phi, q, L, contrast, offset, dt)
+
+
 # Automatic differentiation functions with intelligent fallback
 # These will work with either JAX or NumPy fallbacks
 # Pre-JIT compiled for 50-100x faster first call (avoids compilation overhead)
@@ -1249,14 +1322,14 @@ gradient_g2 = jit(
 )  # Jacobian w.r.t. params (g2 is array-valued)
 hessian_g2 = jit(hessian(compute_g2_scaled, argnums=0))  # Hessian w.r.t. params
 
-# compute_chi_squared pins args (6, 7, 10) = q, L, dt as static; the outer jit
+# _compute_chi_squared_jit pins args (6, 7, 10) = q, L, dt as static; the outer jit
 # must declare the SAME static_argnums or it would forward them as tracers into
 # the inner static-arg jit (raising "Non-hashable static arguments").
 gradient_chi2 = jit(
-    grad(compute_chi_squared, argnums=0), static_argnums=(6, 7, 10)
+    grad(_compute_chi_squared_jit, argnums=0), static_argnums=(6, 7, 10)
 )  # Gradient of chi-squared
 hessian_chi2 = jit(
-    hessian(compute_chi_squared, argnums=0), static_argnums=(6, 7, 10)
+    hessian(_compute_chi_squared_jit, argnums=0), static_argnums=(6, 7, 10)
 )  # Hessian of chi-squared
 
 

@@ -99,9 +99,13 @@ class TwoComponentModel(HeterodyneModelBase):
 
     Examples
     --------
+    >>> import jax.numpy as jnp
     >>> model = TwoComponentModel()
     >>> params = model.get_default_params()
+    >>> t = jnp.arange(8.0) * 0.1
     >>> c2 = model.compute_correlation(params, t, q=0.01, dt=0.1, phi_angle=45.0)
+    >>> c2.shape
+    (8, 8)
     """
 
     _defaults: dict[str, float] = field(default_factory=dict)

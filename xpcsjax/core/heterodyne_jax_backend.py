@@ -73,9 +73,13 @@ def compute_c2_heterodyne(
 
     Examples
     --------
+    >>> import jax.numpy as jnp
+    >>> from xpcsjax.core.heterodyne_models import TwoComponentModel
+    >>> params = TwoComponentModel().get_default_params()
+    >>> t = jnp.arange(8.0) * 0.1
     >>> c2 = compute_c2_heterodyne(params, t, q=0.01, dt=0.1, phi_angle=45.0)
     >>> c2.shape
-    (N, N)
+    (8, 8)
     """
     # Local import to avoid a cycle: physics_kernel.py imports nothing from
     # this module, but importing at module load would chain into JAX init
@@ -211,6 +215,15 @@ def compute_residuals(
     )
 
 
+def _sqrt_mask_weights(weights: jnp.ndarray) -> jnp.ndarray:
+    """``sqrt(weight)`` with a non-positive or non-finite weight masked to 0.
+
+    A masked pixel keeps its residual row (always 0) but is not an observation, the
+    same convention as the stratified engine (sigma = inf) and ``n_contributing_rows``.
+    """
+    return jnp.sqrt(jnp.where(jnp.isfinite(weights) & (weights > 0), weights, 0.0))
+
+
 @lru_cache(maxsize=64)
 def _offdiag_indices(n_time: int) -> tuple[np.ndarray, np.ndarray]:
     """Return the static off-diagonal gather indices for an ``n_time × n_time`` grid.
@@ -262,7 +275,7 @@ def _compute_residuals_jit(
     off-diagonal pairs where both row > 0 and col > 0.
     """
     c2_model = compute_c2_heterodyne(params, t, q, dt, phi_angle, contrast, offset)
-    residuals = (c2_model - c2_data) * jnp.sqrt(weights)
+    residuals = (c2_model - c2_data) * _sqrt_mask_weights(weights)
     rows, cols = _offdiag_indices(c2_data.shape[0])
     return residuals[rows, cols]  # type: ignore[no-any-return]
 
@@ -371,7 +384,7 @@ def compute_multi_angle_residuals(
         # boundary row/col and the diagonal before flattening, so joint
         # multi-phi fits use the same chi-square support as single-phi fits.
         c2_model = compute_c2_heterodyne(params, t, q, dt, phi, c, o)
-        residuals = (c2_model - c2_exp) * jnp.sqrt(w)
+        residuals = (c2_model - c2_exp) * _sqrt_mask_weights(w)
         rows, cols = _offdiag_indices(c2_exp.shape[0])
         return residuals[rows, cols]  # type: ignore[no-any-return]
 
