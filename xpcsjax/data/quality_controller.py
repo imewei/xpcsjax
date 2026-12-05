@@ -376,9 +376,13 @@ class DataQualityController:
             logger.debug(f"Validation disabled for stage {stage.value}")
             return self._create_minimal_result(stage, data)
 
+        # Key the cache on everything the result depends on, BEFORE auto-repair edits `data`.
+        use_lookup = self.quality_config.incremental_validation and previous_result is not None
+        use_store = self.quality_config.cache_validation_results
+        cache_key = self._cache_key(data, stage, previous_result) if use_lookup or use_store else ""
         # Check cache if incremental validation is enabled
-        if self.quality_config.incremental_validation and previous_result:
-            cached_result = self._check_incremental_cache(data, stage, previous_result)
+        if use_lookup:
+            cached_result = self._check_incremental_cache(data, cache_key)
             if cached_result:
                 logger.debug(f"Using cached validation result for stage {stage.value}")
                 return cached_result
@@ -435,8 +439,10 @@ class DataQualityController:
             result.processing_time = time.time() - start_time
 
             # Cache result if enabled
-            if self.quality_config.cache_validation_results:
-                self._cache_result(data, result)
+            # A repaired result is never cached: replaying it would report repairs that
+            # the (still damaged) caller-owned array did not receive.
+            if use_store and not result.data_modified:
+                self._cache_result(cache_key, result)
 
             logger.info(
                 f"Quality validation completed for {stage.value}: "
@@ -534,20 +540,6 @@ class DataQualityController:
             return ("unknown",)
         except (AttributeError, TypeError, IndexError):
             return ("unknown",)
-
-    def _get_data_fingerprint(self, data: dict[str, Any]) -> str:
-        """Return a content hash of ``c2_exp`` for incremental-cache keying.
-
-        Shape alone collides whenever a controller is reused across two
-        different datasets that happen to share a shape (e.g. sequential file
-        loads at the same resolution) — hash the actual bytes so distinct
-        datasets never share a cache entry.
-        """
-        try:
-            arr = np.asarray(data.get("c2_exp", []))
-            return hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()[:16]
-        except (AttributeError, TypeError, ValueError):
-            return "unknown"
 
     @log_performance(threshold=0.05)
     def _validate_raw_data(
@@ -1612,60 +1604,78 @@ class DataQualityController:
 
         return recommendations
 
-    def _check_incremental_cache(
+    def _cache_key(
         self,
         data: dict[str, Any],
         stage: QualityControlStage,
-        previous_result: QualityControlResult,
+        previous_result: QualityControlResult | None,
+    ) -> str:
+        """Return the cache key for one validation call.
+
+        The result depends on more than ``c2_exp``: the other fields (a missing
+        ``t2`` fails validation), the loader-supplied pre-filter matrix count
+        (FILTERED_DATA retention) and the previous-stage result (PREPROCESSED_DATA
+        fidelity reads its score and finite fraction). All of them are in the key,
+        so only an identical input in an identical context is a cache hit.
+        """
+        digest = hashlib.sha256()
+        for name in sorted(data, key=str):
+            value = data[name]
+            digest.update(str(name).encode())
+            try:
+                arr = np.asarray(value)
+                if arr.dtype == object:
+                    raise TypeError
+                digest.update(f"{arr.dtype.str}{arr.shape}".encode())
+                digest.update(np.ascontiguousarray(arr).tobytes())
+            except (AttributeError, TypeError, ValueError):
+                digest.update(repr(value)[:200].encode())
+        context: list[Any] = [self._prefilter_matrix_count]
+        if previous_result is not None:
+            context += [
+                previous_result.stage.value,
+                previous_result.metrics.overall_score,
+                previous_result.metrics.finite_fraction,
+            ]
+        return f"{stage.value}_{digest.hexdigest()[:24]}_{context!r}"
+
+    def _check_incremental_cache(
+        self, data: dict[str, Any], cache_key: str
     ) -> QualityControlResult | None:
-        """Return a cached result when incremental validation can reuse one.
+        """Return the cached result for ``cache_key`` when its data shape still matches.
 
         Parameters
         ----------
         data : dict
-            Data dictionary (used to derive the cache key).
-        stage : QualityControlStage
-            Current pipeline stage.
-        previous_result : QualityControlResult
-            Previous-stage result (reserved for cache-validity heuristics).
+            Data dictionary (its shape is re-checked against the cached result).
+        cache_key : str
+            Key from :meth:`_cache_key`.
 
         Returns
         -------
         QualityControlResult or None
             A still-valid cached result, or ``None`` on a miss.
         """
-        # Cache key based on stage, shape, and a content hash so two datasets
-        # sharing a shape (a controller reused across sequential file loads)
-        # never collide on the same cached result.
-        data_shape = self._get_data_shape(data)
-        cache_key = f"{stage.value}_{hash(str(data_shape))}_{self._get_data_fingerprint(data)}"
-
-        if cache_key in self._validation_cache:
-            cached_result = self._validation_cache[cache_key]
-            # Check if cache is still valid (simple heuristic)
-            if cached_result.data_shape_before == data_shape:
-                return cached_result
-
+        cached_result = self._validation_cache.get(cache_key)
+        if cached_result is not None and cached_result.data_shape_before == self._get_data_shape(
+            data
+        ):
+            return cached_result
         return None
 
-    def _cache_result(self, data: dict[str, Any], result: QualityControlResult) -> None:
+    def _cache_result(self, cache_key: str, result: QualityControlResult) -> None:
         """Store a validation result for future incremental reuse.
 
         Evicts the oldest entries once the cache exceeds its size cap.
 
         Parameters
         ----------
-        data : dict
-            Data dictionary (used to derive the cache key).
+        cache_key : str
+            Key from :meth:`_cache_key`, computed before any auto-repair.
         result : QualityControlResult
             Result to cache.
         """
-        data_shape = self._get_data_shape(data)
-        cache_key = (
-            f"{result.stage.value}_{hash(str(data_shape))}_{self._get_data_fingerprint(data)}"
-        )
         self._validation_cache[cache_key] = result
-
         # Limit cache size
         if len(self._validation_cache) > 100:
             # Remove oldest entries

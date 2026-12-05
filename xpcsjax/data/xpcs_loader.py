@@ -592,8 +592,8 @@ class XPCSDataLoader:
 
     def _process_v2_config_enhancements(self) -> None:
         """Process v2 configuration enhancements and set defaults."""
-        if "v2_features" not in self.config:
-            self.config["v2_features"] = {}
+        if not isinstance(self.config.get("v2_features"), dict):
+            self.config["v2_features"] = {}  # absent or a blank ``v2_features:`` section
 
         v2_defaults = {
             "output_format": "auto",  # 'numpy', 'jax', 'auto'
@@ -612,8 +612,8 @@ class XPCSDataLoader:
             "memory_pressure_monitoring": True,
         }
 
-        if "performance" not in self.config:
-            self.config["performance"] = {}
+        if not isinstance(self.config.get("performance"), dict):
+            self.config["performance"] = {}  # absent or a blank ``performance:`` section
 
         for key, default_value in performance_defaults.items():
             if key not in self.config["performance"]:

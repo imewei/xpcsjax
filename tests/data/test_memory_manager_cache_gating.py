@@ -208,16 +208,16 @@ def test_gc_thresholds_divide_from_baseline_not_compounding(monkeypatch):
 
     The old code divided gc.get_threshold() (the *current* value) each warning,
     so oscillating pressure drove thresholds 700->350->175->... The fix divides
-    from the baseline captured at init, so every warning sets the same value.
+    from the baseline captured when pressure handling first tightens them, so every warning sets the same value.
     """
     manager = _make_manager()
     try:
-        manager._default_gc_thresholds = (700, 10, 10)
         manager._gc_threshold_multiplier = 2.0
         manager._consecutive_zero_gc = 5  # skip the warning-path collect
 
         set_calls: list[tuple] = []
         monkeypatch.setattr(mm_mod.gc, "set_threshold", lambda *t: set_calls.append(t))
+        monkeypatch.setattr(mm_mod.gc, "get_threshold", lambda: (700, 10, 10))
         monkeypatch.setattr(mm_mod.gc, "collect", lambda *a, **k: 0)
 
         stats = mm_mod.MemoryStats()

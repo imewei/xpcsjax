@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 from tests._instrument import loader_settings
-from xpcsjax.data.npz_cache import _source_path_hash
+from xpcsjax.data.npz_cache import CACHE_VERSION, _source_path_hash
 from xpcsjax.data.xpcs_loader import CacheStaleError, XPCSDataFormatError, XPCSDataLoader
 
 
@@ -112,6 +112,7 @@ def _base_metadata(loader: XPCSDataLoader) -> dict:
     assert stat is not None
     name, size, mtime_ns = stat
     return {
+        "cache_version": CACHE_VERSION,
         "config_wavevector_q": 0.05,
         "selective_q_caching": True,
         "dt": 0.1,
@@ -413,3 +414,48 @@ def test_renamed_data_file_falls_through_to_hdf5(tmp_path, monkeypatch):
 
     assert len(hdf_calls) == 1, "renamed source must fall through to a fresh HDF5 read"
     assert np.allclose(np.array(data2["c2_exp"])[0, 0, 0], 3.5)
+
+
+def test_direct_npz_with_mismatched_t2_length_is_a_format_error(tmp_path):
+    path = tmp_path / "sample.h5"
+    _write_aps_u(path, 2.0)
+    _load_aps_u(path)
+    (cache,) = tmp_path.glob("*.npz")
+    arrays = dict(np.load(cache, allow_pickle=False))
+    assert arrays["t1"].shape == (4,)
+    arrays["t2"] = arrays["t2"][:3]
+    bad = tmp_path / "t2_short.npz"
+    np.savez(bad, **arrays)
+    with pytest.raises(XPCSDataFormatError, match="t1/t2 axes"):
+        _load_aps_u(bad)
+
+
+def test_pre_validation_managed_cache_is_rebuilt_when_source_is_present(tmp_path):
+    src = tmp_path / "run.h5"
+    src.write_bytes(b"original bytes")
+    loader = _loader(tmp_path, "run.h5")
+    legacy = _base_metadata(loader)
+    legacy["cache_version"] = "2.0"  # written before APS-U pairing was validated
+    with pytest.raises(CacheStaleError, match="older loader"):
+        loader._validate_cache_q_vector(legacy)
+    del legacy["cache_version"]
+    with pytest.raises(CacheStaleError, match="older loader"):
+        loader._validate_cache_q_vector(legacy)
+
+
+def test_pre_validation_cache_stays_readable_offline_and_as_explicit_npz(tmp_path):
+    # No source HDF5 on disk (offline) -> nothing to rebuild from, so the cache is kept.
+    offline = _loader(tmp_path, "gone.h5")
+    meta = {"cache_version": "2.0", "config_wavevector_q": 0.05, "selective_q_caching": True,
+            "dt": 0.1, "requested_start_frame": 1, "requested_end_frame": 4}
+    offline._validate_cache_q_vector(meta)
+    # An explicit source NPZ is not a managed cache entry either.
+    explicit = _loader(tmp_path, "data.npz")
+    explicit._validate_cache_q_vector(dict(meta))
+
+
+def test_current_version_cache_hit_needs_no_hdf5_read(tmp_path):
+    src = tmp_path / "run.h5"
+    src.write_bytes(b"not an hdf5 file")  # reading it as HDF5 would raise
+    loader = _loader(tmp_path, "run.h5")
+    loader._validate_cache_q_vector(_base_metadata(loader))

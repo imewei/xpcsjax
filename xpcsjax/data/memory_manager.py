@@ -174,6 +174,49 @@ def _as_weak_callable(fn: Callable[..., Any] | None) -> Callable[..., Any] | Non
     return _resolved
 
 
+class _GCThresholdOwner:
+    """Single process-wide owner of the temporary GC-threshold tightening.
+
+    ``gc.set_threshold`` is process state, so several managers must not each save and
+    restore their own copy (the second would save the first's tightened values and
+    "restore" them). The first requester records the baseline; the effective thresholds
+    are that baseline divided by the strongest active request; the last release puts the
+    baseline back.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._baseline: tuple[int, ...] | None = None
+        self._divisors: dict[int, float] = {}
+
+    def request(self, owner: object, divisor: float) -> None:
+        """Tighten the thresholds on behalf of ``owner`` (``divisor`` > 1)."""
+        with self._lock:
+            if not self._divisors:
+                self._baseline = gc.get_threshold()
+            self._divisors[id(owner)] = divisor
+            assert self._baseline is not None
+            strongest = max(self._divisors.values())
+            # Clamp to >=1 so a generation is never disabled (0 turns collection off).
+            gc.set_threshold(*(max(1, int(t / strongest)) for t in self._baseline))
+
+    def release(self, owner: object) -> None:
+        """Drop ``owner``'s request; restore the baseline when none remain."""
+        with self._lock:
+            if self._divisors.pop(id(owner), None) is None:
+                return
+            assert self._baseline is not None
+            if self._divisors:
+                strongest = max(self._divisors.values())
+                gc.set_threshold(*(max(1, int(t / strongest)) for t in self._baseline))
+            else:
+                gc.set_threshold(*self._baseline)
+                self._baseline = None
+
+
+_GC_THRESHOLDS = _GCThresholdOwner()
+
+
 @dataclass
 class MemoryStats:
     """Comprehensive memory statistics and monitoring."""
@@ -285,6 +328,12 @@ class MemoryPressureMonitor:
         """Start background memory pressure monitoring."""
         if self._monitoring_active:
             logger.warning("Memory monitoring already active")
+            return
+        previous = self._monitoring_thread
+        if previous is not None and previous.is_alive():
+            # stop_monitoring() timed out joining it; clearing the shared shutdown event now
+            # would let the old worker keep running next to the new one.
+            logger.warning("Previous memory monitor thread is still stopping; not restarting")
             return
 
         self._monitoring_active = True
@@ -564,8 +613,12 @@ class MemoryPressureMonitor:
 
     def __del__(self) -> None:
         """Destructor to ensure cleanup when garbage collected."""
-        with logged_errors(logger, "monitor_del_stop", policy="suppress", level=logging.DEBUG):
+        # Plain try/except: at interpreter shutdown module globals (logged_errors, logger) may
+        # already be torn down, and a context-manager wrapper would raise out of __del__.
+        try:
             self.stop_monitoring()
+        except Exception:
+            pass
 
 
 class AdvancedMemoryManager:
@@ -615,21 +668,11 @@ class AdvancedMemoryManager:
         self._gc_optimization_enabled = self.memory_config.get("gc_optimization", True)
         self._gc_threshold_multiplier = 2.0  # Reduce GC frequency under pressure
 
-        # Capture the process GC thresholds ONCE so pressure responses divide
-        # from this baseline. The previous code divided gc.get_threshold() (the
-        # *current* value) on every warning/critical, compounding downward over
-        # oscillating pressure (700->350->87->...->0) until GC ran on nearly
-        # every allocation, and permanently clobbered any user-configured
-        # thresholds. Dividing from the captured baseline keeps the adjustment
-        # bounded and restorable.
-        try:
-            self._default_gc_thresholds: tuple[int, ...] = gc.get_threshold()
-        except Exception:
-            self._default_gc_thresholds = (700, 10, 10)
-
-        # True only while this manager has lowered the process GC thresholds, so
-        # shutdown never overwrites thresholds a host application set itself.
-        self._gc_thresholds_altered = False
+        # Process GC thresholds are tightened/restored through the shared _GC_THRESHOLDS owner.
+        # `_gc_closed` (set by shutdown under the lock) stops a monitor callback that was
+        # still in flight from re-tightening them after this manager released its request.
+        self._gc_closed = False
+        self._gc_close_lock = threading.Lock()
 
         # GC rate limiting (owned by this class, not by pressure_monitor).
         # Guarded by `_gc_state_lock`: `_emergency_memory_cleanup` can run on a
@@ -689,6 +732,12 @@ class AdvancedMemoryManager:
                 self._consecutive_zero_gc = 0
             self._last_gc_freed = collected
 
+    def _tighten_gc(self, divisor: float) -> None:
+        """Ask the shared owner to tighten GC thresholds, unless this manager is shut down."""
+        with self._gc_close_lock:
+            if not self._gc_closed:
+                _GC_THRESHOLDS.request(self, divisor)
+
     def _handle_memory_warning(self, stats: MemoryStats) -> None:
         """Handle memory pressure warning.
 
@@ -733,12 +782,7 @@ class AdvancedMemoryManager:
             with logged_errors(
                 logger, "warning_gc_threshold", policy="suppress", level=logging.DEBUG
             ):
-                new_thresholds = tuple(
-                    max(1, int(t / self._gc_threshold_multiplier))
-                    for t in self._default_gc_thresholds
-                )
-                gc.set_threshold(*new_thresholds)
-                self._gc_thresholds_altered = True
+                self._tighten_gc(self._gc_threshold_multiplier)
 
     def _handle_memory_critical(self, stats: MemoryStats) -> None:
         """Handle critical memory pressure."""
@@ -759,26 +803,19 @@ class AdvancedMemoryManager:
             with logged_errors(
                 logger, "critical_gc_threshold", policy="suppress", level=logging.DEBUG
             ):
-                new_thresholds = tuple(
-                    max(1, int(t / (self._gc_threshold_multiplier * 2)))
-                    for t in self._default_gc_thresholds
-                )
-                gc.set_threshold(*new_thresholds)
-                self._gc_thresholds_altered = True
+                self._tighten_gc(self._gc_threshold_multiplier * 2)
 
     def _handle_memory_recovery(self, stats: MemoryStats) -> None:
         """Handle memory pressure recovery."""
         logger.info("Memory pressure recovered - restoring normal operation")
 
-        # Restore the GC thresholds captured at init (the process's real
-        # baseline — not a hardcoded (700, 10, 10) that would clobber a
-        # user-configured value).
+        # Release this manager's tightening; the shared owner restores the baseline it recorded
+        # when the first manager tightened them (not a hardcoded (700, 10, 10)).
         if self._gc_optimization_enabled:
             with logged_errors(
                 logger, "recovery_gc_threshold", policy="suppress", level=logging.DEBUG
             ):
-                gc.set_threshold(*self._default_gc_thresholds)
-                self._gc_thresholds_altered = False
+                _GC_THRESHOLDS.release(self)
 
     def _emergency_memory_cleanup(self) -> None:
         """Perform emergency memory cleanup.
@@ -885,12 +922,10 @@ class AdvancedMemoryManager:
         # happens while thresholds are still degraded (no intervening
         # recovery event) left gc.get_threshold() permanently changed for the
         # rest of the process.
-        if self._gc_thresholds_altered:
-            with logged_errors(
-                logger, "shutdown_restore_gc", policy="suppress", level=logging.DEBUG
-            ):
-                gc.set_threshold(*self._default_gc_thresholds)
-                self._gc_thresholds_altered = False
+        with logged_errors(logger, "shutdown_restore_gc", policy="suppress", level=logging.DEBUG):
+            with self._gc_close_lock:
+                self._gc_closed = True
+                _GC_THRESHOLDS.release(self)  # no-op when this manager never tightened them
 
         # Final garbage collection
         with logged_errors(logger, "shutdown_gc", policy="suppress", level=logging.DEBUG):
@@ -914,8 +949,10 @@ class AdvancedMemoryManager:
 
     def __del__(self) -> None:
         """Destructor to ensure cleanup when garbage collected."""
-        with logged_errors(logger, "manager_del_shutdown", policy="suppress", level=logging.DEBUG):
+        try:  # see MemoryPressureMonitor.__del__: no module-global helpers at shutdown
             self.shutdown()
+        except Exception:
+            pass
 
 
 # Export main classes and functions

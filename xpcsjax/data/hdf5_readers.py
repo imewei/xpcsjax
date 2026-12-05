@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 import h5py
 import numpy as np
 
+from xpcsjax.config.types import coerce_finite_float
 from xpcsjax.utils.logging import get_logger, log_performance
 
 if TYPE_CHECKING:
@@ -193,6 +194,7 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
     ~1150 matrices are actually used.
     """
     from xpcsjax.data.xpcs_loader import (
+        XPCSDataFormatError,
         _check_allocation_budget,
         _check_frame_count,
         _check_square_matrix,
@@ -222,6 +224,16 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
                 f"in 'exchange/C2T_all': {hdf_path}"
             )
         # Pre-filter baseline: all candidate matrices before (q,phi) selection.
+        # Rows of (dqlist, dphilist) and matrices are paired by position, so a missing or extra
+        # matrix would silently shift every later (q, phi) label against its matrix.
+        if not (len(dqlist) == len(dphilist) == len(c2_keys)):
+            raise XPCSDataFormatError(
+                f"APS-old file is inconsistent: dqlist has {len(dqlist)} entries, dphilist "
+                f"{len(dphilist)} and exchange/C2T_all {len(c2_keys)} matrices; they are "
+                f"paired by position, so the file cannot be read without mislabelling data: "
+                f"{hdf_path}"
+            )
+
         loader._n_prefilter_matrices = len(c2_keys)
 
         # Check if quality-based filtering is enabled (requires loading all matrices)
@@ -235,21 +247,28 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
 
         # Calculate q-vector tolerance as fraction of selected q-vector
         q_tolerance_fraction = loader.config.get("q_tolerance_fraction", 0.1)
-        q_tolerance = selected_q * q_tolerance_fraction
+        try:
+            q_tolerance_value = coerce_finite_float(
+                q_tolerance_fraction, context="q_tolerance_fraction"
+            )
+            if q_tolerance_value < 0:
+                raise ValueError("must be >= 0")
+        except (TypeError, ValueError) as exc:  # +inf would otherwise select every ring
+            raise XPCSDataFormatError(
+                f"Invalid q band: q_tolerance_fraction={q_tolerance_fraction!r} must be a "
+                f"finite number >= 0 ({exc})."
+            ) from exc
+        q_tolerance = selected_q * q_tolerance_value
         q_matching_indices = np.where(np.abs(dqlist - selected_q) <= q_tolerance)[0]
 
-        # If we still get too few phi angles, expand the search
-        if len(q_matching_indices) < 5:
-            # Sort by distance from selected q and take closest N entries
-            q_distances = np.abs(dqlist - selected_q)
-            closest_indices = np.argsort(q_distances)
-            # Take up to 10 closest q-vectors to ensure good phi angle coverage
-            n_desired = min(10, len(closest_indices))
-            q_matching_indices_list = [int(i) for i in closest_indices[:n_desired]]
-            q_matching_indices = np.array(q_matching_indices_list, dtype=int)
-            logger.debug(
-                f"Expanded selection to {len(q_matching_indices)} closest q-vectors for better phi coverage",
+        if len(q_matching_indices) == 0:  # e.g. a negative or non-finite q_tolerance_fraction
+            raise XPCSDataFormatError(
+                f"No APS-old rows fall inside the configured q band around q={selected_q:.6g} "
+                f"(q_tolerance_fraction={q_tolerance_fraction!r}); the tolerance must be a "
+                "finite number >= 0."
             )
+        # Only rows inside the configured q band are kept: widening to the nearest rows by
+        # distance would mix unrelated q rings, while the fit uses q_list[0] as one scalar q.
 
         logger.debug(
             f"Selected {len(q_matching_indices)} (q,phi) pairs with q-range: "
@@ -363,6 +382,14 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
             # Preserve the source dtype (do NOT force float64): _reconstruct_full_matrix
             # did the c2_half + c2_half.T arithmetic in the stored dtype, and parity is
             # bit-exact — upcasting here would change the reconstructed bits.
+            # Bound every selected dataset from HDF5 metadata BEFORE any correlation array
+            # is read (a later selected bin may be larger than the first).
+            guard_aps_u_intermediate_allocation(
+                c2t_group,
+                c2_keys,
+                [int(i) for i in final_indices],
+                source="HDF5 correlation dataset",
+            )
             _probe_half = c2t_group[c2_keys[int(final_indices[0])]][()]
             _check_square_matrix(_probe_half.shape, source="HDF5 correlation dataset")
             _n_t = _probe_half.shape[0]
@@ -524,6 +551,15 @@ def load_aps_u_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]:
         c2_keys = sorted(
             corr_group.keys(),
         )  # Sort alphabetically (which works for c2_00001 format)
+        # Matrices are paired with processed_bins by position, so a group that is missing (or
+        # holds extra) matrices would silently shift every later (q, phi) label by one slot.
+        if len(c2_keys) != len(processed_bins):
+            raise XPCSDataFormatError(
+                f"APS-U file is inconsistent between the processed_bins mapping "
+                f"({len(processed_bins)} bins) and the correlation_map group "
+                f"({len(c2_keys)} matrices); matrices are paired with bins by position, "
+                "so the file cannot be read without mislabelling data.",
+            )
 
         def _read_matrices(qphi_positions: NDArray) -> list[NDArray]:
             """Reconstruct matrices for the given qphi-space positions.

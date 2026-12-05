@@ -75,3 +75,27 @@ def test_closest_q_has_no_distance_limit_and_reports_the_difference(caplog):
 
 def test_closest_q_tie_takes_the_first():
     assert _bare(0.5)._select_optimal_wavevector(np.array([0.25, 0.75])) == 0
+
+
+@pytest.mark.parametrize("section", ["performance", "v2_features"])
+def test_blank_optional_section_gets_defaults_and_settings_still_load(tmp_path, section):
+    import yaml
+
+    cfg = _cfg(tmp_path)
+    cfg[section] = None
+    path = tmp_path / "cfg.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    loader = XPCSDataLoader(config_path=str(path))
+    assert (loader.settings.dt, loader.settings.q) == (0.1, 0.02)
+    assert loader.config["performance"]["memory_pressure_monitoring"] is True
+    assert loader.config["v2_features"]["output_format"] == "auto"
+
+
+def test_dict_overrides_in_optional_sections_are_kept(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["performance"] = {"memory_pressure_monitoring": False}
+    cfg["v2_features"] = {"output_format": "jax"}
+    loader = XPCSDataLoader(config_dict=cfg)
+    assert loader.config["performance"]["memory_pressure_monitoring"] is False
+    assert loader.config["v2_features"]["output_format"] == "jax"
+    assert loader.config["v2_features"]["validation_level"] == "basic"
