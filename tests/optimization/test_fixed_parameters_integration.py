@@ -146,7 +146,12 @@ def _config(
         initial["active_parameters"] = active_parameters
     if extra_initial:
         initial.update(extra_initial)
-    config = {"analysis_mode": analysis_mode, "initial_parameters": initial}
+    # dt and the gap are instrument settings: the fit reads them from the configuration only.
+    config = {
+        "analysis_mode": analysis_mode,
+        "initial_parameters": initial,
+        "analyzer_parameters": {"dt": DT, "geometry": {"stator_rotor_gap": L}},
+    }
     if extra_top:
         config.update(extra_top)
     return config

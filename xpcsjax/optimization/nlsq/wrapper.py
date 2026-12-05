@@ -86,7 +86,6 @@ References
 
 import contextlib
 import copy
-import warnings
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
@@ -453,19 +452,35 @@ def _safe_reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) ->
 
 
 def _resolve_time_step(data: Any) -> float:
-    """Return ``data.dt``, or the smallest ``t1`` spacing when it is missing."""
+    """Return ``data.dt`` (loaded from the configuration); it is never derived.
+
+    The time spacing is only a check: when the smallest ``t1`` spacing differs from ``dt``, a
+    warning names both values so a wrong ``dt`` (or time axis) is visible.
+    """
     dt = getattr(data, "dt", None)
-    if dt is not None:
-        dt = float(dt)
-        # Validate dt before JIT compilation (avoid JAX tracing issues)
-        if dt <= 0:
-            raise ValueError(f"dt must be positive, got {dt}")
-        if not np.isfinite(dt):
-            raise ValueError(f"dt must be finite, got {dt}")
-        return dt
-    t1_unique = np.unique(np.asarray(data.t1))
-    dt = float(np.min(np.diff(t1_unique))) if len(t1_unique) > 1 else 0.001
-    warnings.warn(f"data.dt missing; derived dt={dt:.6g} from t1 spacing", stacklevel=3)
+    if dt is None:
+        raise ValueError(
+            "data.dt is missing: dt must be loaded from analyzer_parameters.dt, "
+            "it is not derived from the time spacing"
+        )
+    dt = float(dt)
+    if not np.isfinite(dt):
+        raise ValueError(f"dt must be finite, got {dt}")
+    if dt <= 0:
+        raise ValueError(f"dt must be positive, got {dt}")
+    try:
+        t1_unique = np.unique(np.asarray(getattr(data, "t1", None), dtype=np.float64))
+    except (TypeError, ValueError):
+        return dt  # no usable numeric t1: nothing to compare against
+    t1_unique = t1_unique[np.isfinite(t1_unique)]
+    if len(t1_unique) > 1:
+        spacing = float(np.min(np.diff(t1_unique)))
+        if not np.isclose(spacing, dt, rtol=1e-6, atol=0.0):
+            _memory_logger.warning(
+                "configured dt=%.6g differs from the t1 spacing %.6g; using the configured dt",
+                dt,
+                spacing,
+            )
     return dt
 
 

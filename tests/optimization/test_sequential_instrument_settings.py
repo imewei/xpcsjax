@@ -1,4 +1,4 @@
-"""Forced-sequential fits take q, the gap and dt from the data or config, never invent them."""
+"""Forced-sequential fits take the gap and dt from the configuration only, never invent them."""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,7 +14,7 @@ from xpcsjax.optimization.nlsq.strategies import sequential
 from xpcsjax.optimization.nlsq.strategies.sequential import _normalize_least_squares_kwargs
 
 
-def _fit(mode, omit=None, *, sequential_opts=None, nlsq_opts=None, gap_in_config=False):
+def _fit(mode, omit=None, *, sequential_opts=None, nlsq_opts=None, drop_gap=False, drop_dt=False):
     """Run the real public forced-sequential fit; return ``(result, x_scales seen by the solver)``."""
     raw = _config(
         mode,
@@ -27,8 +27,10 @@ def _fit(mode, omit=None, *, sequential_opts=None, nlsq_opts=None, gap_in_config
         },
     )
     data = _synthetic_data(mode, n_t=8, n_phi=2)
-    if gap_in_config:
-        raw = {**raw, "analyzer_parameters": {"geometry": {"stator_rotor_gap": data["L"]}}}
+    if drop_gap:
+        raw["analyzer_parameters"]["geometry"].pop("stator_rotor_gap")
+    if drop_dt:
+        raw["analyzer_parameters"].pop("dt")
     current = {k: v for k, v in data.items() if k != omit}
     engine = sequential._get_nlsq_engine()
     original = engine.least_squares
@@ -52,18 +54,22 @@ def test_missing_q_fails_before_any_solve(mode):
 
 
 @pytest.mark.parametrize("mode", ["static_isotropic", "laminar_flow"])
-def test_missing_dt_is_derived_like_a_normal_fit(mode):
+def test_dt_comes_from_the_configuration_not_the_data_or_the_time_spacing(mode):
     assert _fit(mode, "dt")[0].convergence_status == "converged"
+    with pytest.raises(InstrumentSettingsError, match="analyzer_parameters.dt"):
+        _fit(mode, drop_dt=True)
 
 
-def test_missing_gap_fails_for_laminar_flow_only():
-    assert _fit("laminar_flow", "L")[0].convergence_status == "failed"
-    assert _fit("laminar_flow", "L", gap_in_config=True)[0].convergence_status == "converged"
-    assert _fit("static_isotropic", "L")[0].convergence_status == "converged"
+def test_missing_configured_gap_fails_for_laminar_flow_only():
+    with pytest.raises(InstrumentSettingsError, match="stator_rotor_gap"):
+        _fit("laminar_flow", drop_gap=True)
+    assert _fit("laminar_flow", "L")[0].convergence_status == "converged"  # data L is not needed
+    assert _fit("static_isotropic", drop_gap=True)[0].convergence_status == "converged"
 
 
 def test_gap_uses_the_analysis_mode_argument_over_the_config_default():
     static_cfg = ConfigManager(config_override=_config("static_isotropic"))
+    static_cfg.config["analyzer_parameters"]["geometry"].pop("stator_rotor_gap")
     with pytest.raises(InstrumentSettingsError):
         _resolve_gap_for_local_fit(static_cfg, None, AnalysisMode.LAMINAR_FLOW)
 
