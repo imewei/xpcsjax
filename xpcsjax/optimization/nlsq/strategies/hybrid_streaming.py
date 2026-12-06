@@ -964,6 +964,12 @@ def fit_with_stratified_hybrid_streaming(
         q = first_chunk.q
         L = first_chunk.L
         dt = first_chunk.dt
+        from xpcsjax.optimization.nlsq.strategies.residual import (
+            require_configured_instrument_settings,
+        )
+
+        # The streaming kernel is built from the first chunk's values, so the rest must agree.
+        require_configured_instrument_settings(stratified_data, dt, L)
     else:
         q = stratified_data.q
         L = stratified_data.L

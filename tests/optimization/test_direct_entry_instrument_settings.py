@@ -89,3 +89,27 @@ def test_cached_laminar_model_depends_on_the_gap():
     _, f_a, _ = get_or_create_model("laminar_flow", phi, 0.0237, dt=DT, L=L)
     _, f_b, hit = get_or_create_model("laminar_flow", phi, 0.0237, dt=DT, L=2.0 * L)
     assert hit is False  # the gap is part of the cache key
+
+
+def test_scaling_init_refuses_chunks_that_disagree_on_dt() -> None:
+    """The estimate is built from the first chunk's dt, so a later chunk must carry the same."""
+    from xpcsjax.config.instrument_settings import InstrumentSettingsError
+    from xpcsjax.optimization.nlsq.parameter_utils import compute_consistent_per_angle_init
+
+    def chunk(dt: float) -> SimpleNamespace:
+        t = np.arange(4.0) * dt
+        return SimpleNamespace(
+            phi=np.array([0.0]),
+            t1=t,
+            t2=t,
+            g2=np.ones(4),
+            q=0.01,
+            L=L,
+            dt=dt,
+        )
+
+    data = SimpleNamespace(chunks=[chunk(DT), chunk(0.2)])
+    with pytest.raises(InstrumentSettingsError, match="dt"):
+        compute_consistent_per_angle_init(
+            data, np.array([1.0e3, 0.5, 10.0]), ["D0", "alpha", "D_offset"]
+        )

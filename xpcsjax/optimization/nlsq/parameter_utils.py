@@ -822,6 +822,12 @@ def compute_consistent_per_angle_init(
         q = first_chunk.q
         L = first_chunk.L
         dt = first_chunk.dt
+        from xpcsjax.optimization.nlsq.strategies.residual import (
+            require_configured_instrument_settings,
+        )
+
+        # The scaling estimate is built from the first chunk's values, so the rest must agree.
+        require_configured_instrument_settings(stratified_data, dt, L)
         t1_unique = np.array(
             sorted({t for chunk in stratified_data.chunks for t in chunk.t1.tolist()})
         )
