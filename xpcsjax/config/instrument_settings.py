@@ -110,6 +110,14 @@ class InstrumentSettingsError(ValueError):
             "Instrument settings must come from the configuration — " + " | ".join(parts)
         )
 
+    def __reduce__(self) -> tuple[type[InstrumentSettingsError], tuple[Any, ...]]:
+        """Rebuild from the three fields, not from ``args`` (which holds only the message).
+
+        The default would pass the message as ``missing``, so an error raised in a worker
+        process reached the parent with a garbled message.
+        """
+        return (type(self), (self.missing, self.invalid, self.structural))
+
 
 def _as_mapping(config: Any) -> Mapping[str, Any]:
     inner = getattr(config, "config", config)
