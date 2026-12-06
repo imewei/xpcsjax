@@ -18,7 +18,10 @@ def _fit(mode, n_phi, n_t=10, seed=11):
     from xpcsjax.optimization.nlsq import fit_nlsq
 
     phi = np.linspace(0.0, 90.0, n_phi, dtype=np.float64)
-    t = np.linspace(0.0, float(n_t - 1), n_t, dtype=np.float64)
+    # Frame spacing equals the configured dt, as in real data (t = dt * frame index). A 1 s grid
+    # with dt=0.1 s made the t=0 floor of the power-law coefficients depend on which of the two
+    # was used, and the averaged/individual SSR comparison landed on one side of a degenerate fit.
+    t = 0.1 * np.arange(n_t, dtype=np.float64)
     true = np.array([1000.0, 0.5, 10.0, 0.01, 0.0, 0.0, 0.0])
     ad = {"enable": True, "per_angle_mode": mode, "constant_scaling_threshold": 3}
     cfg = ConfigManager(
