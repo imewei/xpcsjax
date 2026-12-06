@@ -196,6 +196,18 @@ def test_the_time_floor_follows_the_grid_dtype() -> None:
     assert calculate_shear_rate(grid, 1e-2, -0.63, 0.0, dt).dtype == jnp.float32
 
 
+def test_a_float16_grid_keeps_a_finite_floor() -> None:
+    """Narrowing the floor to float16 rounds it to one subnormal unit and overflows ``t**alpha``."""
+    import jax.numpy as jnp
+
+    from xpcsjax.core.physics_utils import calculate_diffusion_coefficient, calculate_shear_rate
+
+    grid = jnp.asarray([0.0, 0.125, 0.25], dtype=jnp.float16)
+    dt = jnp.asarray(2.8 * 2**-24, dtype=jnp.float32)
+    assert bool(jnp.all(jnp.isfinite(calculate_diffusion_coefficient(grid, 1.0, -0.67, 0.0, dt))))
+    assert bool(jnp.all(jnp.isfinite(calculate_shear_rate(grid, 1.0, -0.67, 0.0, dt))))
+
+
 def test_the_time_floor_is_unchanged_for_integer_and_float64_grids() -> None:
     """The dtype cast must only narrow a float result; it must not touch other grids."""
     import jax.numpy as jnp
