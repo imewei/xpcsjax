@@ -597,10 +597,11 @@ def validate_cache_q_vector(loader: XPCSDataLoader, cache_metadata: dict[str, An
             "and is rebuilt from the data file."
         )
     if current_dt != float(cached_dt):  # exact: the dt in the file is the dt in the cache
-        raise XPCSDataFormatError(
+        # The configured dt wins; a managed cache is rebuilt from the data file with it.
+        raise CacheStaleError(
             f"Cache dt mismatch: configured dt={current_dt:.6g}s but cache "
             f"was built for dt={float(cached_dt):.6g}s. The cache's t1/t2 "
-            f"time axes are dt-specific; delete it and regenerate.",
+            f"time axes are dt-specific.",
         )
 
     # Check if the q-band tolerance used to select cached (q, phi) rows
