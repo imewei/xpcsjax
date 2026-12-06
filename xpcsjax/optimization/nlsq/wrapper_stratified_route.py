@@ -131,7 +131,19 @@ def run_stratified_ls_route(
     import time
 
     # Every consumer below reads dt and L from the chunks: they must be the configured ones.
-    require_configured_instrument_settings(stratified_data, float(data.dt), float(data.L))
+    from xpcsjax.optimization.nlsq.core import (
+        _resolve_dt_for_local_fit,
+        _resolve_gap_for_local_fit,
+    )
+
+    require_configured_instrument_settings(
+        stratified_data,
+        _resolve_dt_for_local_fit(config, None),
+        # Only laminar_flow reads the gap; the static modes' chunks carry whatever the data had.
+        _resolve_gap_for_local_fit(config, None, analysis_mode)
+        if analysis_mode == AnalysisMode.LAMINAR_FLOW
+        else None,
+    )
 
     # The solve models one time axis, read from t1: rows whose t2 holds other times (an
     # upper triangle) would get the wrong model values. Not a ValueError, so the

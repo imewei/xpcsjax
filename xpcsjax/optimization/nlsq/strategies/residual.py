@@ -67,12 +67,15 @@ def common_chunk_dt(chunks: Any) -> float | None:
     return first
 
 
-def require_configured_instrument_settings(stratified_data: Any, dt: float, L: float) -> None:
+def require_configured_instrument_settings(
+    stratified_data: Any, dt: float, L: float | None
+) -> None:
     """Raise unless every chunk carries the configured ``dt`` and gap ``L``.
 
     The residual, streaming and scaling-initialisation code reads both from the chunks, so a
     chunk built from other values (a data-carried ``dt`` or ``L``) would drive the fit. ``dt`` and
-    ``L`` are the configured ones passed in by the caller.
+    ``L`` are the configured ones passed in by the caller. ``L=None`` skips the gap: only
+    ``laminar_flow`` reads it.
 
     Raises
     ------
@@ -85,6 +88,8 @@ def require_configured_instrument_settings(stratified_data: Any, dt: float, L: f
     holders = list(chunks) if chunks else [stratified_data]
     invalid = []
     for name, want in (("dt", dt), ("L", L)):
+        if want is None:
+            continue
         for holder in holders:
             got = getattr(holder, name, None)
             if got is None or not math.isclose(float(got), want, rel_tol=1e-12, abs_tol=0.0):
