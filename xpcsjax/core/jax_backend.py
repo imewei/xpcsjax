@@ -357,7 +357,7 @@ def _compute_g1_diffusion_core(
             time_grid_used = grid_indices * dt
 
         # Compute D(t) on grid and build cumulative trapezoid
-        D_grid = _calculate_diffusion_coefficient_impl_jax(time_grid_used, D0, alpha, D_offset)
+        D_grid = _calculate_diffusion_coefficient_impl_jax(time_grid_used, D0, alpha, D_offset, dt)
         D_cumsum = _trapezoid_cumsum(D_grid)
 
         # Map times to the nearest grid index (FR-007: clamped to valid range)
@@ -382,7 +382,7 @@ def _compute_g1_diffusion_core(
             time_array = jnp.atleast_1d(t1)
 
         # Step 2: Calculate D(t) at each time point
-        D_t = _calculate_diffusion_coefficient_impl_jax(time_array, D0, alpha, D_offset)
+        D_t = _calculate_diffusion_coefficient_impl_jax(time_array, D0, alpha, D_offset, dt)
 
         # Step 3: Create diffusion integral matrix using cumulative sums
         # This gives matrix[i,j] = |cumsum[i] - cumsum[j]| ≈ |∫D(t)dt from i to j|
@@ -516,7 +516,7 @@ def _compute_g1_shear_core(
 
         # Compute γ̇(t) on grid and build cumulative trapezoid
         gamma_grid = _calculate_shear_rate_impl_jax(
-            time_grid_used, gamma_dot_0, beta, gamma_dot_offset
+            time_grid_used, gamma_dot_0, beta, gamma_dot_offset, dt
         )
         gamma_cumsum = _trapezoid_cumsum(gamma_grid)
 
@@ -548,6 +548,7 @@ def _compute_g1_shear_core(
             gamma_dot_0,
             beta,
             gamma_dot_offset,
+            dt,
         )
 
         # Step 3: Create shear integral matrix using cumulative sums

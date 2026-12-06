@@ -851,12 +851,12 @@ def compute_consistent_per_angle_init(
 
     # Precompute time-dependent quantities (same for all angles)
     t_values = np.asarray(t1_unique)
-    D_t = calculate_diffusion_coefficient(t_values, D0, alpha, D_offset)
+    D_t = calculate_diffusion_coefficient(t_values, D0, alpha, D_offset, dt)
     D_cumsum = np.asarray(trapezoid_cumsum(D_t))
     wavevector_q_squared_half_dt = 0.5 * (q**2) * dt
 
     if is_laminar_flow:
-        gamma_t = calculate_shear_rate(t_values, gamma_dot_t0, beta, gamma_dot_t_offset)
+        gamma_t = calculate_shear_rate(t_values, gamma_dot_t0, beta, gamma_dot_t_offset, dt)
         gamma_cumsum = np.asarray(trapezoid_cumsum(gamma_t))
         sinc_prefactor = 0.5 / np.pi * q * L * dt
 

@@ -1036,7 +1036,7 @@ def fit_with_stratified_hybrid_streaming(
         D_offset = physical_params[2]
 
         # Compute diffusion
-        D_t = calculate_diffusion_coefficient(t1_unique_jax, D0, alpha, D_offset)
+        D_t = calculate_diffusion_coefficient(t1_unique_jax, D0, alpha, D_offset, dt)
         D_cumsum = trapezoid_cumsum(D_t)
         D_diff = D_cumsum[t1_idx] - D_cumsum[t2_idx]
         # P0-2: epsilon_abs=1e-12 (was 1e-20, below float32 precision)
@@ -1054,7 +1054,7 @@ def fit_with_stratified_hybrid_streaming(
             phi0 = physical_params[6]
 
             # Compute shear
-            gamma_t = calculate_shear_rate(t1_unique_jax, gamma_dot_0, beta, gamma_dot_offset)
+            gamma_t = calculate_shear_rate(t1_unique_jax, gamma_dot_0, beta, gamma_dot_offset, dt)
             gamma_cumsum = trapezoid_cumsum(gamma_t)
             gamma_diff = gamma_cumsum[t1_idx] - gamma_cumsum[t2_idx]
             # P0-2: epsilon_abs=1e-12 (was 1e-20, below float32 precision)
