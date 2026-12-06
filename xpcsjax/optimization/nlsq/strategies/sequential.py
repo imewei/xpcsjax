@@ -26,6 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 from nlsq import LeastSquares
 
+from xpcsjax.config.types import coerce_finite_float
 from xpcsjax.optimization.nlsq.parameter_utils import (
     restore_by_mask_jax,
     restore_fixed_parameters,
@@ -103,7 +104,7 @@ def _coerce_mapping_to_array(
                     key,
                 )
                 continue
-            array[index_map[key]] = float(value)
+            array[index_map[key]] = coerce_finite_float(value, context=f"{label}[{key}]")
         return array
 
     # Fallback: assume integer indices
@@ -117,7 +118,7 @@ def _coerce_mapping_to_array(
             ) from exc
         if idx < 0 or idx >= n_params:
             raise ValueError(f"{label} mapping index {idx} out of range for {n_params} parameters")
-        array[idx] = float(value)
+        array[idx] = coerce_finite_float(value, context=f"{label}[{key}]")
     return array
 
 
@@ -151,7 +152,10 @@ def _normalize_least_squares_kwargs(
     for key, value in optimizer_kwargs.items():
         normalized[key] = value
 
-    if "x_scale" in normalized:
+    # The solver's own adaptive token (the wrapper's default) is not numeric but is valid.
+    if "x_scale" in normalized and not (
+        isinstance(normalized["x_scale"], str) and normalized["x_scale"] == "jac"
+    ):
         x_scale_value = normalized["x_scale"]
         try:
             if isinstance(x_scale_value, Mapping):
@@ -160,7 +164,7 @@ def _normalize_least_squares_kwargs(
                 )
             else:
                 normalized["x_scale"] = _coerce_numeric_array(x_scale_value, n_params, "x_scale")
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             logger.warning(
                 "Dropping non-numeric x_scale due to %s; reverting to default",
                 exc,
@@ -171,6 +175,8 @@ def _normalize_least_squares_kwargs(
         if scalar_key not in normalized:
             continue
         raw_value = normalized[scalar_key]
+        if raw_value is None:  # scipy's own default sentinel (diff_step=None): keep it
+            continue
         try:
             if isinstance(raw_value, Mapping):
                 normalized[scalar_key] = _coerce_mapping_to_array(
@@ -179,14 +185,14 @@ def _normalize_least_squares_kwargs(
             else:
                 arr = np.asarray(raw_value, dtype=np.float64)
                 if arr.ndim == 0:
-                    normalized[scalar_key] = float(arr)
+                    normalized[scalar_key] = coerce_finite_float(arr, context=scalar_key)
                 elif arr.size == n_params:
                     normalized[scalar_key] = _coerce_numeric_array(arr, n_params, scalar_key)
                 else:
                     raise ValueError(
                         f"{scalar_key} must be scalar or length {n_params}, got {arr.shape}"
                     )
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             logger.warning(
                 "Dropping non-numeric %s due to %s; reverting to default",
                 scalar_key,
@@ -198,7 +204,7 @@ def _normalize_least_squares_kwargs(
         if tol_key not in normalized:
             continue
         try:
-            normalized[tol_key] = float(normalized[tol_key])
+            normalized[tol_key] = coerce_finite_float(normalized[tol_key], context=tol_key)
         except (TypeError, ValueError) as exc:
             logger.warning(
                 "Dropping non-numeric %s due to %s; reverting to default",
@@ -210,7 +216,7 @@ def _normalize_least_squares_kwargs(
     if "max_nfev" in normalized:
         try:
             normalized["max_nfev"] = int(normalized["max_nfev"])
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             logger.warning(
                 "Dropping non-numeric max_nfev due to %s; reverting to default",
                 exc,

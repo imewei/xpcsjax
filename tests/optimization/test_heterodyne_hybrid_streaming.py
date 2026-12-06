@@ -2292,3 +2292,54 @@ def test_build_hybrid_streaming_result_honours_nested_covariance_placeholder():
     )
     assert np.all(np.isnan(res.uncertainties)), "placeholder covariance must yield NaN, not 1.0"
     assert res.nlsq_diagnostics["covariance_is_placeholder"] is True
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 10**400, "bad", None])
+def test_streaming_unrepresentable_layer_numbers_use_defaults(bad):
+    """Raw regularization / monitor / hierarchical / threshold numbers must not crash the fit."""
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
+        build_heterodyne_stratified_data,
+    )
+    from xpcsjax.optimization.nlsq.strategies.heterodyne_hybrid_streaming import (
+        fit_with_stratified_hybrid_streaming_heterodyne as fit_fn,
+    )
+
+    model, c2, phi = _make_synthetic_heterodyne(n_phi=3, n_t=6)
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
+    lo, hi = model.param_manager.get_bounds()
+    popt, _pcov, info = fit_fn(
+        stratified_data=strat,
+        model=model,
+        physical_param_names=list(model.param_manager.varying_names),
+        initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+        bounds=(np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)),
+        hybrid_config={
+            "warmup_iterations": 5,
+            "max_warmup_iterations": 10,
+            "gauss_newton_max_iterations": 5,
+            "verbose": 0,
+        },
+        anti_degeneracy_config={
+            "per_angle_mode": "auto",
+            "constant_scaling_threshold": bad,
+            "regularization": {"enable": True, "lambda": bad, "target_cv": bad},
+            "gradient_monitor": {
+                "enable": True,
+                "ratio_threshold": bad,
+                "consecutive_triggers": bad,
+            },
+            "hierarchical": {
+                "enable": True,
+                "outer_tolerance": bad,
+                "max_outer_iterations": bad if not isinstance(bad, int) else float("inf"),
+                "physical_max_iterations": float("inf"),
+                "per_angle_max_iterations": float("nan"),
+            },
+        },
+    )
+    assert np.all(np.isfinite(popt))
+    # n_phi == 3 meets the default threshold of 3 (``averaged``); an inf/nan threshold used
+    # as-is would give ``individual``, so this tells a defaulted value from a raw one.
+    # A huge but valid integer threshold is a real setting, not a bad value: n_phi < 10**400.
+    expected = "individual" if bad == 10**400 else "averaged"
+    assert info["anti_degeneracy"]["per_angle_mode"] == expected

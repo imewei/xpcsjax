@@ -48,6 +48,7 @@ def _coord_sensitive_model_func():
         q=0.0237,
         per_angle_scaling=True,
         enable_jit=False,
+        L=2_000_000.0,  # the gap is part of the cache key and has no default
     )
     model.compute_g1_batch = lambda phys, t1, t2, phi, q, L, dt=None, time_grid=None: (
         np.asarray(t1) + np.asarray(t2)

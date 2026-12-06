@@ -86,8 +86,7 @@ References
 
 import contextlib
 import copy
-import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import jax
@@ -119,7 +118,8 @@ import logging
 from xpcsjax.utils.logging import get_logger
 
 from xpcsjax.config.parameter_registry import AnalysisMode
-from xpcsjax.config.types import dict_section
+from xpcsjax.config.types import coerce_finite_float, dict_section
+from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.adapter_base import (
     PER_ANGLE_SCALING_REMOVED_MSG,
@@ -229,7 +229,8 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.config import safe_float, safe_int
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int, safe_positive_int
+from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool
 
 # Module-level logger
 _memory_logger = get_logger(__name__)
@@ -237,6 +238,30 @@ _memory_logger = get_logger(__name__)
 # Stratified data of at least this many points takes the stratified least-squares route
 # (a module constant so a test can reach the route on a small dataset).
 STRATIFIED_LS_MIN_POINTS = 1_000_000
+
+
+def _resolve_recovery_convergence(nlsq_settings: Mapping[str, Any]) -> dict[str, float]:
+    """Pick the solver tolerances ``execute_with_recovery`` should honour from raw config.
+
+    A key that is absent keeps the recovery path's own default. A raw YAML value that is
+    non-finite, beyond float range or non-numeric is dropped with a warning (never raised),
+    so one bad entry cannot abort the fit at setup.
+    """
+    resolved: dict[str, float] = {}
+    for key, raw, as_int in (
+        ("gtol", nlsq_settings.get("gtol"), False),
+        ("ftol", nlsq_settings.get("ftol", nlsq_settings.get("tolerance")), False),
+        ("xtol", nlsq_settings.get("xtol"), False),
+        ("max_nfev", nlsq_settings.get("max_iterations", nlsq_settings.get("max_nfev")), True),
+    ):
+        if raw is None:
+            continue
+        try:
+            value = coerce_finite_float(raw, context=f"nlsq.{key}")
+            resolved[key] = int(value) if as_int else value  # type: ignore[assignment]
+        except (TypeError, ValueError, OverflowError) as exc:
+            _memory_logger.warning("Ignoring invalid nlsq.%s=%r for recovery (%s)", key, raw, exc)
+    return resolved
 
 
 def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
@@ -255,25 +280,38 @@ def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
     if config is None or not hasattr(config, "config"):
         return False, ratio_threshold, consecutive_triggers
     try:
-        gm = (
-            config.config.get("optimization", {})
-            .get("nlsq", {})
-            .get("anti_degeneracy", {})
-            .get("gradient_monitoring", {})
-        )
+        gm = dict_section(
+            extract_nlsq_settings(config.config),
+            "anti_degeneracy",
+        ).get("gradient_monitoring", {})
     except AttributeError:
         return False, ratio_threshold, consecutive_triggers
     if not isinstance(gm, dict):
         return False, ratio_threshold, consecutive_triggers
     enabled = bool(gm.get("enable", False))
+    # A bad value (non-numeric, NaN/inf, out of float range) keeps the default.
     try:
-        ratio_threshold = float(gm.get("ratio_threshold", ratio_threshold))
+        ratio_threshold = coerce_finite_float(
+            gm.get("ratio_threshold", ratio_threshold),
+            context="gradient_monitoring.ratio_threshold",
+        )
     except (TypeError, ValueError):
-        pass
+        _memory_logger.warning(
+            "gradient_monitoring.ratio_threshold=%r is not a finite number; using %r",
+            gm.get("ratio_threshold"),
+            ratio_threshold,
+        )
     try:
-        consecutive_triggers = int(gm.get("consecutive_triggers", consecutive_triggers))
+        raw_triggers = gm.get("consecutive_triggers", consecutive_triggers)
+        consecutive_triggers = int(
+            coerce_finite_float(raw_triggers, context="consecutive_triggers")
+        )
     except (TypeError, ValueError):
-        pass
+        _memory_logger.warning(
+            "gradient_monitoring.consecutive_triggers=%r is not a finite number; using %r",
+            gm.get("consecutive_triggers"),
+            consecutive_triggers,
+        )
     return enabled, ratio_threshold, consecutive_triggers
 
 
@@ -414,19 +452,35 @@ def _safe_reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) ->
 
 
 def _resolve_time_step(data: Any) -> float:
-    """Return ``data.dt``, or the smallest ``t1`` spacing when it is missing."""
+    """Return ``data.dt`` (loaded from the configuration); it is never derived.
+
+    The time spacing is only a check: when the smallest ``t1`` spacing differs from ``dt``, a
+    warning names both values so a wrong ``dt`` (or time axis) is visible.
+    """
     dt = getattr(data, "dt", None)
-    if dt is not None:
-        dt = float(dt)
-        # Validate dt before JIT compilation (avoid JAX tracing issues)
-        if dt <= 0:
-            raise ValueError(f"dt must be positive, got {dt}")
-        if not np.isfinite(dt):
-            raise ValueError(f"dt must be finite, got {dt}")
-        return dt
-    t1_unique = np.unique(np.asarray(data.t1))
-    dt = float(np.min(np.diff(t1_unique))) if len(t1_unique) > 1 else 0.001
-    warnings.warn(f"data.dt missing; derived dt={dt:.6g} from t1 spacing", stacklevel=3)
+    if dt is None:
+        raise ValueError(
+            "data.dt is missing: dt must be loaded from analyzer_parameters.dt, "
+            "it is not derived from the time spacing"
+        )
+    dt = float(dt)
+    if not np.isfinite(dt):
+        raise ValueError(f"dt must be finite, got {dt}")
+    if dt <= 0:
+        raise ValueError(f"dt must be positive, got {dt}")
+    try:
+        t1_unique = np.unique(np.asarray(getattr(data, "t1", None), dtype=np.float64))
+    except (TypeError, ValueError):
+        return dt  # no usable numeric t1: nothing to compare against
+    t1_unique = t1_unique[np.isfinite(t1_unique)]
+    if len(t1_unique) > 1:
+        spacing = float(np.min(np.diff(t1_unique)))
+        if not np.isclose(spacing, dt, rtol=1e-6, atol=0.0):
+            _memory_logger.warning(
+                "configured dt=%.6g differs from the t1 spacing %.6g; using the configured dt",
+                dt,
+                spacing,
+            )
     return dt
 
 
@@ -883,6 +937,17 @@ class NLSQWrapper(NLSQAdapterBase):
                 data = copy.copy(data)
                 data.sigma = sigma_on_data_grid(sigma, np.shape(g2))
 
+        # A direct call also skips core's dt / gap resolution. Both are instrument settings
+        # loaded from the configuration; a value carried by the data is only checked against it.
+        from xpcsjax.optimization.nlsq.core import (
+            _resolve_dt_for_local_fit,
+            _resolve_gap_for_local_fit,
+        )
+
+        data = copy.copy(data)
+        data.L = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)
+        data.dt = _resolve_dt_for_local_fit(config, getattr(data, "dt", None))
+
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
         nlsq_settings = self._extract_nlsq_settings(config)
@@ -892,20 +957,9 @@ class NLSQWrapper(NLSQAdapterBase):
         # of its hard-coded 1e-6 / 5000 defaults. Keys left unset fall back inside
         # execute_with_recovery, so an absent config leaves the recovery solve
         # byte-identical to before.
-        _recovery_convergence: dict[str, float] = {}
-        _gtol = nlsq_settings.get("gtol")
-        if _gtol is not None:
-            _recovery_convergence["gtol"] = float(_gtol)
-        _ftol = nlsq_settings.get("ftol", nlsq_settings.get("tolerance"))
-        if _ftol is not None:
-            _recovery_convergence["ftol"] = float(_ftol)
-        _xtol = nlsq_settings.get("xtol")
-        if _xtol is not None:
-            _recovery_convergence["xtol"] = float(_xtol)
-        _max_nfev = nlsq_settings.get("max_iterations", nlsq_settings.get("max_nfev"))
-        if _max_nfev is not None:
-            _recovery_convergence["max_nfev"] = int(_max_nfev)
+        _recovery_convergence = _resolve_recovery_convergence(nlsq_settings)
         self._recovery_convergence = _recovery_convergence
+        self._recovery_progress = nlsq_settings.get("progress")
         trust_region_scale = safe_float(nlsq_settings.get("trust_region_scale"), 1.0)
         if trust_region_scale <= 0:
             trust_region_scale = 1.0
@@ -1124,7 +1178,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 per_angle_scaling,
                 logger,
                 start_time,
-                x_scale_value=x_scale_value,
+                x_scale_value=x_scale_override,  # unset keeps the backend default
                 transform_cfg=transform_cfg,
                 physical_param_names=physical_param_names,
                 per_angle_scaling_initial=per_angle_scaling_initial,
@@ -1288,7 +1342,7 @@ class NLSQWrapper(NLSQAdapterBase):
             )
             logger.info(
                 "Standard in-memory per-angle mode: token=%r -> resolved=%r "
-                "(n_phi=%d, threshold=%d, vector_length=%d)",
+                "(n_phi=%d, threshold=%r, vector_length=%d)",
                 _mode_token,
                 resolved_per_angle_mode,
                 n_phi_unique,
@@ -1683,19 +1737,10 @@ class NLSQWrapper(NLSQAdapterBase):
                 _head_free = _hold[0]
                 _head_values = np.where(_head_free, _head_values, _hold[1])
         _hold_head = not bool(_head_free.all())
-        # Full-length pre-solve physical vector (fixed slots already carrying
-        # their override value via `resolved_physical.values_full`), saved
-        # BEFORE `validated_params` is stripped down to the free-only
-        # optimizer vector below. `_post_process_results` needs this -- not
-        # the stripped `validated_params` -- to compare against the
-        # already-restored (full-length) `popt` for `params_changed`; comparing
-        # the stripped and restored vectors directly is a shape mismatch.
-        presolve_params_physical = validated_params
         if resolved_physical is not None and (not resolved_physical.free_mask.all() or _hold_head):
             n_physical = len(resolved_physical.physical_names)
             _phys_free_mask = resolved_physical.free_mask
             phys_slice = validated_params[-n_physical:]
-            presolve_params_physical = np.concatenate([_head_values, resolved_physical.values_full])
             validated_params = np.concatenate(
                 [
                     strip_by_mask(validated_params[:_head_len], _head_free),
@@ -1788,7 +1833,7 @@ class NLSQWrapper(NLSQAdapterBase):
         # Check for strategy override in config
         strategy_override = None
         if config is not None and hasattr(config, "config"):
-            perf_config = config.config.get("performance", {})
+            perf_config = dict_section(config.config, "performance")
             strategy_override = perf_config.get("strategy_override")
 
         # Select strategy: use override if provided, else use memory-based selection
@@ -1964,7 +2009,6 @@ class NLSQWrapper(NLSQAdapterBase):
             info=info,
             transform_state=transform_state,
             validated_params=validated_params,
-            presolve_params_physical=presolve_params_physical,
             resolved_physical=resolved_physical,
             residual_counter=residual_counter,
             base_residual_fn=base_residual_fn,
@@ -2082,7 +2126,6 @@ class NLSQWrapper(NLSQAdapterBase):
         info: dict[str, Any],
         transform_state: Any,
         validated_params: np.ndarray,
-        presolve_params_physical: np.ndarray,
         resolved_physical: ResolvedPhysicalParameters | None,
         residual_counter: Any,
         base_residual_fn: Callable[..., np.ndarray],
@@ -2257,50 +2300,18 @@ class NLSQWrapper(NLSQAdapterBase):
                     float(np.linalg.cond(final_jtj)) if final_jtj.size > 0 else None
                 )
 
-        # Determine optimization success. `initial_cost` is NLSQ's own
-        # reported solver "cost" — the scipy/NLSQ convention of
-        # 0.5*sum(residuals**2), not the full SSR — so `final_cost` must
-        # use the same 0.5x convention or cost_reduction compares mismatched
-        # scales (this is a separate local quantity from chi_squared, which
-        # intentionally stays the full sum(residuals**2) elsewhere).
-        initial_cost = info.get("initial_cost", 0) if isinstance(info, dict) else 0
-        final_cost = 0.5 * np.sum(final_residuals**2)
-
-        function_evals = iterations
-        cost_reduction = (initial_cost - final_cost) / initial_cost if initial_cost > 0 else 0
-        # popt is already inverse-transformed to physical space above (when
-        # transform_state is truthy) AND already restored to full physical
-        # length (when a resolver stripped fixed physical slots for the
-        # solve). `presolve_params_physical` is the matching full-length,
-        # pre-solve counterpart -- unlike `validated_params`, which stays in
-        # its STRIPPED, solver-facing shape when a resolver was used, and
-        # would shape-mismatch against the now-restored `popt` here. Compare
-        # both in physical space, or params_changed can spuriously read
-        # True/False just from the parameterization mismatch, not real motion.
-        initial_params_physical = apply_inverse_shear_transforms_to_vector(
-            presolve_params_physical,
-            transform_state,
+        # The status line reports the solve's own outcome. It is not inferred from a cost
+        # comparison: the solver's initial cost and the final residual cost are different
+        # quantities on some paths, and the final chi-squared is logged below.
+        status_indicator = {"converged": "SUCCESS", "max_iter": "MAX_ITER"}.get(
+            convergence_status, "FAILED"
         )
-        params_changed = not np.allclose(popt, initial_params_physical, rtol=1e-8)
-
-        optimization_ran = function_evals > 10 or params_changed
-        optimization_improved = cost_reduction > 0.05
-
-        if optimization_ran and optimization_improved:
-            status_indicator = "SUCCESS"
-            status_msg = "Optimization succeeded"
-        elif optimization_ran and not optimization_improved:
-            status_indicator = "MARGINAL"
-            status_msg = "Optimization ran but minimal improvement"
-        else:
-            status_indicator = "FAILED"
-            status_msg = "Optimization failed (0 iterations, no cost reduction)"
-
+        n_iters = info.get("nit") if isinstance(info, dict) else None
+        n_evals = info.get("nfev") if isinstance(info, dict) else None
         logger.info(
-            f"{status_indicator}: {status_msg} in {execution_time:.2f}s\n"
-            f"  Function evaluations: {function_evals}\n"
-            f"  Cost: {initial_cost:.4e} -> {final_cost:.4e} ({cost_reduction * 100:+.1f}%)\n"
-            f"  Iterations reported: {reported_iterations} (NLSQ may report 0)"
+            f"{status_indicator}: optimization {convergence_status} in {execution_time:.2f}s\n"
+            f"  Iterations: {n_iters if n_iters is not None else 'not reported'}"
+            f"; function evaluations: {n_evals if n_evals is not None else 'not reported'}"
         )
         if recovery_actions:
             logger.info(f"Recovery actions applied: {len(recovery_actions)}")
@@ -2442,6 +2453,7 @@ class NLSQWrapper(NLSQAdapterBase):
             curve_fit_large_fn=curve_fit_large,
             callback=callback,
             convergence=getattr(self, "_recovery_convergence", None),
+            progress=getattr(self, "_recovery_progress", None),
             sigma=sigma,
         )
 
@@ -2599,13 +2611,13 @@ class NLSQWrapper(NLSQAdapterBase):
         """
         strat_config: dict[str, Any] = {}
         if config is not None and hasattr(config, "config"):
-            opt_config = config.config.get("optimization") or {}
+            opt_config = dict_section(config.config, "optimization")
             strat_config = dict_section(opt_config, "stratification")
         enabled = strat_config.get("enabled", "auto")
-        max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
+        max_imbalance_ratio = safe_float(strat_config.get("max_imbalance_ratio"), 5.0)
         if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
             return "disabled", "", None, 0
-        if strat_config.get("force_sequential_fallback", False):
+        if safe_bool(strat_config.get("force_sequential_fallback"), False):
             return "sequential", "force_sequential_fallback=true in configuration", None, 0
 
         phi = np.asarray(data.phi)
@@ -2680,16 +2692,15 @@ class NLSQWrapper(NLSQAdapterBase):
         # Extract stratification configuration with defaults
         strat_config = {}
         if config is not None and hasattr(config, "config"):
-            opt_config = config.config.get("optimization") or {}
+            opt_config = dict_section(config.config, "optimization")
             strat_config = dict_section(opt_config, "stratification")
 
         # Configuration defaults (matching YAML template)
-        target_chunk_size = strat_config.get("target_chunk_size", 100_000)
-        max_imbalance_ratio = strat_config.get("max_imbalance_ratio", 5.0)
-        check_memory = strat_config.get("check_memory_safety", True)
-        use_index_based = strat_config.get("use_index_based", False)
-        collect_diagnostics = strat_config.get("collect_diagnostics", False)
-        log_diagnostics = strat_config.get("log_diagnostics", False)
+        target_chunk_size = safe_positive_int(strat_config.get("target_chunk_size"), 100_000)
+        check_memory = safe_bool(strat_config.get("check_memory_safety"), True)
+        use_index_based = safe_bool(strat_config.get("use_index_based"), False)
+        collect_diagnostics = safe_bool(strat_config.get("collect_diagnostics"), False)
+        log_diagnostics = safe_bool(strat_config.get("log_diagnostics"), False)
 
         verdict, reason, stats, n_points = self._stratification_verdict(
             data, per_angle_scaling, config
@@ -2701,10 +2712,7 @@ class NLSQWrapper(NLSQAdapterBase):
             if stats is None:
                 logger.info("Sequential per-angle fallback forced via configuration")
             else:
-                logger.info(
-                    f"Extreme angle imbalance detected ({stats.imbalance_ratio:.1f} > "
-                    f"{max_imbalance_ratio:.1f})"
-                )
+                logger.info(f"Extreme angle imbalance detected: {reason}")
             return UseSequentialOptimization(data=data, reason=reason)
 
         phi = np.asarray(data.phi)
@@ -3267,10 +3275,17 @@ class NLSQWrapper(NLSQAdapterBase):
             else sigma_per_row(sigma_source, phi, n_t=t1.size, n_t2=t2.size)
         )
 
-        q_value = float(getattr(data, "q", 1.0))
-        L_value = float(getattr(data, "L", 1.0))
-        dt_attr = getattr(data, "dt", None)
-        dt_value = float(dt_attr) if dt_attr is not None else None
+        # Instrument settings are never invented: the dense route rejects a missing q, the
+        # local fit requires a calibrated gap for laminar_flow (none for static modes), and
+        # dt is read or derived and validated like every other route.
+        from xpcsjax.optimization.nlsq.core import _resolve_gap_for_local_fit
+
+        q_raw = getattr(data, "q", None)
+        if q_raw is None:
+            raise ValueError("data.q (wavevector) is required for sequential fits")
+        q_value = coerce_finite_float(q_raw, context="data.q")
+        L_value = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)
+        dt_value = _resolve_time_step(data)
 
         t1_unique_jnp = jnp.asarray(t1_unique_all)
         t2_unique_jnp = jnp.asarray(t2_unique_all)
@@ -3426,14 +3441,14 @@ class NLSQWrapper(NLSQAdapterBase):
             return (g2_section - g2_model) / (sigma_vals + 1e-10)
 
         # Get optimizer configuration
-        opt_config = config.config.get("optimization") or {}
+        opt_config = dict_section(config.config, "optimization")
         nlsq_config = opt_config.get("nlsq") or {}
 
         # Sequential-specific config. Default raised 0.5 -> 0.8 (CR-6): at 0.5,
         # up to half the angles could be unconverged while the overall result was
         # still stamped "converged". 0.8 requires a clear majority to converge.
         seq_config = dict_section(opt_config, "sequential")
-        min_success_rate = seq_config.get("min_success_rate", 0.8)
+        min_success_rate = safe_float(seq_config.get("min_success_rate"), 0.8)
         weighting = seq_config.get("weighting", "inverse_variance")
 
         # Run sequential optimization

@@ -48,7 +48,8 @@ def compute_g2_batch(
     t2 : jnp.ndarray
         t2 time values, shape (n_t2,)
     phi_angles : jnp.ndarray
-        Phi angles in radians, shape (n_phi,)
+        Phi angles in degrees (passed unchanged to ``compute_g2_scaled``, which converts
+        with ``deg2rad``), shape (n_phi,)
     q : float
         Wave vector magnitude
     L : float
@@ -114,7 +115,8 @@ def compute_g2_batch_with_per_angle_scaling(
     t1, t2 : jnp.ndarray
         Time values
     phi_angles : jnp.ndarray
-        Phi angles in radians, shape (n_phi,)
+        Phi angles in degrees (passed unchanged to ``compute_g2_scaled``, which converts
+        with ``deg2rad``), shape (n_phi,)
     q, L, dt : float
         Experimental parameters
     contrasts : jnp.ndarray
@@ -343,6 +345,7 @@ def compute_theoretical_fits(
     data: dict[str, Any],
     metadata: dict[str, Any],
     *,
+    config: Any,
     analysis_mode: AnalysisMode | None = None,
     include_solver_surface: bool = True,
 ) -> dict[str, Any]:
@@ -357,9 +360,11 @@ def compute_theoretical_fits(
     result : Any
         NLSQ optimization result with physical parameters.
     data : dict[str, Any]
-        Experimental data with ``phi_angles_list``, ``c2_exp``, ``t1``, ``t2``.
+        Experimental data with ``phi_angles_list`` (in degrees), ``c2_exp``, ``t1``, ``t2``.
     metadata : dict[str, Any]
-        Metadata with ``L``, ``dt``, ``q`` for theoretical computation.
+        Metadata with ``q``. Its ``L`` and ``dt`` are only checked against the configuration.
+    config : Any
+        The configuration. ``dt`` and (``laminar_flow``) the gap ``L`` are read from it only.
     analysis_mode : AnalysisMode | None, optional
         Optional analysis-mode override.
     include_solver_surface : bool, optional
@@ -383,9 +388,10 @@ def compute_theoretical_fits(
 
     Raises
     ------
+    InstrumentSettingsError
+        If the configured ``dt`` (or, for ``laminar_flow``, the gap) is missing or invalid.
     ValueError
-        If ``dt`` or ``q`` is missing from metadata, or the parameter count is
-        invalid.
+        If ``q`` is missing from metadata, or the parameter count is invalid.
 
     Notes
     -----
@@ -429,19 +435,17 @@ def compute_theoretical_fits(
     )
 
     # Extract metadata
-    L = metadata["L"]
-    dt_value = metadata.get("dt")
-    if dt_value is not None:
-        dt = float(dt_value)
-    else:
-        # dt is required for the J(t1,t2) numerical integration used by
-        # compute_g2_scaled().  A wrong dt produces incorrect theory curves and
-        # misleading post-fit visualisations.  Raise rather than silently fall
-        # back to an arbitrary 0.1 s default.
-        raise ValueError(
-            "dt (frame exposure time) is required for compute_theoretical_fits() "
-            "but was not found in metadata. Pass metadata with a valid 'dt' key."
-        )
+    # dt and the gap L come from the configuration only: a wrong dt gives wrong theory curves
+    # and misleading post-fit plots. Metadata values are checked against it, never used.
+    from xpcsjax.optimization.nlsq.core import (
+        _resolve_dt_for_local_fit,
+        _resolve_gap_for_local_fit,
+    )
+
+    # The mode that unpacked the parameters above (override, result, or layout) also decides
+    # whether a gap is needed, so a layout-inferred laminar fit cannot lose its shear term.
+    L = _resolve_gap_for_local_fit(config, metadata.get("L"), normalized_mode)
+    dt = _resolve_dt_for_local_fit(config, metadata.get("dt"))
     q = metadata["q"]
 
     if q is None:

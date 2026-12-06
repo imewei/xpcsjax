@@ -41,15 +41,19 @@ References
 
 from __future__ import annotations
 
+import copy
+import math
 import types
 from collections.abc import Callable
 from typing import Any, TypeVar
 
 import numpy as np
 
-from xpcsjax.config.types import dict_section
+from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, InstrumentSettingsError
+from xpcsjax.config.types import coerce_finite_float, dict_section
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
+from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -360,7 +364,7 @@ def fit_nlsq_jax(
     if not _skip_global_selection:
         # Handle both ConfigManager objects and plain dicts
         config_dict: dict[str, Any] = config.config if hasattr(config, "config") else config  # type: ignore[assignment]
-        nlsq_dict = (config_dict.get("optimization") or {}).get("nlsq") or {}
+        nlsq_dict = extract_nlsq_settings(config_dict)
 
         # CMA-ES has highest priority (for multi-scale problems)
         cmaes_dict = dict_section(nlsq_dict, "cmaes")
@@ -768,6 +772,118 @@ def _log_optimization_results(
     logger.info("=" * 60)
 
 
+def _resolve_gap_for_local_fit(
+    config: Any, explicit: Any = None, analysis_mode: Any = None
+) -> float:
+    """Return the gap ``L`` for the local fit.
+
+    ``L`` is the Couette gap of the rheometer, so it is read from the configuration only. A data
+    ``L`` (``explicit``) is never used: a value that differs from the configured gap is logged and
+    ignored. ``analysis_mode``, when given, replaces the mode read from ``config``.
+
+    ``laminar_flow`` requires a finite ``analyzer_parameters.geometry.stator_rotor_gap`` > 0 and
+    raises :class:`InstrumentSettingsError` naming it otherwise (old locations such as
+    ``experimental_data.geometry.stator_rotor_gap`` or ``sample_detector_distance`` are reported,
+    never used as a fallback). Every other mode returns ``NO_GAP_KERNEL_ARG``.
+    """
+    cfg = _config_mapping(config)
+    # A caller-supplied mode (direct ``NLSQWrapper.fit``) outranks the config default. An
+    # unreadable mode raises ``ValueError``: it must not read as a static "no gap" fit.
+    mode = AnalysisMode(
+        analysis_mode if analysis_mode is not None else cfg.get("analysis_mode", "static_isotropic")
+    )
+    if mode != AnalysisMode.LAMINAR_FLOW:
+        return NO_GAP_KERNEL_ARG
+    key = "analyzer_parameters.geometry.stator_rotor_gap"
+    raw = _section(_section(cfg, "analyzer_parameters"), "geometry").get("stator_rotor_gap")
+    structural = tuple(
+        f"'{old}' is no longer read; use '{key}'"
+        for old, present in (
+            (
+                "experimental_data.geometry.stator_rotor_gap",
+                _section(_section(cfg, "experimental_data"), "geometry").get("stator_rotor_gap"),
+            ),
+            (
+                "experimental_data.sample_detector_distance",
+                _section(cfg, "experimental_data").get("sample_detector_distance"),
+            ),
+        )
+        if present is not None
+    )
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise InstrumentSettingsError((key,), (), structural)
+    try:
+        ok = (
+            isinstance(raw, (int, float))
+            and not isinstance(raw, bool)
+            and math.isfinite(raw)
+            and raw > 0
+        )
+    except OverflowError:
+        ok = False
+    if not ok:
+        raise InstrumentSettingsError(
+            (), (f"{key}={raw!r} must be a finite number > 0",), structural
+        )
+    _warn_if_data_differs(key, float(raw), explicit)
+    return float(raw)
+
+
+def _config_mapping(config: Any) -> dict[str, Any]:
+    """Return the config as a plain dict (a ``ConfigManager``'s ``.config``, or the dict itself)."""
+    inner = getattr(config, "config", config)
+    return inner if isinstance(inner, dict) else {}
+
+
+def _section(mapping: dict[str, Any], key: str) -> dict[str, Any]:
+    """``mapping[key]`` when it is a dict, else an empty dict (a scalar section is not a crash)."""
+    value = mapping.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _warn_if_data_differs(key: str, configured: float, from_data: Any) -> None:
+    """Log (never raise) when a value carried by the data differs from the configured one."""
+    try:
+        data_value = float(from_data)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if math.isfinite(data_value) and not math.isclose(data_value, configured, rel_tol=1e-9):
+        logger.warning(
+            "data value %r differs from the configured %s=%r; the configured value is used",
+            data_value,
+            key,
+            configured,
+        )
+
+
+def _resolve_dt_for_local_fit(config: Any, from_data: Any = None) -> float:
+    """Return the frame interval ``dt`` from ``analyzer_parameters.dt``.
+
+    ``dt`` is read from the configuration only, never derived from the time spacing. A ``dt``
+    carried by the data is checked against it: a difference is logged and the configured value
+    is used. A missing or invalid value raises :class:`InstrumentSettingsError`.
+    """
+    key = "analyzer_parameters.dt"
+    raw = _section(_config_mapping(config), "analyzer_parameters").get("dt")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise InstrumentSettingsError((key,), (), ())
+    dt = math.nan
+    # A number only: a bool or a numeric string is not a frame interval.
+    ok = isinstance(raw, (int, float, np.integer, np.floating)) and not isinstance(
+        raw, (bool, np.bool_)
+    )
+    if ok:
+        try:
+            dt = coerce_finite_float(raw, context=key)
+            ok = dt > 0
+        except (TypeError, ValueError):
+            ok = False
+    if not ok:
+        raise InstrumentSettingsError((), (f"{key}={raw!r} must be a finite number > 0",), ())
+    _warn_if_data_differs(key, dt, from_data)
+    return dt
+
+
 def _normalize_data_to_object(data: Any, config: Any, logger: Any) -> Any:
     """Normalize data dict to object with expected attributes for NLSQWrapper.
 
@@ -866,60 +982,22 @@ def _normalize_data_to_object(data: Any, config: Any, logger: Any) -> Any:
             elif t2.ndim != 1:
                 raise ValueError(f"t2 must be 1D or 2D array, got shape {t2.shape}")
 
-        # Get characteristic length L from config
-        if not hasattr(data_obj, "L"):
-            try:
-                analyzer_params = config.config.get("analyzer_parameters", {})  # type: ignore[union-attr]
-                geometry = analyzer_params.get("geometry", {})
-
-                if "stator_rotor_gap" in geometry:
-                    data_obj.L = float(geometry["stator_rotor_gap"])  # type: ignore[attr-defined]
-                    logger.debug(
-                        f"Using stator_rotor_gap L = {data_obj.L:.1f} AA (from config.analyzer_parameters.geometry)",  # type: ignore[attr-defined]
-                    )
-                else:
-                    exp_config = config.config.get("experimental_data", {})  # type: ignore[union-attr]
-                    exp_geometry = exp_config.get("geometry", {})
-
-                    if "stator_rotor_gap" in exp_geometry:
-                        data_obj.L = float(exp_geometry["stator_rotor_gap"])  # type: ignore[attr-defined]
-                        logger.debug(
-                            f"Using stator_rotor_gap L = {data_obj.L:.1f} AA (from config.experimental_data.geometry)",  # type: ignore[attr-defined]
-                        )
-                    elif "sample_detector_distance" in exp_config:
-                        data_obj.L = float(exp_config["sample_detector_distance"])  # type: ignore[attr-defined]
-                        logger.debug(
-                            f"Using sample_detector_distance L = {data_obj.L:.1f} AA (from config.experimental_data)",  # type: ignore[attr-defined]
-                        )
-                    else:
-                        data_obj.L = 2000000.0  # type: ignore[attr-defined]
-                        logger.warning(
-                            f"No L parameter found in config, using default L = {data_obj.L:.1f} AA (200 um, typical rheology-XPCS gap)",  # type: ignore[attr-defined]
-                        )
-            except (AttributeError, TypeError, ValueError) as e:
-                data_obj.L = 2000000.0  # type: ignore[attr-defined]
-                logger.warning(
-                    f"Error reading L from config: {e}, using default L = {data_obj.L:.1f} AA (200 um)",  # type: ignore[attr-defined]
-                )
-
-        # Get time step dt from config if available
-        if not hasattr(data_obj, "dt"):
-            try:
-                analyzer_params = config.config.get("analyzer_parameters", {})  # type: ignore[union-attr]
-                dt_value = analyzer_params.get("dt")
-
-                if dt_value is None:
-                    exp_config = config.config.get("experimental_data", {})  # type: ignore[union-attr]
-                    dt_value = exp_config.get("dt")
-
-                if dt_value is not None:
-                    data_obj.dt = float(dt_value)  # type: ignore[attr-defined]
-                    logger.debug(f"Using time step dt = {data_obj.dt:.6f} s")  # type: ignore[attr-defined]
-            except (AttributeError, TypeError, ValueError) as e:
-                logger.warning(f"Error reading dt from config: {e}")
+        # Gap L: the laminar_flow shear term reads it, so it must come from the configuration
+        # (analyzer_parameters.geometry.stator_rotor_gap) and is never invented. Modes without a
+        # shear term ignore it and receive the kernel's no-gap argument.
+        # A data L is only checked against the configured gap, never used in its place.
+        data_obj.L = _resolve_gap_for_local_fit(config, getattr(data_obj, "L", None))  # type: ignore[attr-defined]
+        # dt comes from analyzer_parameters.dt only; a data dt is checked against it.
+        data_obj.dt = _resolve_dt_for_local_fit(config, getattr(data_obj, "dt", None))  # type: ignore[attr-defined]
+        logger.debug(f"Using time step dt = {data_obj.dt:.6f} s")  # type: ignore[attr-defined]
 
         return data_obj
     _ensure_positive_sigma(data)
+    # An object input carries the same rule: dt and L are the configured ones. Work on a
+    # shallow copy so the caller's object is not changed.
+    data = copy.copy(data)
+    data.L = _resolve_gap_for_local_fit(config, getattr(data, "L", None))
+    data.dt = _resolve_dt_for_local_fit(config, getattr(data, "dt", None))
     return data
 
 
@@ -996,7 +1074,7 @@ def _is_nlsq_diagnostics_enabled(config: ConfigManager | dict[str, Any]) -> bool
     if not config_dict:
         return False
 
-    nlsq_section = dict_section(dict_section(config_dict, "optimization"), "nlsq")
+    nlsq_section = extract_nlsq_settings(config_dict)
     return bool(dict_section(nlsq_section, "diagnostics").get("enabled", False))
 
 
@@ -1012,7 +1090,7 @@ def _extract_shear_transform_config(
     if not config_dict:
         return {}
 
-    return ((config_dict.get("optimization") or {}).get("nlsq") or {}).get("shear_transforms", {})
+    return extract_nlsq_settings(config_dict).get("shear_transforms", {})
 
 
 def _load_initial_params_from_config(
@@ -1115,12 +1193,17 @@ def _load_initial_params_from_config(
         offset_vals = per_angle_cfg.get("offset")
         try:
             contrast_array = (
-                [float(x) for x in contrast_vals]
+                [
+                    coerce_finite_float(x, context="per_angle_scaling.contrast")
+                    for x in contrast_vals
+                ]
                 if isinstance(contrast_vals, (list, tuple))
                 else None
             )
             offset_array = (
-                [float(x) for x in offset_vals] if isinstance(offset_vals, (list, tuple)) else None
+                [coerce_finite_float(x, context="per_angle_scaling.offset") for x in offset_vals]
+                if isinstance(offset_vals, (list, tuple))
+                else None
             )
         except (TypeError, ValueError) as e:
             logger.warning(
@@ -1506,6 +1589,8 @@ class _SingleFitWorker:
                 covariance=result.covariance if hasattr(result, "covariance") else None,
                 recovery_actions=list(result.recovery_actions),
             )
+        except InstrumentSettingsError:
+            raise  # a configuration error, not a failed start
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
             return SingleStartResult(
                 start_idx=0,
@@ -1586,7 +1671,7 @@ def fit_nlsq_multistart(
         raise ImportError("NLSQWrapper is required for multi-start optimization")
 
     # Extract multi-start config
-    nlsq_dict = (config.config.get("optimization") or {}).get("nlsq") or {}
+    nlsq_dict = extract_nlsq_settings(config.config)
     multi_start_dict = dict_section(nlsq_dict, "multi_start")
 
     if not multi_start_dict.get("enable", False):
@@ -1912,7 +1997,7 @@ def fit_nlsq_cmaes(
         )
 
     # Extract CMA-ES config
-    nlsq_dict = (config.config.get("optimization") or {}).get("nlsq") or {}
+    nlsq_dict = extract_nlsq_settings(config.config)
     cmaes_dict = dict_section(nlsq_dict, "cmaes")
 
     if not cmaes_dict.get("enable", False):
@@ -2054,14 +2139,16 @@ def fit_nlsq_cmaes(
                     "q is not finite (NaN/inf); a bad-pixel q-value must not silently reach the fit"
                 )
 
-        # dt is required for laminar_flow's compute_g1_shear (no safe default
-        # frame rate); the static modes tolerate None via a spacing estimate.
-        dt = data.get("dt")
-        if dt is None:
-            config_dict = config.config if hasattr(config, "config") else config
-            if isinstance(config_dict, dict):
-                dt = config_dict.get("analyzer_parameters", {}).get("dt")
-        dt_val = float(dt) if dt is not None else None
+        # dt is read from the configuration only (never derived from the time spacing).
+        try:
+            dt_val: float | None = _resolve_dt_for_local_fit(config, data.get("dt"))
+        except InstrumentSettingsError:
+            # The combined dt + gap error is raised once the gap has been checked, below.
+            dt_val = None
+        try:
+            gap_val = _resolve_gap_for_local_fit(config, data.get("L"), analysis_mode)
+        except InstrumentSettingsError:
+            gap_val = NO_GAP_KERNEL_ARG  # the same combined error is raised below
 
         # Get model and function
         model, model_func, cache_hit = get_or_create_model(
@@ -2071,6 +2158,7 @@ def fit_nlsq_cmaes(
             per_angle_scaling=per_angle_scaling,
             enable_jit=True,
             dt=dt_val,
+            L=gap_val,
         )
 
         logger.debug(f"Model cache {'hit' if cache_hit else 'miss'}")
@@ -2425,29 +2513,28 @@ def fit_nlsq_cmaes(
         # datasets with more unique lag times (see model_for_cmaes below).
         t1_time_grid = jnp.asarray(t1)
 
-        # dt: honor a caller-supplied data['dt'] override first (a documented
-        # per-call override, honored on the fit_nlsq_jax path via
-        # _normalize_data_to_object), falling back to config's
-        # analyzer_parameters.dt or the 0.1 default. Self-contained (does not
-        # depend on any dt resolution earlier in this function) so this block
-        # is correct regardless of what else in this function does or doesn't
-        # also resolve dt.
-        config_dict = config.config if hasattr(config, "config") else config
-        dt_val = data.get("dt")
-        if dt_val is None:
-            dt_val = config_dict.get("analyzer_parameters", {}).get("dt", 0.1)
-        dt_val = float(dt_val)
-
-        # Get L: honor a caller-supplied data['L'] override first (same
-        # resolution order as dt / fit_nlsq_jax's data -> analyzer_parameters
-        # priority), falling back to config's stator_rotor_gap or the
-        # 200 µm default.
-        analyzer_params = config_dict.get("analyzer_parameters", {})
-        geometry = analyzer_params.get("geometry", {})
-        L_val = data.get("L")
-        if L_val is None:
-            L_val = geometry.get("stator_rotor_gap", 2000000.0)
-        L_val = float(L_val)
+        # dt (and, for laminar_flow only, the stator-rotor gap L) come from the configuration
+        # only. There is no default for either: a missing value would be fitted with an
+        # invented number and "converge". A data dt / L is checked against it, never used.
+        _missing: list[str] = []
+        _invalid: list[str] = []
+        _structural: tuple[str, ...] = ()
+        dt_val = 0.0
+        try:
+            dt_val = _resolve_dt_for_local_fit(config, data.get("dt"))
+        except InstrumentSettingsError as dt_error:
+            _missing.extend(dt_error.missing)
+            _invalid.extend(dt_error.invalid)
+        # The gap rules live in one place; static modes get the no-gap constant from it.
+        L_val = NO_GAP_KERNEL_ARG
+        try:
+            L_val = _resolve_gap_for_local_fit(config, data.get("L"), analysis_mode)
+        except InstrumentSettingsError as gap_error:
+            _missing.extend(gap_error.missing)
+            _invalid.extend(gap_error.invalid)
+            _structural = gap_error.structural
+        if _missing or _invalid:
+            raise InstrumentSettingsError(tuple(_missing), tuple(_invalid), _structural)
 
         # Pre-compute physics factors (outside the traced function for efficiency)
         wavevector_q_squared_half_dt = 0.5 * (q**2) * dt_val
@@ -2746,6 +2833,8 @@ def fit_nlsq_cmaes(
                         "[CMA-ES] NLSQ warm-start did not improve fit, "
                         "using original starting point"
                     )
+            except InstrumentSettingsError:
+                raise  # a configuration error, not a failed warm start
             except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
                 logger.warning(f"[CMA-ES] NLSQ warm-start failed: {e}")
 
@@ -3097,6 +3186,8 @@ def fit_nlsq_cmaes(
         if cmaes_result.diagnostics.get("selected") == "start":
             quality_flag = "poor"
 
+    except InstrumentSettingsError:
+        raise  # configuration error, not a solver failure
     except ValueError as e:
         if (
             "per_angle_mode" in str(e)

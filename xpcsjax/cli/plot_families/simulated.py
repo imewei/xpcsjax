@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from xpcsjax.cli.plot_backend import _PLOT_DISPATCH_CALL_COUNTER, _current_run_id
+from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, require_instrument_settings
 from xpcsjax.utils.logging import get_logger, log_exception, log_once
 
 if TYPE_CHECKING:
@@ -80,6 +81,15 @@ def _plot_simulated_from_config(
     cfg = config_manager.get_config()
     analysis_mode = cfg.get("analysis_mode", "static_isotropic") if isinstance(cfg, dict) else None
 
+    # dt, frame window, q and gap come from analyzer_parameters through the same validation
+    # the fit uses (frame_step/time_unit included); there are no fallbacks or defaults. A
+    # missing or unsupported value raises InstrumentSettingsError, which the caller lets
+    # propagate (it is a configuration error, not a rendering failure).
+    settings = require_instrument_settings(cfg, analysis_mode)
+    q = settings.q
+    L = NO_GAP_KERNEL_ARG if settings.gap is None else settings.gap
+    dt = settings.dt
+
     phi_angles = resolve_phi_angles_for_sim(phi_angles_str, data)
     if phi_angles is None or len(phi_angles) == 0:
         phi_angles = np.array([0.0, 45.0, 90.0, 135.0], dtype=np.float64)
@@ -106,22 +116,6 @@ def _plot_simulated_from_config(
         )
         return None
 
-    # Pull physical scalars from the merged config for the model call.
-    cfg = config_manager.config or {}
-    analyzer = cfg.get("analyzer_parameters", {}) or {}
-    temporal = cfg.get("temporal", {}) or {}
-    # The model itself falls back to the top-level ``scattering`` section
-    # (heterodyne_model_stateful.py); mirror that so plots use the fit's q.
-    # Per KEY, not per section: a nested section holding only phi_angles must
-    # not hide a top-level wavevector_q.
-    q_raw = (analyzer.get("scattering") or {}).get("wavevector_q")
-    if q_raw is None:
-        q_raw = (cfg.get("scattering") or {}).get("wavevector_q", 0.01)
-    q = float(q_raw)
-    geometry = analyzer.get("geometry", {}) or {}
-    L = float(geometry.get("stator_rotor_gap", 1.0))
-    dt = float(analyzer.get("dt", temporal.get("dt", 1.0)))
-
     # Evaluate the model on its configured *elapsed-time* grid, not on raw
     # frame-index axes. Mirrors heterodyne.HeterodyneModel.from_config:
     # t = arange(n_times) * dt + t_start with t_start = dt (the first usable
@@ -129,12 +123,8 @@ def _plot_simulated_from_config(
     # cos(q·cos φ·∫v(t')dt'); feeding frame indices (or a bare arange that
     # ignores dt and the frame window) into that integral collapses the
     # fringe structure and yields a qualitatively wrong C2 surface.
-    if "start_frame" in analyzer and "end_frame" in analyzer:
-        n_times = int(analyzer["end_frame"]) - int(analyzer["start_frame"]) + 1
-        t_start = dt
-    else:
-        n_times = int(temporal.get("time_length", 1000))
-        t_start = float(temporal.get("t_start", dt))
+    n_times = settings.n_frames
+    t_start = dt
     t_model = np.arange(n_times, dtype=np.float64) * dt + t_start
 
     # Display extent: prefer the experiment's true elapsed-time axis when it is

@@ -70,6 +70,14 @@ except ImportError:
     jax = None  # type: ignore[assignment]
 
 
+def _allowed_cpu_count(default: int) -> int:
+    """Return the number of CPUs this process is allowed to use, else ``default``."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):  # not available on macOS/Windows
+        return default
+
+
 def detect_cpu_info() -> dict[str, Any]:
     """Detect CPU architecture and capabilities for optimization.
 
@@ -81,6 +89,9 @@ def detect_cpu_info() -> dict[str, Any]:
     info: dict[str, Any] = {
         "physical_cores": psutil.cpu_count(logical=False) or 1,
         "logical_cores": psutil.cpu_count(logical=True) or 1,
+        # Logical CPUs this process may actually run on (taskset/cgroup cpuset/SLURM); equals
+        # logical_cores where the platform has no affinity API.
+        "available_cores": _allowed_cpu_count(psutil.cpu_count(logical=True) or 1),
         "architecture": platform.machine(),
         "processor": platform.processor(),
         "numa_nodes": 1,  # Default
@@ -199,6 +210,9 @@ def configure_cpu_hpc(
             num_threads = cpu_info["logical_cores"]
         else:
             num_threads = cpu_info["physical_cores"]
+        # Never plan for more threads than the affinity mask allows (explicit counts are
+        # left alone: the caller asked for them).
+        num_threads = max(1, min(num_threads, cpu_info.get("available_cores", num_threads)))
 
         # For HPC environments, often better to leave some cores for system
         if num_threads >= 32:

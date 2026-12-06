@@ -45,8 +45,8 @@ def _subset_data_by_phi(
     data_phi: np.ndarray,
     requested: list[float],
     tol: float = 1.0,
-) -> None:
-    """Slice ``c2``/``phi`` arrays in-place to the requested angles.
+) -> bool:
+    """Slice ``c2``/``phi`` arrays in-place to the requested angles; True if sliced.
 
     Matches each requested angle (mod-360 normalized) to a data-angle index
     within ``tol`` degrees. If any requested angle has no match, no slicing is
@@ -56,7 +56,7 @@ def _subset_data_by_phi(
     """
     if np.asarray(data_phi).size == 0:
         logger.warning("Data has no phi angles; not subsetting — fitting all angles.")
-        return
+        return False
 
     norm_data = np.where((data_phi % 360) > 180, (data_phi % 360) - 360, data_phi % 360)
     indices: list[int] = []
@@ -70,7 +70,7 @@ def _subset_data_by_phi(
                 "not subsetting — fitting all angles.",
                 ang,
             )
-            return
+            return False
         raw_diffs = np.abs(norm_data - norm_ang)
         diffs = np.minimum(raw_diffs, 360.0 - raw_diffs)
         j = int(np.argmin(diffs))
@@ -82,7 +82,7 @@ def _subset_data_by_phi(
                 tol,
                 float(data_phi[j]),
             )
-            return
+            return False
         indices.append(j)
 
     idx = np.asarray(sorted(set(indices)), dtype=int)
@@ -105,13 +105,14 @@ def _subset_data_by_phi(
         logger.info(
             "Subset data to %d requested phi angle(s): %s", len(idx), [float(a) for a in sliced_phi]
         )
-    else:
-        logger.warning(
-            "c2 array shape %s has no leading phi axis matching %d data angles; "
-            "phi subsetting skipped.",
-            c2_arr.shape,
-            len(data_phi),
-        )
+        return True
+    logger.warning(
+        "c2 array shape %s has no leading phi axis matching %d data angles; "
+        "phi subsetting skipped.",
+        c2_arr.shape,
+        len(data_phi),
+    )
+    return False
 
 
 def load_dataset(
@@ -173,9 +174,16 @@ def load_dataset(
     )
     data_phi_arr = None if data_phi is None else np.asarray(data_phi, dtype=float).ravel()
 
-    if phi_subset and data_phi_arr is not None:
-        _subset_data_by_phi(data, data_phi_arr, [float(p) for p in phi_subset])
-
+    subset_applied = bool(
+        phi_subset
+        and data_phi_arr is not None
+        and _subset_data_by_phi(data, data_phi_arr, [float(p) for p in phi_subset])
+    )
+    if subset_applied:
+        # An explicit subset overrides the configured phi window (CLI --phi contract); the
+        # call still normalizes the angles to [-180, 180].
+        cfg = {**cfg, "phi_filtering": {**(cfg.get("phi_filtering") or {}), "enabled": False}}
+        return apply_angle_filtering_for_optimization(data, cfg)
     return apply_angle_filtering_for_optimization(data, config_manager)
 
 

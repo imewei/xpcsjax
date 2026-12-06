@@ -34,6 +34,7 @@ import numpy as np
 # Note: JAX is not used in this module. Data filtering is numpy-only
 # for simplicity and compatibility. See jax_backend.py for JAX operations.
 from xpcsjax.core.physics import PhysicsConstants
+from xpcsjax.data.angle_filtering import angle_mask_in_range
 from xpcsjax.utils.logging import get_logger, log_performance
 
 # Data validation integration
@@ -291,16 +292,13 @@ class XPCSDataFilter:
 
         logger.debug(f"Applying phi-range filtering: [{phi_min}, {phi_max}]")
 
-        # Create mask
-        if phi_min is not None and phi_max is not None and phi_min > phi_max:
-            # Wrapped range crossing ±180° boundary: use OR logic
-            mask = (dphilist >= phi_min) | (dphilist <= phi_max)
-        else:
-            mask = np.ones(len(dphilist), dtype=bool)
-            if phi_min is not None:
-                mask &= dphilist >= phi_min
-            if phi_max is not None:
-                mask &= dphilist <= phi_max
+        # A missing bound is open-ended; the shared mask handles wrapped windows and treats
+        # +180/-180 as one direction.
+        mask = angle_mask_in_range(
+            dphilist,
+            -np.inf if phi_min is None else phi_min,
+            np.inf if phi_max is None else phi_max,
+        )
 
         # Statistics
         selected_count = np.sum(mask)

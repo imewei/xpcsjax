@@ -104,6 +104,10 @@ class TestHeterodyneComputeG1MultiPhi:
 # ---------------------------------------------------------------------------
 
 
+# dt is loaded from the configuration (the data dt is only checked against it).
+_CTX = {"config": {"analyzer_parameters": {"dt": 1.0}}}
+
+
 class TestHeterodyneComputeResidual:
     """HeterodynePhysicsAdapter.compute_residual returns a flat 1-D residual array."""
 
@@ -130,7 +134,7 @@ class TestHeterodyneComputeResidual:
         """compute_residual must return a 1-D array."""
         params = model.get_default_parameters()
         data = self._make_data(N=6, n_phi=2)
-        residual = model.compute_residual(params, data)
+        residual = model.compute_residual(params, data, _CTX)
         assert residual.ndim == 1
 
     def test_residual_length_equals_total_elements(self, model: HeterodynePhysicsAdapter) -> None:
@@ -138,14 +142,14 @@ class TestHeterodyneComputeResidual:
         N, n_phi = 6, 2
         params = model.get_default_parameters()
         data = self._make_data(N=N, n_phi=n_phi)
-        residual = model.compute_residual(params, data)
+        residual = model.compute_residual(params, data, _CTX)
         assert residual.shape == (n_phi * N * N,)
 
     def test_residual_finite_for_default_params(self, model: HeterodynePhysicsAdapter) -> None:
         """Residual against a synthetic all-ones c2 must be finite."""
         params = model.get_default_parameters()
         data = self._make_data()
-        residual = model.compute_residual(params, data)
+        residual = model.compute_residual(params, data, _CTX)
         assert jnp.all(jnp.isfinite(residual))
 
     def test_residual_zero_for_perfect_fit(self, model: HeterodynePhysicsAdapter) -> None:
@@ -168,7 +172,7 @@ class TestHeterodyneComputeResidual:
             "contrast": 1.0,
             "offset": 0.0,
         }
-        residual = model.compute_residual(params, data)
+        residual = model.compute_residual(params, data, _CTX)
         assert jnp.allclose(residual, 0.0, atol=1e-10), "perfect-fit residual must be zero"
 
     def test_residual_uses_phi_angle_fallback_key(self, model: HeterodynePhysicsAdapter) -> None:
@@ -183,7 +187,7 @@ class TestHeterodyneComputeResidual:
             "c2_exp": np.ones((N, N), dtype=np.float64),
             "dt": 1.0,
         }
-        residual = model.compute_residual(params, data)
+        residual = model.compute_residual(params, data, _CTX)
         assert residual.ndim == 1
         assert residual.shape == (N * N,)
 
@@ -274,3 +278,18 @@ class TestMakeModelDispatch:
 
         model = make_model({})
         assert isinstance(model, PhysicsModelBase)
+
+
+def test_heterodyne_residual_needs_the_configuration_and_ignores_a_data_dt():
+    model = HeterodynePhysicsAdapter()
+    t = np.linspace(0.0, 5.0, 6)
+    data = {"t": t, "q": 0.01, "phi_angles_list": np.array([0.0]), "c2_exp": np.ones((1, 6, 6))}
+    params = model.get_default_parameters()
+    with pytest.raises(ValueError, match="ctx"):
+        model.compute_residual(params, {**data, "dt": 1.0})
+    from_config = model.compute_residual(params, {**data, "dt": 99.0}, _CTX)
+    agrees = model.compute_residual(params, {**data, "dt": 1.0}, _CTX)
+    np.testing.assert_array_equal(from_config, agrees)  # a wrong data dt changes nothing
+    # The configured dt is what the residual follows: a constant 1.0 would ignore this.
+    other = {"config": {"analyzer_parameters": {"dt": 2.0}}}
+    assert not np.allclose(from_config, model.compute_residual(params, {**data, "dt": 1.0}, other))

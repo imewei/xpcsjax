@@ -35,6 +35,12 @@ def sorted_angle_inputs(
     matrix broadcasts across angles and is passed through unchanged.
     """
     phi_arr = np.asarray(phi, dtype=np.float64)
+    if np.ndim(c2) == 3 and phi_arr.ndim == 1 and np.shape(c2)[0] != phi_arr.size:
+        # Rows are matched to angles by position; a mismatch would silently drop or relabel data.
+        raise ValueError(
+            f"c2 has {np.shape(c2)[0]} per-angle matrices but phi has {phi_arr.size} angles; "
+            "they must correspond one-to-one."
+        )
     order = np.argsort(phi_arr, kind="stable")
     if (
         np.ndim(c2) != 3
@@ -380,6 +386,7 @@ def build_result_from_nlsq(
         for key in (
             "streaming_diagnostics",
             "success",
+            "status",
             "message",
             "best_loss",
             "final_epoch",
@@ -438,7 +445,7 @@ def build_result_from_nlsq(
             residuals = np.asarray(fun_raw, dtype=np.float64)
 
         # Extract common attributes into metadata
-        for attr in ("message", "success", "nfev", "nit", "njev", "optimality"):
+        for attr in ("message", "success", "status", "nfev", "nit", "njev", "optimality"):
             if hasattr(nlsq_result, attr):
                 merged_meta[attr] = getattr(nlsq_result, attr)
 
@@ -931,7 +938,7 @@ def build_hybrid_streaming_result(
     hit_max_nfev = (
         not success
         and (
-            reason == "Maximum function evaluations reached"
+            reason in ("Maximum function evaluations reached", "max_iter")
             or "maximum number of function evaluations" in reason.lower()
         )
         and np.isfinite(reduced_chi2)

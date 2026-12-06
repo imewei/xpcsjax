@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -532,6 +534,30 @@ def install_xla_activation(
     return False
 
 
+def _replace_text_atomically(path: Path, text: str) -> bool:
+    """Replace ``path`` with ``text`` via a same-directory temp file, keeping its mode.
+
+    Returns ``False`` and leaves the original untouched when anything fails.
+    """
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as handle:
+            tmp_name = handle.name
+            handle.write(text)
+        shutil.copymode(path, tmp_name)
+        os.replace(tmp_name, path)
+        return True
+    except OSError:
+        if tmp_name is not None:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:  # best-effort cleanup must not mask the False result
+                pass
+        return False
+
+
 def _install_xla_bash_activation(
     venv_path: Path,
     verbose: bool,
@@ -551,19 +577,36 @@ def _install_xla_bash_activation(
     # Check if already installed
     content = activate_script.read_text(encoding="utf-8")
 
-    if XLA_BEGIN_MARKER in content:
-        if verbose:
-            print("XLA activation already installed in activate script")
-        return True
-
     # Reference the venv-installed XLA config (relocation-safe via
     # $VIRTUAL_ENV / $CONDA_PREFIX).
     xla_script = "${VIRTUAL_ENV:-${CONDA_PREFIX}}/etc/xpcsjax/xla_config.bash"
 
+    if XLA_BEGIN_MARKER in content:
+        # Blocks written before the explicit "" argument inherit the sourcing script's $1 as an
+        # XLA mode. Fix only that one line inside our marker block; leave everything else alone.
+        old_line = f'    source "{xla_script}"\n'
+        begin = content.index(XLA_BEGIN_MARKER)
+        end = content.find(XLA_END_MARKER, begin)
+        block = content[begin:end] if end != -1 else ""
+        if old_line in block:
+            fixed = block.replace(old_line, f'    source "{xla_script}" ""\n')
+            if not _replace_text_atomically(
+                activate_script, content[:begin] + fixed + content[end:]
+            ):
+                if verbose:
+                    print("Could not update the XLA activation block; left it unchanged")
+                return False
+            if verbose:
+                print("Updated XLA activation block to pass an explicit empty mode")
+        elif verbose:
+            print("XLA activation already installed in activate script")
+        return True
+
     addition = f"""
 {XLA_BEGIN_MARKER}
 if [ -f "{xla_script}" ]; then
-    source "{xla_script}"
+    # Explicit empty argument: a bare `source` inherits the caller's positional parameters.
+    source "{xla_script}" ""
 fi
 {XLA_END_MARKER}
 """
@@ -741,11 +784,8 @@ def _validate_xla_mode(mode: str) -> str:
     mode = mode.strip().lower()
     if mode in ("auto", "nlsq"):
         return mode
-    try:
-        int(mode)
-        return mode
-    except ValueError:
-        return "auto"
+    # Same rule as xla_config.bash/.fish: a positive device count (0 breaks JAX CPU start-up).
+    return mode if re.fullmatch(r"0*[1-9][0-9]*", mode) else "auto"
 
 
 def interactive_setup() -> None:

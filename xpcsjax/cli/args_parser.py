@@ -24,6 +24,18 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+
+def positive_int(value: str) -> int:
+    """Argparse ``type=`` for a count that must be a whole number of at least 1."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {number}")
+    return number
+
+
 _VALID_MODES = ("static_anisotropic", "static_isotropic", "laminar_flow", "two_component")
 
 
@@ -288,7 +300,7 @@ Exit codes:
     # ------------------------------------------------------------------
     parser.add_argument(
         "--threads",
-        type=int,
+        type=positive_int,
         default=None,
         help="CPU thread count for XLA (default: auto).",
     )

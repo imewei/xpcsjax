@@ -51,8 +51,9 @@ _xpcsjax_configure_xla() {
             device_count=$((cpu_count < 4 ? cpu_count : 4))
             ;;
         *)
-            # Anchored match — a bare [0-9]*) case glob would accept "8x".
-            if [[ "$mode" =~ ^[0-9]+$ ]]; then
+            # Anchored match — a bare [0-9]*) case glob would accept "8x". A device count of 0
+            # makes the XLA CPU client fail to initialise, so only positive counts pass.
+            if [[ "$mode" =~ ^0*[1-9][0-9]*$ ]]; then
                 device_count="$mode"
             else
                 echo "Unknown XLA mode: $mode" >&2
@@ -121,6 +122,7 @@ _xpcsjax_xla_setup() {
     _xpcsjax_configure_xla "$mode" || _xpcsjax_configure_xla auto
 }
 
-if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+# zsh has no BASH_SOURCE (an error under `set -u`), and this file is only ever sourced there.
+if [[ -n "${ZSH_VERSION:-}" || "${BASH_SOURCE[0]:-}" != "${0}" ]]; then
     _xpcsjax_xla_setup "${1:-}"
 fi

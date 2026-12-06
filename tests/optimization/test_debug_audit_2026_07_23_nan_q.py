@@ -13,6 +13,7 @@ produce a NaN-poisoned fit.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -37,7 +38,8 @@ def test_normalize_data_to_object_accepts_finite_q():
         "c2_exp": np.ones((2, 4, 4)),
         "wavevector_q_list": np.array([0.02, np.nan]),  # NaN elsewhere is fine
     }
-    obj = _normalize_data_to_object(data, config=object(), logger=logging.getLogger("t"))
+    config = SimpleNamespace(config={"analyzer_parameters": {"dt": 0.1}})
+    obj = _normalize_data_to_object(data, config=config, logger=logging.getLogger("t"))
     assert obj.q == pytest.approx(0.02)
 
 

@@ -22,6 +22,7 @@ naively merge):
 
 from __future__ import annotations
 
+import math
 from functools import partial
 
 import jax.numpy as jnp
@@ -47,7 +48,10 @@ def safe_exp(x: jnp.ndarray | np.ndarray, limit: float = 700.0) -> jnp.ndarray:
     x : jnp.ndarray or np.ndarray
         Input array (NumPy or JAX).
     limit : float, default=700.0
-        Symmetric clipping threshold; keep at 700 for float64.
+        Clipping threshold, ``[-limit, limit]``; keep at 700 for float64. For narrower
+        dtypes only the effective upper bound is lowered to the largest value below
+        ``log(finfo.max)`` of the result dtype (about 88.7 for float32, 11.09 for float16),
+        so the result is finite; the lower bound stays ``-limit``.
         Values > 700 are rejected (assertion) to prevent silent physics truncation.
 
     Returns
@@ -61,5 +65,17 @@ def safe_exp(x: jnp.ndarray | np.ndarray, limit: float = 700.0) -> jnp.ndarray:
         "Use limit=700 for float64; smaller limits silently truncate valid physics."
     )
     x = jnp.asarray(x)
-    x_clipped = jnp.clip(x, -limit, limit)
+    # exp overflows at log(finfo.max): ~88.7 in float32, ~709.8 in float64. Only the UPPER clamp
+    # narrows, to the dtype value just below that bound, so valid exponents (e.g. float32 88.5)
+    # are kept; the lower clamp stays -limit (exp underflows to 0 or a denormal, never inf).
+    # float64 keeps [-limit, limit] because limit <= 700 < 709.78.
+    # The result dtype is that of exp of the CLIPPED value: integer input is promoted by the weak
+    # float bounds (float64 under x64), while jnp.exp(int) alone would give float32.
+    out_dtype = jnp.exp(jnp.zeros((), jnp.clip(x, -limit, limit).dtype)).dtype
+    true_log_max = math.log(float(jnp.finfo(out_dtype).max))
+    bound = np.array(true_log_max, dtype=out_dtype)
+    if float(bound) >= true_log_max:  # rounded up to/over the bound (else it is already below it)
+        bound = np.nextafter(bound, np.array(0, dtype=out_dtype))
+    upper = min(limit, float(bound))
+    x_clipped = jnp.clip(x, -limit, upper)
     return jnp.where(jnp.isnan(x), x, jnp.exp(x_clipped))

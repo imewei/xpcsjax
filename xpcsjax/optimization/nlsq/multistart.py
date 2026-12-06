@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from scipy.stats import qmc
 
+from xpcsjax.config.instrument_settings import InstrumentSettingsError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
@@ -104,6 +105,10 @@ class MultiStartConfig:
     # initial-guess parameters. Callers that only check chi_squared (not
     # .success) could silently proceed with it. Opt-in to a hard RuntimeError.
     raise_on_total_failure: bool = False
+    # Solver progress settings (NLSQConfig.enable_progress_bar / verbose); defaults keep the
+    # multi-start progress bar on for callers that build this config directly.
+    enable_progress_bar: bool = True
+    verbose: int = 1
 
     @classmethod
     def from_nlsq_config(cls, nlsq_config: Any) -> MultiStartConfig:
@@ -134,6 +139,8 @@ class MultiStartConfig:
             refine_top_k=nlsq_config.multi_start_refine_top_k,
             refinement_ftol=nlsq_config.multi_start_refinement_ftol,
             degeneracy_threshold=nlsq_config.multi_start_degeneracy_threshold,
+            enable_progress_bar=getattr(nlsq_config, "enable_progress_bar", True),
+            verbose=getattr(nlsq_config, "verbose", 1),
         )
 
     def to_nlsq_global_config(self) -> Any:
@@ -886,6 +893,8 @@ def _run_sequential(
         try:
             result = optimize_func(idx, start)
             results.append(result)
+        except InstrumentSettingsError:
+            raise  # a configuration error, not a bad start: every start would fail the same way
         except (ValueError, RuntimeError, OSError) as e:
             logger.warning(f"Start {idx} failed: {e}")
             results.append(
@@ -1078,8 +1087,8 @@ def run_multistart_nlsq(
         starts,
         single_fit_func,
         n_workers,
-        enable_progress_bar=True,  # Always show progress for multi-start
-        verbose=1,
+        enable_progress_bar=config.enable_progress_bar,
+        verbose=config.verbose,
     )
 
     # Find best result
@@ -1275,6 +1284,8 @@ def _run_start_safely(
             wall_time=result.wall_time,
         )
         return result
+    except InstrumentSettingsError:
+        raise  # a configuration error, not a bad start: every start would fail the same way
     except (ValueError, RuntimeError, OSError) as e:
         logger.debug(f"Optimization {idx + 1} raised exception: {e}")
         failed_result = SingleStartResult(
@@ -1468,6 +1479,8 @@ def _run_parallel_with_progress(
                 # but no new starts are launched.
                 executor.shutdown(wait=False, cancel_futures=True)
                 break
+            except InstrumentSettingsError:
+                raise  # re-raised below the pool; see the outer handler
             except (
                 ValueError,
                 RuntimeError,
@@ -1523,6 +1536,10 @@ def _run_parallel_with_progress(
         if "executor" in locals():
             executor.shutdown(wait=False, cancel_futures=True)
 
+    except InstrumentSettingsError:
+        # A missing or invalid instrument setting is not an executor failure: the sequential
+        # fallback would only hit it again. The ``finally`` below still cleans up the pool.
+        raise
     except (ValueError, RuntimeError, TypeError, OSError, AttributeError) as e:
         error_msg = str(e)
         if _is_pickle_error(error_msg):

@@ -635,6 +635,7 @@ class MainWindow(QMainWindow):
         project_dir = Path(path).resolve().parent
         self._project_dir = project_dir
         self._output_dir = project_dir
+        self._sidebar.set_project_name(project_dir.name or str(project_dir))
         # A freshly-opened project has no active dataset, so a subsequent "Run"
         # would say "pick a config first". Default to the first dataset (matches
         # add_dataset's auto-select), so Run works straight after Open Project.

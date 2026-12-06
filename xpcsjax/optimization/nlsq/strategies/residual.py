@@ -13,6 +13,7 @@ device-side arrays and uses pre-computed flat indices rather than padded
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, cast
 
 import jax
@@ -21,6 +22,81 @@ import numpy as np
 
 from xpcsjax.core.physics_nlsq import compute_g2_scaled
 from xpcsjax.utils.logging import get_logger
+
+
+def common_chunk_q_and_l(chunks: Any) -> tuple[float, float]:
+    """Return the ``(q, L)`` shared by every chunk (tolerances: q 1e-9, L 1e-6).
+
+    Raises
+    ------
+    ValueError
+        If the chunks carry different ``q`` or ``L`` values.
+    """
+    q_values = [float(chunk.q) for chunk in chunks]
+    L_values = [float(chunk.L) for chunk in chunks]
+    if not all(abs(q - q_values[0]) < 1e-9 for q in q_values):
+        raise ValueError("Inconsistent q values across chunks")
+    if not all(abs(L - L_values[0]) < 1e-6 for L in L_values):
+        raise ValueError("Inconsistent L values across chunks")
+    return q_values[0], L_values[0]
+
+
+def common_chunk_dt(chunks: Any) -> float | None:
+    """Return the one ``dt`` shared by every chunk, or ``None`` when no chunk sets it.
+
+    Both stratified residual evaluators bake a single ``dt`` into their kernel, so chunks that
+    disagree (including a mix of ``None`` and a number) would silently be evaluated with the
+    first chunk's value.
+
+    Raises
+    ------
+    ValueError
+        If the chunks carry different ``dt`` values.
+    """
+    values = [None if c.dt is None else float(c.dt) for c in chunks]
+    first = values[0]
+    for value in values[1:]:
+        if (value is None) != (first is None) or (
+            value is not None
+            and first is not None
+            and not math.isclose(value, first, rel_tol=1e-12, abs_tol=0.0)
+        ):
+            raise ValueError(
+                f"Inconsistent dt values across chunks: {sorted(map(str, set(values)))}"
+            )
+    return first
+
+
+def require_configured_instrument_settings(
+    stratified_data: Any, dt: float, L: float | None
+) -> None:
+    """Raise unless every chunk carries the configured ``dt`` and gap ``L``.
+
+    The residual, streaming and scaling-initialisation code reads both from the chunks, so a
+    chunk built from other values (a data-carried ``dt`` or ``L``) would drive the fit. ``dt`` and
+    ``L`` are the configured ones passed in by the caller. ``L=None`` skips the gap: only
+    ``laminar_flow`` reads it.
+
+    Raises
+    ------
+    InstrumentSettingsError
+        If any chunk's ``dt`` or ``L`` differs from the configured value.
+    """
+    from xpcsjax.config.instrument_settings import InstrumentSettingsError
+
+    chunks = getattr(stratified_data, "chunks", None)
+    holders = list(chunks) if chunks else [stratified_data]
+    invalid = []
+    for name, want in (("dt", dt), ("L", L)):
+        if want is None:
+            continue
+        for holder in holders:
+            got = getattr(holder, name, None)
+            if got is None or not math.isclose(float(got), want, rel_tol=1e-12, abs_tol=0.0):
+                invalid.append(f"chunk {name}={got} differs from the configured value {want}")
+                break
+    if invalid:
+        raise InstrumentSettingsError((), tuple(invalid), ())
 
 
 class StratifiedResidualFunction:
@@ -409,9 +485,10 @@ class StratifiedResidualFunction:
         self.chunk_boundaries = jnp.array(boundaries, dtype=jnp.int64)
 
         # Store common chunk parameters (assumed same for all chunks)
+        common_chunk_q_and_l(self.chunks)  # reject chunks that disagree before using the first
         self._chunk_q = cast(float, self.chunks_jax[0]["q"])
         self._chunk_L = cast(float, self.chunks_jax[0]["L"])
-        self._chunk_dt = cast(float | None, self.chunks_jax[0]["dt"])
+        self._chunk_dt = common_chunk_dt(self.chunks)
 
         # Store global unique arrays (A4: read directly from the precomputed
         # global attrs instead of a per-chunk metadata dict).
@@ -505,13 +582,11 @@ class StratifiedResidualFunction:
         while physical_params is passed as an explicit argument.
         """
         if self._chunk_dt is None:
-            self.logger.warning(
-                "StratifiedResidualFunction: dt not set (chunk_dt is None); "
-                "using dt=0.001 s as fallback. Physics factors may be incorrect."
+            raise ValueError(
+                "StratifiedResidualFunction: the chunks carry no dt; dt is loaded from "
+                "analyzer_parameters.dt and has no default"
             )
-            dt_value = 0.001
-        else:
-            dt_value = self._chunk_dt
+        dt_value = self._chunk_dt
 
         # Per-angle scaling: physical_params, phi, contrast, offset all vary
         def _g2_per_angle(

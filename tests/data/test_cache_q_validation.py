@@ -53,6 +53,13 @@ def test_matching_q_is_accepted():
     loader._validate_cache_q_vector(_meta())
 
 
+def test_dt_mismatch_is_a_stale_cache_not_a_failed_load():
+    """A changed config dt rebuilds the cache (the loader catches CacheStaleError)."""
+    loader = _loader_with_q(0.05)
+    with pytest.raises(CacheStaleError, match="dt mismatch"):
+        loader._validate_cache_q_vector(_meta(dt=0.5))
+
+
 def test_dt_mismatch_is_rejected():
     """A cache built for a different dt must not silently reuse its t1/t2 axes."""
     loader = _loader_with_q(0.05)

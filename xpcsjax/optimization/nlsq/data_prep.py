@@ -282,7 +282,8 @@ def require_single_time_axis(data: Any, *, pointwise: bool = False) -> None:
                 "numpy.meshgrid(t, t, indexing='ij')."
             )
         t2 = t2[0, :]
-    if not same_time_axis(t1, t2, get("dt")):
+    # The tolerance scales with the axes, never with a data-carried dt.
+    if not same_time_axis(t1, t2):
         raise NLSQTimeAxisError(
             "laminar_flow and static fits model one time axis: t1 and t2 hold different "
             "times, and the fit would ignore the difference."

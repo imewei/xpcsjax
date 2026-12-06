@@ -23,6 +23,8 @@ from __future__ import annotations
 import argparse
 import os
 
+from xpcsjax.cli.args_parser import positive_int
+
 
 def configure_xla(
     num_threads: int | None = None,
@@ -57,6 +59,8 @@ def configure_xla(
     env_vars["JAX_PLATFORM_NAME"] = "cpu"
 
     if num_threads is not None:
+        if num_threads < 1:
+            raise ValueError(f"num_threads must be a positive integer, got {num_threads}")
         existing = os.environ.get("XLA_FLAGS", "")
         new_flags = "--xla_cpu_multi_thread_eigen=true"
         if new_flags not in existing:
@@ -118,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--threads",
-        type=int,
+        type=positive_int,
         default=None,
         help="CPU thread count to preview (default: auto-detect physical cores).",
     )

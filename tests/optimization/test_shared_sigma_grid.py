@@ -35,6 +35,7 @@ from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
 
 pytestmark = [pytest.mark.filterwarnings("ignore:Ill-conditioned Jacobian:UserWarning")]
 
+_CFG = SimpleNamespace(config={"analyzer_parameters": {"dt": 0.1}})
 _LOG = logging.getLogger(__name__)
 _NAMES = ["D0", "alpha", "D_offset", "gamma_dot_t0", "beta", "gamma_dot_t_offset", "phi0"]
 _BAD_SHAPES = [(3, 1, 1), (10,), (2, 10, 10), (10, 9), (3, 10, 10, 1)]
@@ -232,7 +233,7 @@ def test_normalization_puts_sigma_on_the_data_grid(form: str) -> None:
         raw: object = {**data, "sigma": sigma}
         if form == "object":
             raw = SimpleNamespace(**raw)
-        obj = _normalize_data_to_object(raw, object(), _LOG)
+        obj = _normalize_data_to_object(raw, _CFG, _LOG)
         np.testing.assert_array_equal(obj.sigma, expected)
 
 

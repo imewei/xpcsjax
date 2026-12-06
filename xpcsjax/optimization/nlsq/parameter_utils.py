@@ -305,37 +305,30 @@ def parse_per_angle_scaling_overrides(
     if not per_angle_scaling_initial:
         return contrast_result, offset_result
 
-    contrast_override = per_angle_scaling_initial.get("contrast")
-    if contrast_override is not None:
+    def _parse(name: str) -> np.ndarray | None:
+        override = per_angle_scaling_initial.get(name)
+        if override is None:
+            return None
         try:
-            arr = np.asarray(contrast_override, dtype=np.float64)
-            if arr.size == n_phi:
-                contrast_result = arr.copy()
-            else:
-                logger.warning(
-                    f"{mismatch_scope} contrast override has %d entries "
-                    "(expected %d); ignoring override",
-                    arr.size,
-                    n_phi,
-                )
-        except (TypeError, ValueError):
-            logger.warning(f"Invalid {invalid_prefix}per-angle contrast override; ignoring")
+            arr = np.asarray(override, dtype=np.float64)
+        except (TypeError, ValueError, OverflowError):
+            logger.warning(f"Invalid {invalid_prefix}per-angle {name} override; ignoring")
+            return None
+        # Consumers need exactly one finite value per angle (a flat vector).
+        if arr.ndim != 1 or not np.all(np.isfinite(arr)):
+            logger.warning(f"Invalid {invalid_prefix}per-angle {name} override; ignoring")
+            return None
+        if arr.size != n_phi:
+            logger.warning(
+                f"{mismatch_scope} {name} override has %d entries (expected %d); ignoring override",
+                arr.size,
+                n_phi,
+            )
+            return None
+        return arr.copy()
 
-    offset_override = per_angle_scaling_initial.get("offset")
-    if offset_override is not None:
-        try:
-            arr = np.asarray(offset_override, dtype=np.float64)
-            if arr.size == n_phi:
-                offset_result = arr.copy()
-            else:
-                logger.warning(
-                    f"{mismatch_scope} offset override has %d entries "
-                    "(expected %d); ignoring override",
-                    arr.size,
-                    n_phi,
-                )
-        except (TypeError, ValueError):
-            logger.warning(f"Invalid {invalid_prefix}per-angle offset override; ignoring")
+    contrast_result = _parse("contrast")
+    offset_result = _parse("offset")
 
     return contrast_result, offset_result
 
@@ -829,6 +822,12 @@ def compute_consistent_per_angle_init(
         q = first_chunk.q
         L = first_chunk.L
         dt = first_chunk.dt
+        from xpcsjax.optimization.nlsq.strategies.residual import (
+            require_configured_instrument_settings,
+        )
+
+        # The scaling estimate is built from the first chunk's values, so the rest must agree.
+        require_configured_instrument_settings(stratified_data, dt, L)
         t1_unique = np.array(
             sorted({t for chunk in stratified_data.chunks for t in chunk.t1.tolist()})
         )
@@ -858,12 +857,12 @@ def compute_consistent_per_angle_init(
 
     # Precompute time-dependent quantities (same for all angles)
     t_values = np.asarray(t1_unique)
-    D_t = calculate_diffusion_coefficient(t_values, D0, alpha, D_offset)
+    D_t = calculate_diffusion_coefficient(t_values, D0, alpha, D_offset, dt)
     D_cumsum = np.asarray(trapezoid_cumsum(D_t))
     wavevector_q_squared_half_dt = 0.5 * (q**2) * dt
 
     if is_laminar_flow:
-        gamma_t = calculate_shear_rate(t_values, gamma_dot_t0, beta, gamma_dot_t_offset)
+        gamma_t = calculate_shear_rate(t_values, gamma_dot_t0, beta, gamma_dot_t_offset, dt)
         gamma_cumsum = np.asarray(trapezoid_cumsum(gamma_t))
         sinc_prefactor = 0.5 / np.pi * q * L * dt
 

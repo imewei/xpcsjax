@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from xpcsjax.config.types import dict_section
+from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import _inverse_normal_matrix, finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import count_residual_rows
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
@@ -58,7 +59,7 @@ def _effective_param_count_for_ooc(
 
     ad_config = anti_degeneracy_config or {}
     per_angle_mode = ad_config.get("per_angle_mode", "auto")
-    threshold = int(ad_config.get("constant_scaling_threshold", 3))
+    threshold = safe_int(ad_config.get("constant_scaling_threshold"), 3)
 
     # Only treat "constant" as frozen-scaling when the caller actually passed
     # a reduced (physics-only) parameter vector. The OOC L-M loop has no
@@ -88,6 +89,7 @@ def fit_with_out_of_core_accumulation(
     fast_chi2_mode: bool = False,
     anti_degeneracy_config: dict | None = None,
     resolved_physical: ResolvedPhysicalParameters | None = None,
+    analysis_mode: Any = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using Out-of-Core Global Accumulation for massive datasets.
 
@@ -271,16 +273,23 @@ def fit_with_out_of_core_accumulation(
 
     # Extract physics constants from data (full homodyne physics)
     q_val = float(data.q)
-    L_val = float(data.L)
-    dt_raw = getattr(data, "dt", cfg_dict.get("dt", None))
-    if dt_raw is None:
-        log.warning(
-            "_fit_with_stratified_least_squares (OOC): dt not found in data or config; "
-            "using dt=0.001 s as fallback."
-        )
-        dt_val = 0.001
-    else:
-        dt_val = float(dt_raw)
+    # dt and the gap L come from the configuration only; a data value is checked, never used.
+    from xpcsjax.config.parameter_registry import AnalysisMode
+    from xpcsjax.optimization.nlsq.core import (
+        _get_physical_param_names,
+        _resolve_dt_for_local_fit,
+        _resolve_gap_for_local_fit,
+    )
+
+    # A direct call may omit the mode. The shear kernel keys on the SIZE of the physical slice
+    # (>= the laminar count means shear), not on the labels, so the same count decides whether
+    # the gap is needed; the config default must not switch it off (L = 0).
+    if analysis_mode is None and len(physical_param_names) >= len(
+        _get_physical_param_names(AnalysisMode.LAMINAR_FLOW)
+    ):
+        analysis_mode = AnalysisMode.LAMINAR_FLOW
+    L_val = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)
+    dt_val = _resolve_dt_for_local_fit(config, getattr(data, "dt", None))
 
     # Extract global unique time arrays for meshgrid construction.
     # IMPORTANT: t1 and t2 must remain separate -- merging them into a single
@@ -310,7 +319,7 @@ def fit_with_out_of_core_accumulation(
         f"Full Physics Setup: n_phi={n_phi}, n_t1={n_t1}, n_t2={n_t2}, "
         f"q={q_val:.4e}, L={L_val:.4e}, dt={dt_val:.4e}"
     )
-    max_iter = (cfg_dict.get("optimization") or {}).get("max_iterations", 50)
+    max_iter = safe_int(dict_section(cfg_dict, "optimization").get("max_iterations"), 50)
 
     # Convergence tolerances (multi-criteria, matching standard NLSQ). Read
     # from the same optimization.nlsq block the sibling stratified_ls.py path
@@ -318,13 +327,11 @@ def fit_with_out_of_core_accumulation(
     # a fit routes to OUT_OF_CORE instead of STANDARD/CHUNKED.
     nlsq_cfg = dict_section(dict_section(cfg_dict, "optimization"), "nlsq")
     # Relative parameter change (per-component max, not norm). `.get(key,
-    # default)` only substitutes when the key is absent — an explicit
-    # `null` in the YAML must be guarded separately or `float(None)` raises.
-    xtol_raw = nlsq_cfg.get("xtol")
-    xtol = 1e-8 if xtol_raw is None else float(xtol_raw)
+    # default)` substitutes only when the key is absent; `safe_float` also maps an
+    # explicit YAML `null` to the default.
+    xtol = safe_float(nlsq_cfg.get("xtol"), 1e-8)
     # Relative cost function change
-    ftol_raw = nlsq_cfg.get("ftol", nlsq_cfg.get("tolerance"))
-    ftol = 1e-8 if ftol_raw is None else float(ftol_raw)
+    ftol = safe_float(nlsq_cfg.get("ftol", nlsq_cfg.get("tolerance")), 1e-8)
     lm_lambda = 0.01  # Initial damping
     rel_change = float("inf")  # Initialize to prevent NameError at loop exit
     cost_change = float("inf")  # Initialize for multi-criteria convergence

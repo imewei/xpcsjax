@@ -8,6 +8,7 @@ Extracted from nlsq_wrapper.py as part of technical debt remediation (Dec 2025).
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import jax.numpy as jnp
@@ -65,7 +66,8 @@ def normalize_x_scale_map(raw_map: Any) -> dict[str, float]:
     Returns
     -------
     dict[str, float]
-        Normalized scaling map with canonical keys.
+        Normalized scaling map with canonical keys; entries that are not finite and
+        strictly positive are dropped.
     """
     if not isinstance(raw_map, dict):
         return {}
@@ -75,10 +77,17 @@ def normalize_x_scale_map(raw_map: Any) -> dict[str, float]:
         if not key:
             continue
         try:
-            normalized[key] = float(raw_value)
-        except (TypeError, ValueError):
+            scale = float(raw_value)
+        except (TypeError, ValueError, OverflowError):
             logger.debug(f"Ignoring malformed x_scale override for {raw_key!r}: {raw_value!r}")
             continue
+        # A scale is a divisor of the step: it must be finite and strictly positive.
+        if not (math.isfinite(scale) and scale > 0.0):
+            logger.warning(
+                "Ignoring x_scale override for %r: %r is not finite and > 0", raw_key, raw_value
+            )
+            continue
+        normalized[key] = scale
     return normalized
 
 

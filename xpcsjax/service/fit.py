@@ -132,7 +132,12 @@ def apply_overrides(config_manager: ConfigManager, overrides: FitOverrides) -> N
     if overrides.verbose or overrides.quiet:
         # 0 = silent, 1 = default, 2 = chatty; quiet wins.
         v = 0 if overrides.quiet else (2 if overrides.verbose else 1)
+        # The flat key is what the heterodyne parser reads; the homodyne parser reads
+        # ``progress.verbose`` / ``progress.enable``, so quiet must reach both.
         _set_nested(cfg, (*_NLSQ_SECTION, "verbose"), v)
+        _set_nested(cfg, (*_NLSQ_SECTION, "progress", "verbose"), v)
+        if v == 0:
+            _set_nested(cfg, (*_NLSQ_SECTION, "progress", "enable"), False)
 
 
 def run_fit(

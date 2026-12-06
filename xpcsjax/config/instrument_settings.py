@@ -110,6 +110,14 @@ class InstrumentSettingsError(ValueError):
             "Instrument settings must come from the configuration — " + " | ".join(parts)
         )
 
+    def __reduce__(self) -> tuple[type[InstrumentSettingsError], tuple[Any, ...]]:
+        """Rebuild from the three fields, not from ``args`` (which holds only the message).
+
+        The default would pass the message as ``missing``, so an error raised in a worker
+        process reached the parent with a garbled message.
+        """
+        return (type(self), (self.missing, self.invalid, self.structural))
+
 
 def _as_mapping(config: Any) -> Mapping[str, Any]:
     inner = getattr(config, "config", config)
@@ -184,7 +192,11 @@ def instrument_problems(
         if _blank(v):
             missing.append(key)
             return None
-        if not _is_number(v) or not math.isfinite(v) or (positive and v <= 0):
+        try:
+            ok = _is_number(v) and math.isfinite(v) and not (positive and v <= 0)
+        except OverflowError:  # an int too large for a float is not a usable setting
+            ok = False
+        if not ok:
             invalid.append(f"{key}={v!r} must be a finite number > 0")
             return None
         return float(v)

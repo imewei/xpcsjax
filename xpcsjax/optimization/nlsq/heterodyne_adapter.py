@@ -6,6 +6,7 @@ JAX x64 mode before JAX is initialised.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ except ImportError:
 
 import jax.numpy as jnp
 
+from xpcsjax.optimization.nlsq.fallback_chain import is_allocation_failure
 from xpcsjax.optimization.nlsq.gradient_monitor import _get_debug_curvefit_callback
 from xpcsjax.optimization.nlsq.heterodyne_adapter_base import NLSQAdapterBase
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
@@ -37,7 +39,7 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_failed_result,
     build_result_from_nlsq,
 )
-from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
+from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -122,13 +124,19 @@ def get_or_create_fitter(
         Contrast/offset scaling mode (e.g. ``"auto"``, ``"individual"``).
     callable_scope : object, optional
         Residual/model callable that must not share a stateful fitter with
-        different residual closures.
+        different residual closures. A per-fit closure is ephemeral and usually captures
+        the whole dataset, so a scoped request gets a fresh, uncached fitter: caching it
+        would keep every finished dataset alive (up to ``_MODEL_CACHE_MAX_SIZE`` of them)
+        for a key nothing can ever hit again.
 
     Returns
     -------
     tuple of (object, bool)
         The ``CurveFit`` fitter and whether it was a cache hit.
     """
+    if callable_scope is not None:
+        return CurveFit(flength=int(n_data)), False
+
     key = ModelCacheKey(
         n_data=n_data,
         n_params=n_params,
@@ -225,6 +233,23 @@ def _assess_convergence(
         return False, "Optimizer made no progress from initial values", "no_progress"
 
     return True, "Optimization converged", "tolerance"
+
+
+def _with_backend_outcome(
+    base: NLSQResult, success: bool, message: str, reason: str
+) -> tuple[bool, str, str]:
+    """Keep a backend-declared failure that the heuristics alone would have accepted.
+
+    ``_assess_convergence`` only looks at the vector and chi-squared, so a solver that
+    reports ``success=False`` (for example status 0: evaluation budget exhausted) would
+    otherwise be relabelled as converged. Non-finite or poor-fit verdicts already say
+    failure and are kept as they are.
+    """
+    meta = base.metadata or {}
+    if meta.get("success") is not False or reason not in ("tolerance", "no_progress"):
+        return success, message, reason
+    backend_message = str(meta.get("message") or "Backend reported failure")
+    return False, backend_message, "max_iter" if meta.get("status") == 0 else "failed"
 
 
 def _run_curve_fit(
@@ -560,6 +585,7 @@ class NLSQAdapter(NLSQAdapterBase):
                 initial_params=initial_params,
                 reduced_chi2=result.reduced_chi_squared,
             )
+            success, message, reason = _with_backend_outcome(result, success, message, reason)
             if not success:
                 logger.warning("NLSQAdapter convergence check failed: %s", message)
                 # Return a corrected result with success=False
@@ -689,6 +715,7 @@ class NLSQAdapter(NLSQAdapterBase):
                 initial_params=initial_params,
                 reduced_chi2=reduced_chi2,
             )
+            success, message, reason = _with_backend_outcome(base, success, message, reason)
             if not success:
                 logger.warning("fit_jax convergence check failed: %s", message)
 
@@ -858,8 +885,12 @@ class NLSQWrapper(NLSQAdapterBase):
         ydata = np.zeros(n_data, dtype=np.float64)
 
         # jnp.array required: nlsq calls func(xdata, *args) inside @jit.
+        # ``x`` carries the original row ids, so a tier that evaluates in chunks (STREAMING,
+        # LARGE) gets back exactly the rows it asked for. Each call still computes the full
+        # residual vector, the same cost as ``StreamingExecutor.jax_residual``.
         def _wrapped(x: np.ndarray, *params: Any) -> Any:
-            return residual_fn(jnp.array(params, dtype=jnp.float64))  # type: ignore[arg-type]
+            full = residual_fn(jnp.array(params, dtype=jnp.float64))  # type: ignore[arg-type]
+            return jnp.asarray(full)[jnp.asarray(x).astype(jnp.result_type(int))]
 
         method = config.method
         if method == "dogbox":
@@ -888,22 +919,33 @@ class NLSQWrapper(NLSQAdapterBase):
         # discarding them in favor of the raw, un-fitted initial_params.
         last_poor_result: NLSQResult | None = None
         for tier in tiers:
-            result = self._try_tier(
-                tier=tier,
-                wrapped_fn=_wrapped,
-                xdata=xdata,
-                ydata=ydata,
-                initial_params=initial_params,
-                bounds=(lower_bounds, upper_bounds),
-                n_data=n_data,
-                n_params=n_params,
-                method=method,
-                loss=loss,
-                config=config,
-                start_time=start_time,
-            )
+            try:
+                result = self._try_tier(
+                    tier=tier,
+                    wrapped_fn=_wrapped,
+                    xdata=xdata,
+                    ydata=ydata,
+                    initial_params=initial_params,
+                    bounds=(lower_bounds, upper_bounds),
+                    n_data=n_data,
+                    n_params=n_params,
+                    method=method,
+                    loss=loss,
+                    config=config,
+                    start_time=start_time,
+                )
+            except Exception as exc:
+                if not is_allocation_failure(exc):
+                    raise
+                # No denser tier is tried; the wrapper still reports a failed result.
+                logger.error("NLSQWrapper: tier %s ran out of memory: %s", tier.value, exc)
+                last_exc = RuntimeError(f"Tier {tier.value} ran out of memory: {exc}")
+                break
             if result is not None:
                 if result.success:
+                    return result
+                if is_budget_stop(result):
+                    # Finite evaluation-budget stop: another tier would get the same budget.
                     return result
                 if last_poor_result is None:
                     last_poor_result = result
@@ -982,22 +1024,33 @@ class NLSQWrapper(NLSQAdapterBase):
         """
         last_poor_result: NLSQResult | None = None
         lower_bounds, upper_bounds = bounds
+        # Not a module-level import: recovery imports this package's solvers.
+        from xpcsjax.optimization.nlsq.recovery import NLSQInternalsError, capture_dropped_chunks
+
         for attempt in range(self._max_retries):
             try:
-                raw_result = self._call_tier(
-                    tier=tier,
-                    wrapped_fn=wrapped_fn,
-                    xdata=xdata,
-                    ydata=ydata,
-                    p0=initial_params,
-                    lower_bounds=lower_bounds,
-                    upper_bounds=upper_bounds,
-                    n_data=n_data,
-                    n_params=n_params,
-                    method=method,
-                    loss=loss,
-                    config=config,
+                # ``curve_fit_large`` returns a bare ``(popt, pcov)``, so chunks NLSQ left
+                # out are only visible where it finalises the chunked fit.
+                scope: contextlib.AbstractContextManager[list[str]] = (
+                    capture_dropped_chunks()
+                    if tier == NLSQStrategy.LARGE
+                    else contextlib.nullcontext([])
                 )
+                with scope as dropped_chunks:
+                    raw_result = self._call_tier(
+                        tier=tier,
+                        wrapped_fn=wrapped_fn,
+                        xdata=xdata,
+                        ydata=ydata,
+                        p0=initial_params,
+                        lower_bounds=lower_bounds,
+                        upper_bounds=upper_bounds,
+                        n_data=n_data,
+                        n_params=n_params,
+                        method=method,
+                        loss=loss,
+                        config=config,
+                    )
                 wall_time = time.perf_counter() - start_time
                 result = build_result_from_nlsq(
                     nlsq_result=raw_result,
@@ -1007,12 +1060,64 @@ class NLSQWrapper(NLSQAdapterBase):
                     metadata={"strategy": tier.value, "attempt": attempt},
                 )
 
+                if dropped_chunks:
+                    # A fit over the chunks that worked is not this problem's solution:
+                    # never a success or a budget stop, and its covariance and fit
+                    # statistics describe partial data, so none are kept. The cascade
+                    # takes the full-data tier; this stays the answer only if no tier
+                    # does better.
+                    message = f"LARGE tier left out {len(dropped_chunks)} chunk(s): " + "; ".join(
+                        dropped_chunks
+                    )
+                    logger.warning(
+                        "NLSQWrapper: tier %s attempt %d/%d: %s",
+                        tier.value,
+                        attempt + 1,
+                        self._max_retries,
+                        message,
+                    )
+                    last_poor_result = NLSQResult(
+                        parameters=result.parameters,
+                        parameter_names=self._parameter_names,
+                        success=False,
+                        message=message,
+                        convergence_reason="dropped_chunks",
+                        wall_time_seconds=wall_time,
+                        metadata={
+                            **result.metadata,
+                            "dropped_chunks": list(dropped_chunks),
+                            "covariance_is_placeholder": True,  # absent on purpose
+                        },
+                    )
+                    break  # the same chunks fail again; the cascade takes the full-data tier
+
                 # Apply convergence heuristics (same as NLSQAdapter)
                 success, message, reason = _assess_convergence(
                     fitted_params=result.parameters,
                     initial_params=initial_params,
                     reduced_chi2=result.reduced_chi_squared,
                 )
+                success, message, reason = _with_backend_outcome(result, success, message, reason)
+                if reason == "max_iter":
+                    # A finite candidate from an exhausted evaluation budget: retrying the same
+                    # budget on another tier cannot help, so keep it, labelled as not converged.
+                    return NLSQResult(
+                        parameters=result.parameters,
+                        parameter_names=self._parameter_names,
+                        success=False,
+                        message=message,
+                        uncertainties=result.uncertainties,
+                        covariance=result.covariance,
+                        final_cost=result.final_cost,
+                        reduced_chi_squared=result.reduced_chi_squared,
+                        n_iterations=result.n_iterations,
+                        n_function_evals=result.n_function_evals,
+                        convergence_reason=reason,
+                        residuals=result.residuals,
+                        jacobian=result.jacobian,
+                        wall_time_seconds=wall_time,
+                        metadata=result.metadata,
+                    )
                 if not success:
                     # Ran without raising, but the fit itself is poor (non-finite
                     # params / chi2 too high / no progress) -- treat this the
@@ -1056,7 +1161,12 @@ class NLSQWrapper(NLSQAdapterBase):
                 )
                 return result
 
+            except NLSQInternalsError:
+                raise  # incompatible NLSQ internals: neither retried nor escalated
             except Exception as exc:
+                if is_allocation_failure(exc):
+                    # A retry repeats the allocation and every later tier is denser.
+                    raise
                 logger.warning(
                     "NLSQWrapper: tier %s attempt %d/%d failed: %s",
                     tier.value,

@@ -26,7 +26,10 @@ for pkg in (
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hiddenimports += h
 
-a = Analysis(["packaging/launch_gui.py"], datas=datas, binaries=binaries, hiddenimports=hiddenimports)
+# Relative script paths resolve from THIS spec's directory (packaging/), not the cwd.
+a = Analysis(["launch_gui.py"], datas=datas, binaries=binaries, hiddenimports=hiddenimports)
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, name="xpcsjax-gui", console=False)
+# One-dir: the launcher excludes binaries (COLLECT gathers them), otherwise the stand-alone
+# executable would be written to dist/xpcsjax-gui and collide with the dist/xpcsjax-gui/ folder.
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="xpcsjax-gui", console=False)
 coll = COLLECT(exe, a.binaries, a.datas, name="xpcsjax-gui")

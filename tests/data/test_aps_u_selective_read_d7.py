@@ -250,3 +250,53 @@ def test_selective_read_matches_eager_read_with_quality_filtering(tmp_path):
     assert np.array_equal(new_result["wavevector_q_list"], old_result["wavevector_q_list"])
     assert np.array_equal(new_result["phi_angles_list"], old_result["phi_angles_list"])
     assert np.array_equal(new_result["c2_exp"], old_result["c2_exp"])
+
+
+def test_aps_old_missing_matrix_is_rejected_not_shifted(tmp_path):
+    """A19: one matrix gone from C2T_all must not shift later matrices against dqlist/dphilist."""
+    import h5py
+    import pytest
+
+    from xpcsjax.data.xpcs_loader import XPCSDataFormatError
+
+    source = tmp_path / "aps-old.h5"
+    _write_multi_bin_aps_old_file(source, n_q=1, n_phi=6)
+    with h5py.File(source, "r+") as hdf:
+        group = hdf["exchange/C2T_all"]
+        for i in range(1, 7):
+            group.move(str(i), f"g2_{i:05d}")  # the real, zero-padded key format
+        del group["g2_00002"]
+    loader = _bare_loader(
+        {"data_filtering": {"enabled": True, "phi_range": {"min": 60.0, "max": 80.0}}}
+    )
+    with pytest.raises(XPCSDataFormatError, match="paired by position"):
+        loader._load_aps_old_format(str(source))
+
+
+def test_aps_old_q_band_is_not_widened_across_separated_q_rings(tmp_path):
+    """A09: a band with fewer than 5 rows used to be padded with the nearest ten rows."""
+    source = tmp_path / "three-rings.h5"
+    _write_multi_bin_aps_old_file(source, n_q=3, n_phi=2)
+    loader = _bare_loader({"q_tolerance_fraction": 0.1})
+    data = loader._load_aps_old_format(str(source))
+    np.testing.assert_allclose(data["wavevector_q_list"], [0.005, 0.005])
+    assert data["c2_exp"].shape[0] == 2
+
+
+def test_aps_old_invalid_q_tolerance_is_a_format_error_not_an_empty_reduction(tmp_path):
+    import pytest
+
+    from xpcsjax.data.xpcs_loader import XPCSDataFormatError
+
+    source = tmp_path / "rings.h5"
+    _write_multi_bin_aps_old_file(source, n_q=3, n_phi=2)
+    for bad in (-0.1, float("nan"), float("inf"), "x", True):
+        with pytest.raises(XPCSDataFormatError, match="q band"):
+            _bare_loader({"q_tolerance_fraction": bad})._load_aps_old_format(str(source))
+
+
+def test_aps_old_zero_q_tolerance_is_an_exact_band(tmp_path):
+    source = tmp_path / "rings.h5"
+    _write_multi_bin_aps_old_file(source, n_q=3, n_phi=2)
+    data = _bare_loader({"q_tolerance_fraction": 0})._load_aps_old_format(str(source))
+    np.testing.assert_allclose(data["wavevector_q_list"], [0.005, 0.005])

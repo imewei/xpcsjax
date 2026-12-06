@@ -138,7 +138,7 @@ def _compute_g1_diffusion_meshgrid(
         # the `else` branch's fine dt-spaced discretization far more closely
         # than the 2-point estimate while staying JIT-static-shape safe.
         t_sub = jnp.linspace(time_array[0], t2_col[0], _DEGENERATE_SUBSTEPS)
-        D_sub = _calculate_diffusion_coefficient_impl_jax(t_sub, D0, alpha, D_offset)
+        D_sub = _calculate_diffusion_coefficient_impl_jax(t_sub, D0, alpha, D_offset, dt)
         integral_seconds = jnp.sum(0.5 * (D_sub[:-1] + D_sub[1:]) * jnp.diff(t_sub))
         # _create_time_integral_matrix_impl_jax (the `else` branch below)
         # returns its matrix in integration-step units, with the single `dt`
@@ -149,7 +149,7 @@ def _compute_g1_diffusion_meshgrid(
         D_integral = jnp.sqrt(integral**2 + 1e-12).reshape(1, 1)
     else:
         # Calculate D(t) at each time point (time_array already in seconds)
-        D_t = _calculate_diffusion_coefficient_impl_jax(time_array, D0, alpha, D_offset)
+        D_t = _calculate_diffusion_coefficient_impl_jax(time_array, D0, alpha, D_offset, dt)
 
         # Create diffusion integral matrix using cumulative sums
         # This gives matrix[i,j] = |cumsum[i] - cumsum[j]| ≈ |∫D(t)dt from i to j|
@@ -268,7 +268,7 @@ def _compute_g1_shear_meshgrid(
         # 2-point trapezoid is only accurate for a short lag, so sub-sample
         # the span at a fixed number of interior points instead.
         t_sub = jnp.linspace(time_array[0], t2_col[0], _DEGENERATE_SUBSTEPS)
-        gamma_sub = _calculate_shear_rate_impl_jax(t_sub, gamma_dot_0, beta, gamma_dot_offset)
+        gamma_sub = _calculate_shear_rate_impl_jax(t_sub, gamma_dot_0, beta, gamma_dot_offset, dt)
         integral_seconds = jnp.sum(0.5 * (gamma_sub[:-1] + gamma_sub[1:]) * jnp.diff(t_sub))
         # Divide by dt so this branch's units match
         # _create_time_integral_matrix_impl_jax's integration-step units
@@ -282,6 +282,7 @@ def _compute_g1_shear_meshgrid(
             gamma_dot_0,
             beta,
             gamma_dot_offset,
+            dt,
         )
 
         # Create shear integral matrix using cumulative sums

@@ -159,3 +159,87 @@ def test_duplicate_enqueue_is_ignored(qtbot, tmp_path):
     q.enqueue("r1", "a.yaml", str(tmp_path))
     q.enqueue("r1", "a.yaml", str(tmp_path))  # duplicate run_id -> ignored
     assert q.active_count() == 1 and q.pending_count() == 0
+
+
+class _SlowStop:
+    """FakeHandle whose cancel() leaves the worker running until the test calls reap()."""
+
+    @staticmethod
+    def factory():
+        from tests.gui.ipc_fakes import FakeHandle
+
+        class SlowStop(FakeHandle):
+            def cancel(self):
+                self.cancel_calls += 1
+
+            def reap(self):
+                self._alive = False
+                self.reaped.emit()
+
+        return SlowStop
+
+
+def test_cancel_sweeps_artifacts_written_before_the_worker_is_reaped(qtbot, tmp_path):
+    from xpcsjax.gui.controllers.fit_queue import FitQueueController
+
+    run_dir = tmp_path / "r1"
+    run_dir.mkdir()
+    q = FitQueueController(handle_factory=_SlowStop.factory())
+    q.enqueue("r1", "a.yaml", str(run_dir))
+    worker = q._handles["r1"]
+    q.cancel("r1")
+    assert not run_dir.exists()  # immediate, non-blocking cleanup is unchanged
+    assert q.active_count() == 0  # slot released before the worker is gone
+    run_dir.mkdir()
+    (run_dir / "late-result.json").write_text("partial")
+    worker.reap()
+    assert not run_dir.exists()
+
+
+def test_run_id_cannot_restart_until_its_cancelled_worker_is_reaped(qtbot, tmp_path):
+    from xpcsjax.gui.controllers.fit_queue import FitQueueController
+
+    run_dir = tmp_path / "r1"
+    q = FitQueueController(handle_factory=_SlowStop.factory())
+    q.enqueue("r1", "a.yaml", str(run_dir))
+    old_worker = q._handles["r1"]
+    q.cancel("r1")
+    q.enqueue("r1", "a.yaml", str(run_dir))  # same id while the old worker may still write
+    assert q.active_count() == 0 and q.pending_count() == 0
+    # other ids are not blocked: the slot was released immediately
+    q.enqueue("r2", "b.yaml", str(tmp_path / "r2"))
+    assert q.active_count() == 1
+    run_dir.mkdir()
+    (run_dir / "late.json").write_text("x")
+    old_worker.reap()
+    assert not run_dir.exists()
+    q.enqueue("r1", "a.yaml", str(run_dir))  # allowed again once reaped
+    assert q.pending_count() == 1  # accepted (queued behind r2 on the single slot)
+
+
+def test_late_cleanup_still_refuses_a_shared_non_per_run_directory(qtbot, tmp_path):
+    from xpcsjax.gui.controllers.fit_queue import FitQueueController
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    q = FitQueueController(handle_factory=_SlowStop.factory())
+    q.enqueue("r1", "a.yaml", str(shared))  # name != run id
+    worker = q._handles["r1"]
+    q.cancel("r1")
+    (shared / "keep.txt").write_text("x")
+    worker.reap()
+    assert (shared / "keep.txt").exists()
+
+
+def test_shutdown_sweeps_a_cancelling_run_that_will_never_be_reaped(qtbot, tmp_path):
+    from xpcsjax.gui.controllers.fit_queue import FitQueueController
+
+    run_dir = tmp_path / "r1"
+    run_dir.mkdir()
+    q = FitQueueController(handle_factory=_SlowStop.factory())
+    q.enqueue("r1", "a.yaml", str(run_dir))
+    q.cancel("r1")
+    run_dir.mkdir()  # the still-winding-down worker recreates its output
+    (run_dir / "late.json").write_text("partial")
+    q.shutdown()  # app quits before the reap timer; neither blocking path emits `reaped`
+    assert not run_dir.exists()

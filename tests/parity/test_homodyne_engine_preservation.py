@@ -485,10 +485,18 @@ def test_laminar_flow_end_to_end_golden():
     assert flags["shear_weighting"] == str(golden["flag_shear_weighting"])
     assert has_gradient_monitor == bool(golden["has_gradient_monitor"])
 
-    # --- exact: strategy / tier / status ---
+    # --- exact: strategy / tier ---
     assert strategy == str(golden["strategy"])
-    assert convergence_status == str(golden["convergence_status"])
-    assert quality_flag == str(golden["quality_flag"])
+    # Convergence status and quality flag are outcomes of a non-convex 8-point fit, so which
+    # side of the stopping criterion it lands on depends on the platform (macOS/Windows CI
+    # report max_iter where Linux reports converged). Same gate as the params/objective.
+    # Portable on every platform: the fit must stop by convergence or the iteration cap and
+    # carry a quality flag, so a "failed" solve or a missing flag cannot pass the default run.
+    assert convergence_status in {"converged", "max_iter"}
+    assert quality_flag not in {"", "unknown"}
+    if _RUN_ENGINE_PARITY:
+        assert convergence_status == str(golden["convergence_status"])
+        assert quality_flag == str(golden["quality_flag"])
 
 
 def test_explicit_individual_pins_layout_and_stays_bit_identical():

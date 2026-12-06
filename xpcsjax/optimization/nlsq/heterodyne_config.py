@@ -11,11 +11,13 @@ fitting of heterodyne XPCS correlation functions:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.config.types import coerce_finite_float
+from xpcsjax.optimization.nlsq.config import safe_positive_int
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -24,7 +26,7 @@ logger = get_logger(__name__)
 # Per-angle scaling vocabularies. ``PerAngleMode`` is what a user/config may set;
 # ``ResolvedPerAngleMode`` is the canonical token ``_resolve_effective_mode``
 # dispatches on after applying the auto/threshold rules.
-PerAngleMode = Literal["individual", "auto", "constant"]
+PerAngleMode = Literal["individual", "auto", "constant", "averaged"]
 ResolvedPerAngleMode = Literal["constant", "averaged", "individual"]
 
 # ---------------------------------------------------------------------------
@@ -57,7 +59,7 @@ def safe_float(value: Any, default: float) -> float:
         return default
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: int beyond float range
         logger.warning(
             "safe_float: could not convert %r to float, using default %s",
             value,
@@ -138,7 +140,7 @@ def safe_int(value: Any, default: int) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: int(float("inf"))
         logger.warning(
             "safe_int: could not convert %r to int, using default %s",
             value,
@@ -353,7 +355,7 @@ class StratificationConfig:
             # fall back to the dataclass default on None, and safe_bool
             # additionally parses common falsy strings ("false"/"no"/"off")
             # correctly instead of Python's truthy-coercing bare bool().
-            target_chunk_size=safe_int(strat.get("target_chunk_size"), 100_000),
+            target_chunk_size=safe_positive_int(strat.get("target_chunk_size"), 100_000),
             max_imbalance_ratio=safe_float(strat.get("max_imbalance_ratio"), 5.0),
             force_sequential_fallback=safe_bool(
                 strat.get("force_sequential_fallback", False), False
@@ -378,6 +380,17 @@ class StratificationConfig:
 # ---------------------------------------------------------------------------
 
 
+def regularization_strength_error(value: Any) -> str | None:
+    """Return a field error unless ``group_variance_lambda`` is a finite number >= 0 (0 is valid)."""
+    try:
+        if isinstance(value, bool) or not isinstance(value, int | float | np.number):
+            raise ValueError("not numeric")
+        ok = coerce_finite_float(value, context="group_variance_lambda") >= 0.0
+    except (ValueError, OverflowError):
+        ok = False
+    return None if ok else f"group_variance_lambda={value!r} must be a finite number >= 0"
+
+
 @dataclass
 class NLSQConfig:
     """Master configuration for NLSQ fitting of heterodyne XPCS data.
@@ -393,9 +406,8 @@ class NLSQConfig:
     per-angle-reparameterization, hierarchical, regularization, gradient-monitor,
     CMA-ES, hybrid-streaming, and multi-start knobs are grouped inline at their
     declarations. The ``per_angle_mode`` field accepts the user-facing tokens
-    ``{"individual", "auto", "constant"}``; ``"averaged"`` is *not* a user
-    input — it is an
-    internally resolved mode that ``auto`` produces when
+    ``{"individual", "auto", "constant", "averaged"}``; ``auto`` resolves to
+    ``"averaged"`` when
     ``n_phi >= constant_scaling_threshold`` (default 3), falling back to
     ``"individual"`` below that threshold.
 
@@ -493,7 +505,7 @@ class NLSQConfig:
     step_bound : float
         Upper bound on the step norm relative to the trust radius. ``0.0``
         defers to the solver default.
-    per_angle_mode : {"individual", "auto", "constant"}
+    per_angle_mode : {"individual", "auto", "constant", "averaged"}
         Per-angle scaling layout (see Notes).
     constant_scaling_threshold : int
         ``n_phi`` threshold (default 3) at or above which ``auto`` resolves to
@@ -616,7 +628,7 @@ class NLSQConfig:
     # ------------------------------------------------------------------
 
     enable_gradient_monitoring: bool = False
-    gradient_ratio_threshold: float = 100.0
+    gradient_ratio_threshold: float = 0.01  # |grad_physical|/|grad_per_angle| collapse threshold
     gradient_consecutive_triggers: int = 3
 
     # ------------------------------------------------------------------
@@ -790,13 +802,21 @@ class NLSQConfig:
                 f"must be one of {sorted(_VALID_ANALYSIS_MODES)}"
             )
 
-        valid_per_angle_modes = ("individual", "auto", "constant")
+        valid_per_angle_modes = get_args(PerAngleMode)
         if self.per_angle_mode not in valid_per_angle_modes:
             errors.append(
                 f"per_angle_mode={self.per_angle_mode!r} is not valid; "
                 f"must be one of {valid_per_angle_modes}"
             )
 
+        # Layer 3 off ("none") never reads the strength, so validate() must not reject it either.
+        lam_error = (
+            None
+            if self.regularization_mode == "none"
+            else regularization_strength_error(self.group_variance_lambda)
+        )
+        if lam_error:
+            errors.append(lam_error)
         valid_regularization_modes = ("none", "tikhonov", "adaptive")
         if self.regularization_mode not in valid_regularization_modes:
             errors.append(

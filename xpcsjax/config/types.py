@@ -5,6 +5,7 @@ Provides type safety and IDE autocomplete for configuration dictionaries.
 """
 
 import math
+import reprlib
 from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
 
@@ -90,15 +91,20 @@ def coerce_finite_float(value: Any, *, context: str) -> float:
     Raises
     ------
     ValueError
-        If ``value`` coerces to ``NaN`` / ``±inf`` (or is not numeric — the
-        underlying ``float()`` raises, preserving the prior failure mode).
+        If ``value`` coerces to ``NaN`` / ``±inf``, is an int beyond float range, or is a
+        string that is not a number.
+    TypeError
+        If ``value`` is not numeric (for example ``None``); the underlying ``float()`` raises.
     """
     if isinstance(value, bool):
         # bool is an int subclass -- float(True)/float(False) silently coerce
         # to 1.0/0.0, both finite, so a stray YAML boolean (e.g. a typo'd
         # `max: true`) would pass this check instead of being rejected.
         raise ValueError(f"{context}: boolean {value!r} is not a valid configuration number")
-    coerced = float(value)
+    try:
+        coerced = float(value)
+    except OverflowError as exc:  # an int beyond float range is not a usable number either
+        raise ValueError(f"{context}: {reprlib.repr(value)} is too large for a float") from exc
     if not math.isfinite(coerced):
         raise ValueError(
             f"{context}: non-finite value {value!r} (NaN/±inf is not a valid configuration number)"

@@ -144,7 +144,7 @@ def _static_g1_sq(
     D_offset: float,
 ) -> np.ndarray:
     """Mirror the diffusion-only g1^2 the estimator computes, for self-consistency."""
-    d_t = calculate_diffusion_coefficient(t_unique, D0, alpha, D_offset)
+    d_t = calculate_diffusion_coefficient(t_unique, D0, alpha, D_offset, dt)
     d_cumsum = np.asarray(trapezoid_cumsum(d_t))
     wq = 0.5 * q**2 * dt
     i1 = np.clip(np.searchsorted(t_unique, t1), 0, len(t_unique) - 1)

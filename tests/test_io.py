@@ -377,3 +377,39 @@ class TestSaveNlsqNpzFile:
             with np.load(Path(tmp) / "fitted_data.npz", allow_pickle=False) as npz:
                 assert npz["q"].shape == (1,)
                 assert math.isclose(float(npz["q"][0]), arrays["q"])
+
+
+# --- A44: extended-precision floats and every NumPy complex dtype ---------------------------------
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64, np.longdouble])
+def test_json_safe_all_float_dtypes_round_trip_through_json(dtype):
+    import json
+
+    scalar, array = dtype("1.25"), np.array([1.25, np.nan], dtype=dtype)
+    assert json.loads(json.dumps(json_safe(scalar))) == 1.25
+    assert json.loads(json.dumps(json_safe(array))) == [1.25, None]
+    assert json.loads(json.dumps({"x": scalar, "a": array}, default=json_serializer)) == {
+        "x": 1.25,
+        "a": [1.25, None],
+    }
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128, np.clongdouble])
+def test_json_safe_all_complex_dtypes_use_real_imag_pairs(dtype):
+    import json
+
+    pair = {"real": 1.0, "imag": 2.0}
+    assert json.loads(json.dumps(json_safe(dtype(1 + 2j)))) == pair
+    assert json.loads(json.dumps(json_safe(np.array([1 + 2j], dtype=dtype)))) == [pair]
+    assert json.loads(json.dumps(dtype(1 + 2j), default=json_serializer)) == pair
+
+
+def test_json_safe_complex_nonfinite_parts_become_null():
+    out = json_safe(np.clongdouble(complex(np.inf, np.nan)))
+    assert out == {"real": None, "imag": None}
+
+
+def test_json_safe_array_size_limit_still_applies_to_new_dtypes():
+    with pytest.raises(ValueError):
+        json_safe(np.zeros(_JSON_ARRAY_SIZE_LIMIT + 1, dtype=np.longdouble))

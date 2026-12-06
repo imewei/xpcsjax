@@ -35,17 +35,16 @@ import numpy as np
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+from xpcsjax.optimization.nlsq.config import safe_positive_int
 from xpcsjax.optimization.nlsq.data_prep import same_time_axis
-from xpcsjax.optimization.nlsq.memory import (
-    NLSQStrategy,
-    config_memory_fraction,
-    get_adaptive_memory_threshold,
-)
+from xpcsjax.optimization.nlsq.memory import NLSQStrategy, config_memory_fraction
+from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
 from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
+    require_configured_instrument_settings,
 )
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import _n_contributing_rows
 
@@ -130,6 +129,21 @@ def run_stratified_ls_route(
     outcome either returns an :class:`OptimizationResult` or raises.
     """
     import time
+
+    # Every consumer below reads dt and L from the chunks: they must be the configured ones.
+    from xpcsjax.optimization.nlsq.core import (
+        _resolve_dt_for_local_fit,
+        _resolve_gap_for_local_fit,
+    )
+
+    require_configured_instrument_settings(
+        stratified_data,
+        _resolve_dt_for_local_fit(config, None),
+        # Only laminar_flow reads the gap; the static modes' chunks carry whatever the data had.
+        _resolve_gap_for_local_fit(config, None, analysis_mode)
+        if analysis_mode == AnalysisMode.LAMINAR_FLOW
+        else None,
+    )
 
     # The solve models one time axis, read from t1: rows whose t2 holds other times (an
     # upper triangle) would get the wrong model values. Not a ValueError, so the
@@ -252,7 +266,7 @@ def run_stratified_ls_route(
 
     n_angles_check = len(np.unique(stratified_data.phi_flat))
     if per_angle_scaling and config is not None and hasattr(config, "config"):
-        nlsq_cfg = (config.config.get("optimization") or {}).get("nlsq") or {}
+        nlsq_cfg = extract_nlsq_settings(config.config)
         ad_cfg = dict_section(nlsq_cfg, "anti_degeneracy")
         # Static-pinned resolver owner (spec Seam 1): same numeric outcome
         # as the former inline auto/constant ladder for laminar, but static
@@ -355,38 +369,14 @@ def run_stratified_ls_route(
     use_streaming_mode = False
     use_hybrid_streaming = False
 
-    # Compute adaptive memory threshold
-    # Default: 75% of total system memory instead of fixed 16 GB
-    memory_fraction: float | None = None  # Will use default or env var
-    memory_threshold_gb: float | None = None  # Will be computed adaptively
-
+    # Memory routing was decided above by ``select_nlsq_strategy`` (``memory_fraction``).
     if config is not None and hasattr(config, "config"):
         strat_config = dict_section(dict_section(config.config, "optimization"), "stratification")
-        target_chunk_size = strat_config.get("target_chunk_size", 100_000)
+        target_chunk_size = safe_positive_int(strat_config.get("target_chunk_size"), 100_000)
 
         # Extract streaming configuration
-        nlsq_config = (config.config.get("optimization") or {}).get("nlsq") or {}
+        nlsq_config = extract_nlsq_settings(config.config)
         hybrid_streaming_config = nlsq_config.get("hybrid_streaming", {})
-
-        # Support for explicit memory_threshold_gb (backwards compatible)
-        # or memory_fraction (new adaptive approach)
-        if "memory_threshold_gb" in nlsq_config:
-            memory_threshold_gb = nlsq_config["memory_threshold_gb"]
-        memory_fraction = config_memory_fraction(config)
-
-    # Compute adaptive threshold if not explicitly set
-    if memory_threshold_gb is None:
-        memory_threshold_gb, threshold_info = get_adaptive_memory_threshold(
-            memory_fraction=memory_fraction
-        )
-        logger.debug(
-            f"Using adaptive memory threshold: {memory_threshold_gb:.1f} GB "
-            f"(fraction={threshold_info['memory_fraction']}, "
-            f"total={threshold_info['total_memory_gb']:.1f} GB, "
-            f"source={threshold_info['source']})"
-        )
-    else:
-        logger.debug(f"Using explicit memory threshold from config: {memory_threshold_gb:.1f} GB")
 
     # Check for hybrid streaming mode (preferred for large datasets)
     if hybrid_streaming_config is not None:
@@ -395,7 +385,7 @@ def run_stratified_ls_route(
     # Check for forced streaming mode from config
     # Also set from strategy_recheck if it returned HYBRID_STREAMING
     if config is not None and hasattr(config, "config"):
-        nlsq_config = (config.config.get("optimization") or {}).get("nlsq") or {}
+        nlsq_config = extract_nlsq_settings(config.config)
         use_streaming_mode = nlsq_config.get("use_streaming", False)
 
     # Set streaming mode if strategy_recheck returned HYBRID_STREAMING (extreme scale)
@@ -608,7 +598,7 @@ def run_stratified_ls_route(
     nlsq_config_dict = None
     anti_degeneracy_config = None
     if config is not None and hasattr(config, "config"):
-        nlsq_config_dict = (config.config.get("optimization") or {}).get("nlsq") or {}
+        nlsq_config_dict = extract_nlsq_settings(config.config)
         anti_degeneracy_config = nlsq_config_dict.get("anti_degeneracy", {})
         if anti_degeneracy_config:
             logger.info(

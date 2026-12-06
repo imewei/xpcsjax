@@ -10,6 +10,8 @@ after burning the time of the first attempt. ``ValueError``/``RuntimeError``/
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -30,11 +32,13 @@ class _FakeStratifiedData:
         self.g2_flat = np.zeros(n_phi * n_per_angle)
         # The route refuses rows whose t1 and t2 hold different times.
         self.t1_flat = self.t2_flat = np.tile(np.arange(n_per_angle, dtype=float), n_phi)
+        self.dt = 0.1  # the configured dt; the route refuses rows built from another
 
 
 class _FakeConfig:
     def __init__(self) -> None:
-        self.config: dict = {}
+        # dt is loaded from the configuration; the fit has no default for it
+        self.config: dict = {"analyzer_parameters": {"dt": 0.1}}
 
 
 def _force_standard(monkeypatch) -> None:
@@ -60,7 +64,7 @@ def _make_wrapper_and_fit_kwargs(monkeypatch, n_phi=5, n_physical=3):
     lower = np.full(n_physical + 2, -1.0)
     upper = np.full(n_physical + 2, 1.0)
     return dict(
-        data=object(),
+        data=SimpleNamespace(),  # the fit sets dt and L from the config on a copy
         config=_FakeConfig(),
         initial_params=initial_params,
         bounds=(lower, upper),

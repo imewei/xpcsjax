@@ -27,6 +27,7 @@ from xpcsjax.cli.config_template import (
     show_template,
     validate_config_file,
 )
+from xpcsjax.io.json_utils import atomic_write_text
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -218,8 +219,15 @@ def main() -> None:
         import yaml
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(config, f, default_flow_style=False, sort_keys=False)
+        try:
+            atomic_write_text(
+                output_path,
+                yaml.safe_dump(config, default_flow_style=False, sort_keys=False),
+                overwrite=args.overwrite,
+            )
+        except FileExistsError:
+            print(f"Error: File exists: {output_path}. Use --overwrite to replace.")
+            raise SystemExit(1) from None
         print(f"Created: {output_path}")
         return
 

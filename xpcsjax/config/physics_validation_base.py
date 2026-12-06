@@ -57,6 +57,8 @@ def is_non_finite(value: float) -> bool:
     """
     try:
         return not math.isfinite(value)
+    except OverflowError:  # an int beyond float range is not a usable finite value
+        return True
     except (TypeError, ValueError):
         return False
 
@@ -85,7 +87,11 @@ class PhysicsViolation:
 
     def format(self) -> str:
         """Render the violation as a single human-readable line."""
-        return f"{self.param} = {self.value:.3e}: {self.message} [{self.severity}]"
+        try:
+            shown = f"{self.value:.3e}"
+        except OverflowError:  # int beyond float range
+            shown = "<integer beyond float range>"
+        return f"{self.param} = {shown}: {self.message} [{self.severity}]"
 
 
 @dataclass(frozen=True)

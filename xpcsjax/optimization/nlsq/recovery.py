@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import re
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -20,10 +21,19 @@ from typing import Any
 import numpy as np
 
 from xpcsjax.optimization.nlsq.covariance import _rho
-from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
+from xpcsjax.optimization.nlsq.fallback_chain import (
+    OptimizationStrategy,
+    apply_backend_outcome,
+    is_allocation_failure,
+    is_backend_budget_stop,
+    solver_progress_options,
+)
 from xpcsjax.utils.logging import get_logger, log_exception
 
 logger = get_logger(__name__)
+
+# Whole words only: "inf" is also inside "infer", "information", "influence"; "nan" inside "finance".
+_NON_FINITE_TOKEN = re.compile(r"\b(?:nans?|infs?|infinit(?:e|y|ies))\b")
 
 
 def safe_uncertainties_from_pcov(pcov: np.ndarray, n_params: int) -> np.ndarray:
@@ -174,6 +184,7 @@ def execute_with_recovery(
     callback: Callable | None = None,
     convergence: dict[str, float] | None = None,
     sigma: np.ndarray | None = None,
+    progress: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict, list[str], str]:
     """Execute optimization with automatic error recovery (T022-T024).
 
@@ -285,6 +296,8 @@ def execute_with_recovery(
         OptimizationStrategy.STREAMING,
     ]
 
+    # User progress controls (``optimization.nlsq.progress``); None keeps the defaults.
+    _solver_verbose, show_progress = solver_progress_options(progress, 2, show_progress)
     for attempt in range(max_retries):
         try:
             log.info(
@@ -328,7 +341,7 @@ def execute_with_recovery(
                         bounds=bounds,
                         loss=loss_name,
                         x_scale=x_scale_large,
-                        verbose=2,
+                        verbose=_solver_verbose,
                         show_progress=show_progress,
                         stability="auto",
                         **_tol_kwargs,
@@ -368,7 +381,7 @@ def execute_with_recovery(
                     bounds=bounds,
                     loss=loss_name,
                     x_scale=x_scale_array,
-                    verbose=2,
+                    verbose=_solver_verbose,
                     stability="auto",
                     rescale_data=False,
                     **_tol_kwargs,
@@ -410,6 +423,20 @@ def execute_with_recovery(
                     log.warning("   Affected parameters were likely NOT optimized by NLSQ.")
                 log.info("=" * 80)
 
+            # A backend that stopped on its evaluation budget with a finite candidate and cost is
+            # reported as such (max_iter, never success) even if it stopped before moving: the
+            # stagnation/covariance retries below are for unexplained results, not a budget stop.
+            if is_backend_budget_stop(result) and np.all(np.isfinite(popt)):
+                budget_cost = _objective(popt, result)
+                if np.isfinite(budget_cost):
+                    info["initial_cost"] = info.get("initial_cost", initial_cost)
+                    status = apply_backend_outcome(result, info, "converged")
+                    recovery_actions.append(f"backend_{status}")
+                    log.warning(
+                        f"Backend stopped on its evaluation budget (nfev {info.get('nfev')}); "
+                        f"reporting {status!r} with the current candidate"
+                    )
+                    return popt, pcov, info, recovery_actions, status
             # Validate result
             params_unchanged = np.allclose(popt, current_params, rtol=1e-10)
             identity_covariance = np.allclose(pcov, np.eye(len(popt)), rtol=1e-10)
@@ -486,8 +513,18 @@ def execute_with_recovery(
             # Success!
             # Always "converged": the retry history lives in recovery_actions, and
             # any other string is read as a failure by OptimizationResult.success.
-            log.info(f"Optimization converged on attempt {attempt + 1}")
-            return popt, pcov, info, recovery_actions, "converged"
+            # A backend that declared failure (e.g. evaluation budget exhausted) is never
+            # reported converged; tuple-only results carry no metadata and keep the heuristic.
+            status = apply_backend_outcome(result, info, "converged")
+            if status == "converged":
+                log.info(f"Optimization converged on attempt {attempt + 1}")
+            else:
+                log.warning(
+                    f"Backend reported success=False (status {getattr(result, 'status', '?')}, "
+                    f"nfev {info.get('nfev')}); reporting {status!r}"
+                )
+                recovery_actions.append(f"backend_{status}")
+            return popt, pcov, info, recovery_actions, status
 
         except (
             ValueError,
@@ -538,6 +575,10 @@ def execute_with_recovery(
                     error_msg += f"  - {suggestion}\n"
 
                 log.error(error_msg)
+                if isinstance(e, MemoryError):
+                    # Retrying the same allocation cannot help, and a RuntimeError would be
+                    # read by callers as a failure to escalate to a denser strategy.
+                    raise
                 raise RuntimeError(error_msg) from e
 
             if attempt < max_retries - 1:
@@ -612,7 +653,9 @@ def diagnose_error(
         "recovery_strategy": {},
     }
 
-    if "resource_exhausted" in error_str or "out of memory" in error_str:
+    # A typed allocation failure (NumPy's ``Unable to allocate ...`` is a MemoryError subclass
+    # with no "out of memory" text) is the same condition as the text heuristic below.
+    if is_allocation_failure(error):
         diagnostic["error_type"] = "out_of_memory"
         diagnostic["suggestions"] = [
             "Dataset too large for available CPU memory",
@@ -704,7 +747,7 @@ def diagnose_error(
             "new_params": new_params,
         }
 
-    elif "nan" in error_str or "inf" in error_str or "not finite" in error_str:
+    elif _NON_FINITE_TOKEN.search(error_str) or "not finite" in error_str:
         diagnostic["error_type"] = "numerical_instability"
         diagnostic["suggestions"] = [
             "Check for extreme parameter values",

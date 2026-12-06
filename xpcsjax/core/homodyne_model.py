@@ -28,6 +28,8 @@ Examples
 >>> plot_simulated_data(c2, phi_angles, output_dir="./results")
 """
 
+import logging
+
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
@@ -126,13 +128,22 @@ class HomodyneModel:
             Homodyne configuration dictionary with structure::
 
                 {
+                    'analysis_mode': str,
                     'analyzer_parameters': {
-                        'temporal': {'dt': float, 'start_frame': int, 'end_frame': int},
+                        'dt': float,            # seconds, > 0
+                        'start_frame': int,     # 1-indexed, >= 1
+                        'end_frame': int,       # inclusive, concrete (-1 is rejected)
+                        'frame_step': 1,        # the only supported value
+                        'time_unit': "seconds",  # the only supported value
                         'scattering': {'wavevector_q': float},
-                        'geometry': {'stator_rotor_gap': float}
+                        'geometry': {'stator_rotor_gap': float}  # laminar_flow only
                     },
                     'analysis_settings': {...}  # Optional
                 }
+
+            ``dt``, the frame window and ``wavevector_q`` must be supplied explicitly
+            (see :mod:`xpcsjax.config.instrument_settings`); nested ``temporal`` blocks
+            and other old locations are rejected.
 
             The analysis mode is derived from ``analysis_settings``
             (``static_mode`` / ``isotropic_mode``) when present, otherwise from
@@ -141,12 +152,12 @@ class HomodyneModel:
 
         Raises
         ------
-        KeyError
-            If a required ``analyzer_parameters`` key is missing.
-        ValueError
-            If ``end_frame`` is still the ``-1`` sentinel (it must be resolved
-            to a concrete frame index by :class:`XPCSDataLoader` before
-            constructing the model).
+        xpcsjax.config.instrument_settings.InstrumentSettingsError
+            If ``dt``, the frame window or ``wavevector_q`` (and the gap for
+            ``laminar_flow``) is missing, in an old location, or invalid. This
+            includes ``end_frame=-1``: the sentinel is not accepted, so the frame
+            count must be resolved (for example from the loaded data) before
+            constructing the model.
         """
         logger.info("Initializing HomodyneModel with hybrid architecture")
 
@@ -263,13 +274,15 @@ class HomodyneModel:
             self.dt,  # Time step from experimental configuration
         )
 
-        logger.debug(
-            f"Computed C2 for {len(phi_angles)} angles, "
-            f"shape: {result.shape}, "
-            f"range: [{float(np.nanmin(result)):.4f}, {float(np.nanmax(result)):.4f}]",
-        )
-
-        return np.array(result)
+        c2 = np.array(result)  # materialize on the host once
+        if logger.isEnabledFor(logging.DEBUG):
+            # The range is only informative; an empty batch or all-NaN surface has none.
+            finite = c2[np.isfinite(c2)]
+            span = f"[{finite.min():.4f}, {finite.max():.4f}]" if finite.size else "n/a"
+            logger.debug(
+                f"Computed C2 for {len(phi_angles)} angles, shape: {c2.shape}, range: {span}"
+            )
+        return c2
 
     def compute_c2_single_angle(
         self,

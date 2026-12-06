@@ -7,6 +7,7 @@ and other complex objects.
 import datetime
 import math
 import os
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,47 @@ def sibling_tmp_path(path: Path) -> Path:
     """
     path = Path(path)
     return path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+
+
+def atomic_write_text(path: Path, text: str, *, overwrite: bool = True) -> None:
+    """Publish ``text`` at ``path`` through a sibling temp file, never leaving a partial file.
+
+    With ``overwrite=True`` the temp file replaces ``path`` via ``os.replace``; an existing
+    file keeps its permission bits and a symlink at ``path`` is followed (its target is
+    replaced, the link kept). With ``overwrite=False`` the temp file is hard-linked into
+    place, which fails with ``FileExistsError`` if another writer created ``path`` first, so a
+    concurrent creator is never overwritten. Where hard links are unsupported the file is
+    instead created exclusively (``open(..., "x")``): a caught write failure removes the
+    partial file, but that path cannot publish atomically (a reader may see the file while it
+    is being written, and a crash mid-write leaves it partial). A failed write leaves any
+    existing file untouched and no temp file behind.
+    """
+    target = Path(os.path.realpath(path))
+    tmp = sibling_tmp_path(target)
+    try:
+        with open(tmp, "x", encoding="utf-8") as handle:
+            handle.write(text)
+        if overwrite:
+            if target.exists():
+                shutil.copymode(target, tmp)
+            os.replace(tmp, target)
+            return
+        try:
+            os.link(tmp, target)  # atomic, and raises FileExistsError if target exists
+        except FileExistsError:
+            raise
+        except OSError:  # hard links unsupported here: exclusive create, then write
+            # Opened outside the cleanup below: an error before the file exists (e.g.
+            # PermissionError, FileExistsError) must never unlink a file we did not create.
+            handle = open(target, "x", encoding="utf-8")
+            try:
+                with handle:
+                    handle.write(text)
+            except BaseException:
+                target.unlink(missing_ok=True)  # the partial file this call created
+                raise
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _sanitize_float(v: float) -> float | None:
@@ -98,11 +140,17 @@ def json_safe(value: Any) -> Any:
                 f"(limit {_JSON_ARRAY_SIZE_LIMIT}). Save large arrays as NPZ instead."
             )
         return json_safe(value.tolist())
-    if isinstance(value, (np.integer, np.floating)):
-        v = value.item()
-        if isinstance(v, float):
-            return _sanitize_float(v)
-        return v
+    if isinstance(value, np.integer):
+        return value.item()
+    if isinstance(value, np.floating):
+        # float(), not .item(): item() keeps np.longdouble a NumPy scalar json cannot encode.
+        return _sanitize_float(float(value))
+    if isinstance(value, np.complexfloating):
+        # complex64/clongdouble are not `complex` subclasses and tolist() returns the same scalar.
+        return {
+            "real": _sanitize_float(float(value.real)),
+            "imag": _sanitize_float(float(value.imag)),
+        }
     if isinstance(value, (np.bool_,)):
         return bool(value)
     if isinstance(value, float):

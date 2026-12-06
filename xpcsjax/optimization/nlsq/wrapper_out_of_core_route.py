@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.exceptions import NLSQPreStratifiedInputError
 from xpcsjax.optimization.nlsq.parameter_utils import zero_fixed_uncertainties
 from xpcsjax.optimization.nlsq.result_helpers import (
@@ -85,16 +86,14 @@ def run_out_of_core_route(
             "t2_flat, g2_flat): it reads g2 as a (n_phi, n_t1, n_t2) grid. Pass gridded data."
         )
 
+    # A null or non-mapping section reads as absent (``dict_section`` warns on the latter).
     ad_cfg: dict[str, Any] = {}
+    opt_cfg: dict[str, Any] = {}
     if config is not None and hasattr(config, "config"):
-        nlsq_cfg = (config.config.get("optimization") or {}).get("nlsq") or {}
-        ad_cfg = nlsq_cfg.get("anti_degeneracy") or {}
+        opt_cfg = dict_section(config.config, "optimization")
+        ad_cfg = dict_section(dict_section(opt_cfg, "nlsq"), "anti_degeneracy")
 
-    use_fast_mode = fast_mode_override or (
-        bool((config.config.get("optimization") or {}).get("fast_chi2_mode", False))
-        if config is not None and hasattr(config, "config")
-        else False
-    )
+    use_fast_mode = fast_mode_override or bool(opt_cfg.get("fast_chi2_mode", False))
 
     popt, pcov, info = fit_ooc(
         stratified_data=stratified_data,
@@ -108,6 +107,7 @@ def run_out_of_core_route(
         fast_chi2_mode=use_fast_mode,
         anti_degeneracy_config=ad_cfg,
         resolved_physical=resolved_physical,
+        analysis_mode=analysis_mode,
     )
 
     execution_time = time.time() - start_time

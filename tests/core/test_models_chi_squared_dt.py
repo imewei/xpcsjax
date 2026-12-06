@@ -17,8 +17,9 @@ def test_compute_chi_squared_accepts_and_forwards_dt():
     model = CombinedModel()
     params = model.get_default_parameters()
 
-    t1 = jnp.array([0.0])
-    t2 = jnp.array([1.0])
+    # One time axis: the jax_backend kernel ignores a different t2, so it is rejected.
+    t1 = jnp.array([0.0, 1.0])
+    t2 = t1
     phi = jnp.array([0.0])
     q, L, contrast, offset, dt = 0.01, 1e6, 0.8, 1.0, 0.1
 

@@ -41,3 +41,11 @@ def test_missing_section_keeps_midpoint_defaults(section):
     cfg = copy.deepcopy(template_dict("laminar_flow"))
     cfg["initial_parameters"] = section
     assert ConfigManager(config_override=cfg).get_initial_parameters()
+
+
+def test_validate_reports_integer_beyond_float_range_instead_of_raising():
+    cfg = copy.deepcopy(template_dict("static_isotropic"))
+    cfg["initial_parameters"]["values"] = [10**400, 0, 0]
+    report = validate_config(cfg)
+    assert not report.ok
+    assert any("is not numeric" in e for e in report.errors), report.errors

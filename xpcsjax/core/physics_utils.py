@@ -78,6 +78,7 @@ def calculate_diffusion_coefficient(
     D0: float,
     alpha: float,
     D_offset: float,
+    dt: float,
 ) -> jnp.ndarray:
     """Calculate time-dependent diffusion coefficient using discrete evaluation.
 
@@ -94,6 +95,9 @@ def calculate_diffusion_coefficient(
         Anomalous diffusion exponent.
     D_offset : float
         Baseline diffusion offset.
+    dt : float
+        Frame time step [s] from ``analyzer_parameters.dt``. Sets the near-zero time floor
+        (``dt / 2``); it is never inferred from ``time_array``.
 
     Returns
     -------
@@ -110,8 +114,12 @@ def calculate_diffusion_coefficient(
     # Avoid Python `if shape[0] > 1` which causes JIT recompilation per unique
     # array length. Instead compute dt unconditionally: for n==1, time_array[0]
     # is used twice and the difference is 0, so we fall back to the 1e-8 floor.
-    dt_inferred = jnp.abs(time_array[jnp.minimum(1, time_array.shape[0] - 1)] - time_array[0])
-    epsilon = jnp.where(dt_inferred * 0.5 > 1e-8, dt_inferred * 0.5, 1e-8)
+    epsilon = jnp.where(dt * 0.5 > 1e-8, dt * 0.5, 1e-8)
+    # Narrow only for a float32 grid: a float64 dt must not promote its result. Every other
+    # dtype keeps the floor exactly as computed (integer grids would truncate it, and float16
+    # cannot hold it: the rounded floor overflows ``t**alpha`` for negative alpha).
+    if time_array.dtype == jnp.float32:
+        epsilon = epsilon.astype(jnp.float32)
     time_safe = jnp.where(time_array > epsilon, time_array, epsilon)
 
     # Compute diffusion coefficient
@@ -130,6 +138,7 @@ def calculate_shear_rate(
     gamma_dot_0: float,
     beta: float,
     gamma_dot_offset: float,
+    dt: float,
 ) -> jnp.ndarray:
     """Calculate time-dependent shear rate using discrete evaluation.
 
@@ -145,6 +154,9 @@ def calculate_shear_rate(
         Shear rate exponent.
     gamma_dot_offset : float
         Baseline shear rate offset.
+    dt : float
+        Frame time step [s] from ``analyzer_parameters.dt``. Sets the near-zero time floor
+        (``dt / 2``); it is never inferred from ``time_array``.
 
     Returns
     -------
@@ -161,17 +173,14 @@ def calculate_shear_rate(
     # Avoid Python `if shape[0] > 1` which causes JIT recompilation per unique
     # array length. For n==1, index 0 is used twice → inferred dt=0, but the
     # jnp.where guard below keeps it safe with a 1e-8 floor.
-    dt = jnp.where(
-        jnp.abs(time_array[jnp.minimum(1, time_array.shape[0] - 1)] - time_array[0]) > 1e-8,
-        jnp.abs(time_array[jnp.minimum(1, time_array.shape[0] - 1)] - time_array[0]),
-        1e-8,
-    )
-
     # Replace near-zero values with dt/2 floor, matching calculate_diffusion_coefficient
     # This provides a continuous floor at the midpoint instead of exact-zero equality check.
     # Floor = 1e-8 matches calculate_diffusion_coefficient — both are power-law t^exponent
     # and have the same singularity structure at t=0.
     epsilon = jnp.where(dt * 0.5 > 1e-8, dt * 0.5, 1e-8)
+    # Narrow only for a float32 grid: see calculate_diffusion_coefficient.
+    if time_array.dtype == jnp.float32:
+        epsilon = epsilon.astype(jnp.float32)
     time_safe = jnp.where(time_array > epsilon, time_array, epsilon)
 
     gamma_t = gamma_dot_0 * (time_safe**beta) + gamma_dot_offset

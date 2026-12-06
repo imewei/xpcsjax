@@ -154,7 +154,6 @@ def _preview_call(cfg):
 def test_r2_a12_and_config_b5_two_component_preview_uses_fit_inputs():
     cfg = {
         "analysis_mode": "two_component",
-        "scattering": {"wavevector_q": 0.037},
         "parameters": {"velocity": {"v0": {"value": 42}}},
         "analyzer_parameters": {
             "dt": 0.1,
@@ -162,11 +161,11 @@ def test_r2_a12_and_config_b5_two_component_preview_uses_fit_inputs():
             "end_frame": 4,
             "frame_step": 1,
             "time_unit": "seconds",
-            "scattering": {"phi_angles": [0.0]},
+            "scattering": {"phi_angles": [0.0], "wavevector_q": 0.037},
         },
     }
     call = _preview_call(cfg)
-    assert call.kwargs["q"] == 0.037  # nested phi_angles must not hide the top-level q
+    assert call.kwargs["q"] == 0.037  # q is the canonical analyzer_parameters.scattering value
     assert call.args[1][6] == 42  # grouped value the fit reads, not the bounds midpoint
 
 
@@ -179,6 +178,7 @@ def test_r2_c1_reordered_active_list_keeps_registry_order():
             "end_frame": 2,
             "frame_step": 1,
             "time_unit": "seconds",
+            "scattering": {"wavevector_q": 0.0054},
         },
         "initial_parameters": {
             "parameter_names": ["D0", "alpha", "D_offset"],

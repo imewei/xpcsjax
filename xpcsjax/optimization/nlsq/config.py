@@ -13,9 +13,11 @@ Config Consolidation (FR-014):
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -62,10 +64,15 @@ def safe_float(value: Any, default: float) -> float:
     if value is None:
         return default
     try:
-        return float(value)
-    except (ValueError, TypeError):
+        result = float(value)
+    except (ValueError, TypeError, OverflowError):  # OverflowError: int beyond float range
         logger.warning(f"Could not convert {value!r} to float, using default {default}")
         return default
+    if not math.isfinite(result):
+        # NaN slips past every ``x <= 0`` style validator; infinity is never a valid tolerance.
+        logger.warning(f"{value!r} is not finite, using default {default}")
+        return default
+    return result
 
 
 def safe_int(value: Any, default: int) -> int:
@@ -96,9 +103,22 @@ def safe_int(value: Any, default: int) -> int:
         return default
     try:
         return int(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):  # OverflowError: int(float("inf"))
         logger.warning(f"Could not convert {value!r} to int, using default {default}")
         return default
+
+
+def safe_positive_int(value: Any, default: int) -> int:
+    """Convert ``value`` to an int of at least 1, returning ``default`` otherwise.
+
+    For optional sizes read raw from YAML (a chunk size): ``null``, text, ``0`` and negative
+    numbers all mean "not set" and take the default.
+    """
+    number = safe_int(value, default)
+    if number < 1:
+        logger.warning(f"{value!r} is not a positive integer, using default {default}")
+        return default
+    return number
 
 
 # Valid loss functions for NLSQ
@@ -457,7 +477,7 @@ class NLSQConfig:
             streaming_chunk_size=safe_int(streaming.get("chunk_size"), 50000),
             # Stratified
             enable_stratified=stratified.get("enable", True),
-            target_chunk_size=safe_int(stratified.get("target_chunk_size"), 100000),
+            target_chunk_size=safe_positive_int(stratified.get("target_chunk_size"), 100000),
             # Recovery
             enable_recovery=recovery.get("enable", True),
             max_recovery_attempts=safe_int(recovery.get("max_attempts"), 3),
@@ -664,8 +684,7 @@ class NLSQConfig:
             full_config = {}
 
         # Extract optimization.nlsq section
-        optimization = full_config.get("optimization") or {}
-        nlsq_config = optimization.get("nlsq") or {}
+        nlsq_config = extract_nlsq_settings(full_config)
 
         if not nlsq_config:
             logger.warning(f"No optimization.nlsq section found in {yaml_path}, using defaults")
