@@ -237,7 +237,7 @@ def test_core_b3_adapter_rejects_times_beyond_its_fixed_grid(enable_cache, late_
         data.update(phi=np.array([0.0]), q=0.01, dt=dt, L=1.0)
         return adapter._build_model_function(
             data=data,
-            config={},
+            config={"analyzer_parameters": {"dt": dt}},
             analysis_mode="static_isotropic",
             per_angle_scaling=True,
             n_phi=1,

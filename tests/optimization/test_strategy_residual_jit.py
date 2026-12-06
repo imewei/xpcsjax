@@ -95,15 +95,19 @@ def test_fixed_scaling_constant_mode() -> None:
     assert np.all(np.isfinite(res))
 
 
-def test_dt_none_uses_fallback_and_warns() -> None:
+def test_dt_none_is_rejected_not_replaced_by_a_default() -> None:
     chunk = _full_grid_chunk()
     chunk.dt = None
-    rf = StratifiedResidualFunctionJIT(
-        _stratified([chunk]), per_angle_scaling=False, physical_param_names=_PHYSICAL
-    )
-    assert rf.dt is None
-    res = np.asarray(rf(np.array([0.3, 1.0, 1e-3, 1.0, 0.0])))
-    assert np.all(np.isfinite(res))  # dt=0.001 fallback keeps it finite
+    with pytest.raises(ValueError, match="no dt"):
+        StratifiedResidualFunctionJIT(
+            _stratified([chunk]), per_angle_scaling=False, physical_param_names=_PHYSICAL
+        )
+    from xpcsjax.optimization.nlsq.strategies.residual import StratifiedResidualFunction
+
+    with pytest.raises(ValueError, match="no dt"):
+        StratifiedResidualFunction(
+            _stratified([chunk]), per_angle_scaling=False, physical_param_names=_PHYSICAL
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +233,7 @@ def test_inconsistent_chunk_dt_is_rejected_by_both_evaluators(dts) -> None:
         StratifiedResidualFunction(data, True, _PHYSICAL)
 
 
-def test_all_none_dt_fallback_and_equal_dt_still_build() -> None:
+def test_all_none_dt_is_none_and_equal_dt_still_builds() -> None:
     from xpcsjax.optimization.nlsq.strategies.residual import common_chunk_dt
 
     assert common_chunk_dt(_chunks_with_dt(None, None)) is None

@@ -127,7 +127,10 @@ def test_optwrap_b8():
 
     assert abs(truth(L) - truth(1.0)) > 1e-4  # the gap genuinely matters here
     data = {"phi": np.array([0.0]), "q": Q, "L": L, "dt": DT}
-    f, *_ = NLSQAdapter()._build_model_function(data, {}, AnalysisMode.LAMINAR_FLOW, True, 1)
+    config = {"analyzer_parameters": {"dt": DT, "geometry": {"stator_rotor_gap": L}}}
+    f, *_ = NLSQAdapter()._build_model_function(
+        data, config, AnalysisMode.LAMINAR_FLOW, True, 1
+    )
     got = float(np.asarray(f(np.array([[t[0], t[7], 0.0]]), CONTRAST, OFFSET, *phys))[0])
     assert got == pytest.approx(truth(L), rel=1e-6)
 

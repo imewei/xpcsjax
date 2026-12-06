@@ -177,7 +177,7 @@ def _ooc_probe(
         p0,
         None,
         _LOG,
-        config or {},
+        config or {"analyzer_parameters": {"dt": 1.0}},  # dt comes from the config only
         resolved_physical=resolved_physical,
     )
 

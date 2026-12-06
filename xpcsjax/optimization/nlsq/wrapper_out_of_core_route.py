@@ -107,6 +107,7 @@ def run_out_of_core_route(
         fast_chi2_mode=use_fast_mode,
         anti_degeneracy_config=ad_cfg,
         resolved_physical=resolved_physical,
+        analysis_mode=analysis_mode,
     )
 
     execution_time = time.time() - start_time

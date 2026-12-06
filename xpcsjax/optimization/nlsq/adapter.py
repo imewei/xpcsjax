@@ -900,21 +900,16 @@ class NLSQAdapter(NLSQAdapterBase):
             raise ValueError("Data must contain 'phi' or 'phi_angles_list'")
         phi_unique = np.unique(phi)
 
-        # dt is required for laminar_flow's compute_g1_shear (no safe default
-        # frame rate); the static modes tolerate None via a spacing estimate.
-        # Prefer an explicit value on `data`, else fall back to config
-        # (mirrors the `analyzer_parameters.dt` convention used elsewhere).
-        dt = self._get_attr(data, "dt")
-        if dt is None:
-            config_dict = getattr(config, "config", config)
-            if isinstance(config_dict, dict):
-                dt = config_dict.get("analyzer_parameters", {}).get("dt")
-        dt_val = float(dt) if dt is not None else None
+        # dt and the stator-rotor gap L are instrument settings: they come from the
+        # configuration only (a data value is checked against it, never used).
+        from xpcsjax.optimization.nlsq.core import (
+            _resolve_dt_for_local_fit,
+            _resolve_gap_for_local_fit,
+        )
+
+        dt_val = _resolve_dt_for_local_fit(config, self._get_attr(data, "dt"))
         self._reject_times_outside_fallback_grid(data, dt_val)
-        # Stator-rotor gap: the kernel's shear prefactor scales with it, so the
-        # data's L must reach the closure (1.0 only when the data carries none).
-        gap = self._get_attr(data, "L")
-        L_val = float(gap) if gap is not None else 1.0
+        L_val = _resolve_gap_for_local_fit(config, self._get_attr(data, "L"), analysis_mode)
 
         # T011: Use get_or_create_model for caching and JIT
         if self.config.enable_cache:

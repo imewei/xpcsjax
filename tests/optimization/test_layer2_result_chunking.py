@@ -64,7 +64,7 @@ def _rows(with_sizes):
     n_phi, n_t = 3, 4
     phi, t1, t2 = (a.ravel() for a in np.meshgrid(np.arange(n_phi) * 30.0, *[np.arange(n_t)] * 2))
     data = types.SimpleNamespace(
-        phi_flat=phi, t1_flat=t1, t2_flat=t2, g2_flat=np.ones(phi.size), sigma=None, q=0.01, L=1.0
+        phi_flat=phi, t1_flat=t1, t2_flat=t2, g2_flat=np.ones(phi.size), sigma=None, q=0.01, L=1.0, dt=0.1
     )
     if with_sizes:
         data.chunk_sizes = [phi.size]

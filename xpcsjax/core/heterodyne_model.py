@@ -281,11 +281,12 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
 
             Optional keys:
 
-            - ``dt``: time step (required; no default).
+            - ``dt``: checked against the configured ``dt``, never used in its place.
             - ``contrast``: speckle contrast (default 1.0).
             - ``offset``: baseline offset (default 0.0).
-        ctx : dict, optional
-            Reserved for future context (currently unused).
+        ctx : dict
+            Must hold ``"config"``: the configuration (a ``ConfigManager`` or its dict) that
+            ``dt`` is read from.
 
         Returns
         -------
@@ -296,9 +297,16 @@ class HeterodynePhysicsAdapter(PhysicsModelBase):
 
         t = jnp.asarray(data["t"])
         q = float(data["q"])
-        if data.get("dt") is None:
-            raise ValueError("data['dt'] is required (analyzer_parameters.dt); there is no default")
-        dt = float(data["dt"])
+        # dt is loaded from the configuration (``ctx["config"]``); a data dt is only checked.
+        config = (ctx or {}).get("config")
+        if config is None:
+            raise ValueError(
+                "ctx['config'] is required: dt is loaded from analyzer_parameters.dt, "
+                "there is no default"
+            )
+        from xpcsjax.optimization.nlsq.core import _resolve_dt_for_local_fit
+
+        dt = _resolve_dt_for_local_fit(config, data.get("dt"))
         contrast = float(data.get("contrast", 1.0))
         offset = float(data.get("offset", 0.0))
 

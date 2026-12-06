@@ -550,13 +550,11 @@ class StratifiedResidualFunction:
         while physical_params is passed as an explicit argument.
         """
         if self._chunk_dt is None:
-            self.logger.warning(
-                "StratifiedResidualFunction: dt not set (chunk_dt is None); "
-                "using dt=0.001 s as fallback. Physics factors may be incorrect."
+            raise ValueError(
+                "StratifiedResidualFunction: the chunks carry no dt; dt is loaded from "
+                "analyzer_parameters.dt and has no default"
             )
-            dt_value = 0.001
-        else:
-            dt_value = self._chunk_dt
+        dt_value = self._chunk_dt
 
         # Per-angle scaling: physical_params, phi, contrast, offset all vary
         def _g2_per_angle(

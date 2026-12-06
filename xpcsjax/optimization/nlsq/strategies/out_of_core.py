@@ -89,6 +89,7 @@ def fit_with_out_of_core_accumulation(
     fast_chi2_mode: bool = False,
     anti_degeneracy_config: dict | None = None,
     resolved_physical: ResolvedPhysicalParameters | None = None,
+    analysis_mode: Any = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using Out-of-Core Global Accumulation for massive datasets.
 
@@ -272,16 +273,14 @@ def fit_with_out_of_core_accumulation(
 
     # Extract physics constants from data (full homodyne physics)
     q_val = float(data.q)
-    L_val = float(data.L)
-    dt_raw = getattr(data, "dt", cfg_dict.get("dt", None))
-    if dt_raw is None:
-        log.warning(
-            "_fit_with_stratified_least_squares (OOC): dt not found in data or config; "
-            "using dt=0.001 s as fallback."
-        )
-        dt_val = 0.001
-    else:
-        dt_val = float(dt_raw)
+    # dt and the gap L come from the configuration only; a data value is checked, never used.
+    from xpcsjax.optimization.nlsq.core import (
+        _resolve_dt_for_local_fit,
+        _resolve_gap_for_local_fit,
+    )
+
+    L_val = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)
+    dt_val = _resolve_dt_for_local_fit(config, getattr(data, "dt", None))
 
     # Extract global unique time arrays for meshgrid construction.
     # IMPORTANT: t1 and t2 must remain separate -- merging them into a single
