@@ -114,9 +114,11 @@ def calculate_diffusion_coefficient(
     # Avoid Python `if shape[0] > 1` which causes JIT recompilation per unique
     # array length. Instead compute dt unconditionally: for n==1, time_array[0]
     # is used twice and the difference is 0, so we fall back to the 1e-8 floor.
-    # dt is cast to the grid's dtype so the floor never promotes the result (float32 grid).
-    half_dt = jnp.asarray(dt, dtype=time_array.dtype) * 0.5
-    epsilon = jnp.where(half_dt > 1e-8, half_dt, 1e-8)
+    epsilon = jnp.where(dt * 0.5 > 1e-8, dt * 0.5, 1e-8)
+    # Narrow only: a float64 dt must not promote a float32 grid's result. Integer grids and
+    # grids that are already as wide as the floor keep the floor exactly as computed.
+    if jnp.issubdtype(time_array.dtype, jnp.floating):
+        epsilon = epsilon.astype(time_array.dtype)
     time_safe = jnp.where(time_array > epsilon, time_array, epsilon)
 
     # Compute diffusion coefficient
@@ -174,9 +176,10 @@ def calculate_shear_rate(
     # This provides a continuous floor at the midpoint instead of exact-zero equality check.
     # Floor = 1e-8 matches calculate_diffusion_coefficient — both are power-law t^exponent
     # and have the same singularity structure at t=0.
-    # dt is cast to the grid's dtype so the floor never promotes the result (float32 grid).
-    half_dt = jnp.asarray(dt, dtype=time_array.dtype) * 0.5
-    epsilon = jnp.where(half_dt > 1e-8, half_dt, 1e-8)
+    epsilon = jnp.where(dt * 0.5 > 1e-8, dt * 0.5, 1e-8)
+    # Narrow only: see calculate_diffusion_coefficient.
+    if jnp.issubdtype(time_array.dtype, jnp.floating):
+        epsilon = epsilon.astype(time_array.dtype)
     time_safe = jnp.where(time_array > epsilon, time_array, epsilon)
 
     gamma_t = gamma_dot_0 * (time_safe**beta) + gamma_dot_offset

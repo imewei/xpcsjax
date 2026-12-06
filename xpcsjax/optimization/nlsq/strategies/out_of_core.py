@@ -281,10 +281,11 @@ def fit_with_out_of_core_accumulation(
         _resolve_gap_for_local_fit,
     )
 
-    # A direct call may omit the mode; the physical layout then says whether the shear term
-    # (and so the gap) is in use, instead of the config default switching it off (L = 0).
-    if analysis_mode is None and list(physical_param_names) == _get_physical_param_names(
-        AnalysisMode.LAMINAR_FLOW
+    # A direct call may omit the mode. The shear kernel keys on the SIZE of the physical slice
+    # (>= the laminar count means shear), not on the labels, so the same count decides whether
+    # the gap is needed; the config default must not switch it off (L = 0).
+    if analysis_mode is None and len(physical_param_names) >= len(
+        _get_physical_param_names(AnalysisMode.LAMINAR_FLOW)
     ):
         analysis_mode = AnalysisMode.LAMINAR_FLOW
     L_val = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)

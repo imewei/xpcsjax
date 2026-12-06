@@ -149,10 +149,16 @@ def test_post_fit_theory_resolves_the_gap_for_the_mode_it_unpacks(
     assert seen["L"] == gap
 
 
+@pytest.mark.parametrize("relabel", [False, True])
 def test_out_of_core_resolves_the_gap_for_the_laminar_layout_without_a_mode(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, relabel: bool
 ) -> None:
-    """A direct call that omits ``analysis_mode`` must not turn the shear term off (L=0)."""
+    """A direct call that omits ``analysis_mode`` must not turn the shear term off (L=0).
+
+    The kernel decides on the SIZE of the physical slice (>= 7 means shear), not on the labels,
+    so the same seven values must get the gap whatever the slots are called. The vector is the
+    real scalar-scaling layout: ``[contrast, offset, *physical]``.
+    """
     from xpcsjax.config.parameter_registry import AnalysisMode
     from xpcsjax.optimization.nlsq.core import _get_physical_param_names
 
@@ -170,10 +176,11 @@ def test_out_of_core_resolves_the_gap_for_the_laminar_layout_without_a_mode(
         phi=np.array([0.0]), t1=t, t2=t, g2=np.ones((1, 4, 4)), sigma=None, q=0.01, L=gap, dt=0.5
     )
     names = _get_physical_param_names(AnalysisMode.LAMINAR_FLOW)
+    if relabel:
+        names = [f"slot_{i}" for i in range(len(names))]
+    params = np.concatenate([[0.5, 1.0], _LAMINAR_PHYSICAL])
     with pytest.raises(_StopError):
-        fit_with_out_of_core_accumulation(
-            None, data, False, names, _LAMINAR_PHYSICAL, None, _LOG, config
-        )
+        fit_with_out_of_core_accumulation(None, data, False, names, params, None, _LOG, config)
     assert seen["L"] == gap
 
 
@@ -187,3 +194,27 @@ def test_the_time_floor_follows_the_grid_dtype() -> None:
     dt = jnp.asarray(0.125, dtype=jnp.float64)
     assert calculate_diffusion_coefficient(grid, 1e3, -0.63, 0.0, dt).dtype == jnp.float32
     assert calculate_shear_rate(grid, 1e-2, -0.63, 0.0, dt).dtype == jnp.float32
+
+
+def test_the_time_floor_is_unchanged_for_integer_and_float64_grids() -> None:
+    """The dtype cast must only narrow a float result; it must not touch other grids."""
+    import jax.numpy as jnp
+
+    from xpcsjax.core.physics_utils import calculate_diffusion_coefficient, calculate_shear_rate
+
+    # An integer grid: the floor is dt/2 = 0.0625, not an interval truncated to 0.
+    ints = jnp.asarray([0, 1, 2])
+    expected = 1e3 * 0.0625**-0.63
+    assert float(calculate_diffusion_coefficient(ints, 1e3, -0.63, 0.0, 0.125)[0]) == (
+        pytest.approx(expected, rel=1e-12)
+    )
+    assert float(calculate_shear_rate(ints, 1e3, -0.63, 0.0, 0.125)[0]) == (
+        pytest.approx(expected, rel=1e-12)
+    )
+    # A float64 grid with a float32 interval below the 1e-8 guard: the guard keeps the
+    # precision it always had (the literal is weakly typed and follows the interval).
+    grid = jnp.asarray([0.0, 0.125, 0.25], dtype=jnp.float64)
+    tiny = jnp.asarray(1e-9, dtype=jnp.float32)
+    guard = float(np.float32(1e-8))
+    got = float(calculate_diffusion_coefficient(grid, 1e3, -0.63, 0.0, tiny)[0])
+    assert got == pytest.approx(1e3 * guard**-0.63, rel=1e-14)
