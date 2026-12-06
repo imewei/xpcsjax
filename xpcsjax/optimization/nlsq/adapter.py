@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.optimization.nlsq.adapter_base import (
     PER_ANGLE_SCALING_REMOVED_MSG,
@@ -368,7 +369,7 @@ def get_or_create_model(
     enable_jit: bool = True,
     t: np.ndarray | None = None,
     dt: float | None = None,
-    L: float = 1.0,
+    L: float | None = None,
 ) -> tuple[Any, Callable[[np.ndarray, Any], np.ndarray], bool]:
     """Get cached model or create new one.
 
@@ -405,8 +406,9 @@ def get_or_create_model(
     dt : float | None, optional
         Time step. Required when ``analysis_mode='two_component'``.
     L : float, optional
-        Stator-rotor gap for the homodyne modes; it multiplies the shear
-        prefactor and is part of the cache key. Ignored for ``two_component``.
+        Stator-rotor gap from ``analyzer_parameters.geometry.stator_rotor_gap``. Required for
+        ``laminar_flow`` (it multiplies the shear prefactor and is part of the cache key); the
+        static modes ignore it. Never defaulted. Ignored for ``two_component``.
 
     Returns
     -------
@@ -472,6 +474,13 @@ def get_or_create_model(
     dt_val = float(dt) if dt is not None else None
 
     # Create cache key
+    if L is None:
+        if AnalysisMode(normalized_mode) == AnalysisMode.LAMINAR_FLOW:
+            raise ValueError(
+                "get_or_create_model: L (analyzer_parameters.geometry.stator_rotor_gap) is "
+                "required for laminar_flow; there is no default gap"
+            )
+        L = NO_GAP_KERNEL_ARG
     L_val = float(L)
     cache_key = _make_cache_key(normalized_mode, phi_angles, q, per_angle_scaling, dt_val, L_val)
 

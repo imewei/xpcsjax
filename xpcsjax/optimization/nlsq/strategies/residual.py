@@ -67,6 +67,33 @@ def common_chunk_dt(chunks: Any) -> float | None:
     return first
 
 
+def require_configured_instrument_settings(stratified_data: Any, dt: float, L: float) -> None:
+    """Raise unless every chunk carries the configured ``dt`` and gap ``L``.
+
+    The residual, streaming and scaling-initialisation code reads both from the chunks, so a
+    chunk built from other values (a data-carried ``dt`` or ``L``) would drive the fit. ``dt`` and
+    ``L`` are the configured ones passed in by the caller.
+
+    Raises
+    ------
+    InstrumentSettingsError
+        If any chunk's ``dt`` or ``L`` differs from the configured value.
+    """
+    from xpcsjax.config.instrument_settings import InstrumentSettingsError
+
+    chunks = getattr(stratified_data, "chunks", None)
+    holders = list(chunks) if chunks else [stratified_data]
+    invalid = []
+    for name, want in (("dt", dt), ("L", L)):
+        for holder in holders:
+            got = getattr(holder, name, None)
+            if got is None or not math.isclose(float(got), want, rel_tol=1e-12, abs_tol=0.0):
+                invalid.append(f"chunk {name}={got} differs from the configured value {want}")
+                break
+    if invalid:
+        raise InstrumentSettingsError((), tuple(invalid), ())
+
+
 class StratifiedResidualFunction:
     """
     Residual function that respects angle-stratified chunk structure.

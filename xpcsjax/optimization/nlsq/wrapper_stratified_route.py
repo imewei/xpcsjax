@@ -44,6 +44,7 @@ from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
+    require_configured_instrument_settings,
 )
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import _n_contributing_rows
 
@@ -128,6 +129,9 @@ def run_stratified_ls_route(
     outcome either returns an :class:`OptimizationResult` or raises.
     """
     import time
+
+    # Every consumer below reads dt and L from the chunks: they must be the configured ones.
+    require_configured_instrument_settings(stratified_data, float(data.dt), float(data.L))
 
     # The solve models one time axis, read from t1: rows whose t2 holds other times (an
     # upper triangle) would get the wrong model values. Not a ValueError, so the

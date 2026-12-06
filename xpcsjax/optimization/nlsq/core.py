@@ -2145,6 +2145,10 @@ def fit_nlsq_cmaes(
         except InstrumentSettingsError:
             # The combined dt + gap error is raised once the gap has been checked, below.
             dt_val = None
+        try:
+            gap_val = _resolve_gap_for_local_fit(config, data.get("L"), analysis_mode)
+        except InstrumentSettingsError:
+            gap_val = NO_GAP_KERNEL_ARG  # the same combined error is raised below
 
         # Get model and function
         model, model_func, cache_hit = get_or_create_model(
@@ -2154,6 +2158,7 @@ def fit_nlsq_cmaes(
             per_angle_scaling=per_angle_scaling,
             enable_jit=True,
             dt=dt_val,
+            L=gap_val,
         )
 
         logger.debug(f"Model cache {'hit' if cache_hit else 'miss'}")

@@ -937,6 +937,17 @@ class NLSQWrapper(NLSQAdapterBase):
                 data = copy.copy(data)
                 data.sigma = sigma_on_data_grid(sigma, np.shape(g2))
 
+        # A direct call also skips core's dt / gap resolution. Both are instrument settings
+        # loaded from the configuration; a value carried by the data is only checked against it.
+        from xpcsjax.optimization.nlsq.core import (
+            _resolve_dt_for_local_fit,
+            _resolve_gap_for_local_fit,
+        )
+
+        data = copy.copy(data)
+        data.L = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)
+        data.dt = _resolve_dt_for_local_fit(config, getattr(data, "dt", None))
+
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
         nlsq_settings = self._extract_nlsq_settings(config)
