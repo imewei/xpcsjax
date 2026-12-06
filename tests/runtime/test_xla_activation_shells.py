@@ -3,11 +3,16 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from xpcsjax.post_install import _install_xla_bash_activation, _validate_xla_mode
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX shell activation scripts; Windows `bash` is the WSL stub"
+)
 
 ACT = Path(__file__).resolve().parents[2] / "xpcsjax/runtime/shell/activation"
 BASH_SCRIPT = ACT / "xla_config.bash"

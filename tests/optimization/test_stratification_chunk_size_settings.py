@@ -113,7 +113,7 @@ def test_templates_no_longer_advertise_a_memory_threshold():
 
     templates = Path(xpcsjax.config.__file__).parent / "templates"
     assert [
-        p.name for p in templates.glob("*.yaml") if "memory_threshold_gb" in p.read_text()
+        p.name for p in templates.glob("*.yaml") if "memory_threshold_gb" in p.read_text(encoding="utf-8")
     ] == []
 
 
