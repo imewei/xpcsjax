@@ -10,7 +10,9 @@ import pytest
 
 from xpcsjax.post_install import _install_xla_bash_activation, _validate_xla_mode
 
-pytestmark = pytest.mark.skipif(
+# The shell and activate-script tests are POSIX-only (Windows `bash` is the WSL stub); the
+# pure-Python mode validator runs everywhere.
+posix_only = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX shell activation scripts; Windows `bash` is the WSL stub"
 )
 
@@ -42,6 +44,7 @@ def _flags_bash(prefix: Path, *args: str) -> str:
 
 
 @pytest.mark.parametrize("mode", ["0", "00", "-3", "4x"])
+@posix_only
 def test_bash_invalid_persisted_mode_falls_back_to_auto(tmp_path, mode):
     prefix = _prefix(tmp_path, mode)
     flags = _flags_bash(prefix)
@@ -49,6 +52,7 @@ def test_bash_invalid_persisted_mode_falls_back_to_auto(tmp_path, mode):
     assert count >= 1
 
 
+@posix_only
 def test_bash_zero_explicit_mode_is_rejected_and_not_persisted(tmp_path):
     prefix = _prefix(tmp_path, "nlsq")
     result = subprocess.run(
@@ -61,12 +65,14 @@ def test_bash_zero_explicit_mode_is_rejected_and_not_persisted(tmp_path):
     assert (prefix / "etc/xpcsjax/xla_mode").read_text().strip() == "nlsq"
 
 
+@posix_only
 def test_bash_positive_count_still_works(tmp_path):
     prefix = _prefix(tmp_path, "6")
     assert _flags_bash(prefix).endswith("device_count=6")
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
+@posix_only
 def test_zsh_nounset_sourcing_does_not_abort(tmp_path):
     prefix = _prefix(tmp_path, "nlsq")
     result = subprocess.run(
@@ -79,6 +85,7 @@ def test_zsh_nounset_sourcing_does_not_abort(tmp_path):
     assert "device_count=1" in result.stdout
 
 
+@posix_only
 def test_bash_direct_execution_does_nothing(tmp_path):
     prefix = _prefix(tmp_path, "nlsq")
     result = subprocess.run(
@@ -89,6 +96,7 @@ def test_bash_direct_execution_does_nothing(tmp_path):
 
 @pytest.mark.skipif(shutil.which("fish") is None, reason="fish not installed")
 @pytest.mark.parametrize("mode", ["0", "-3"])
+@posix_only
 def test_fish_invalid_persisted_mode_falls_back_to_auto(tmp_path, mode):
     prefix = _prefix(tmp_path, mode)
     out = subprocess.run(
@@ -125,11 +133,13 @@ def _install_block(tmp_path: Path):
     return activate
 
 
+@posix_only
 def test_generated_hook_passes_explicit_empty_argument(tmp_path):
     activate = _install_block(tmp_path)
     assert 'xla_config.bash" ""' in activate.read_text()
 
 
+@posix_only
 def test_hook_does_not_inherit_callers_positional_parameter(tmp_path):
     prefix = _prefix(tmp_path, "nlsq")
     activate = _install_block(prefix)
@@ -152,6 +162,7 @@ def test_hook_does_not_inherit_callers_positional_parameter(tmp_path):
     assert (prefix / "etc/xpcsjax/xla_mode").read_text().strip() == "nlsq"
 
 
+@posix_only
 def test_existing_marker_block_gets_only_the_source_line_updated(tmp_path):
     from xpcsjax.post_install import XLA_BEGIN_MARKER, XLA_END_MARKER
 
@@ -170,11 +181,13 @@ def test_existing_marker_block_gets_only_the_source_line_updated(tmp_path):
     assert _install_xla_bash_activation(tmp_path, verbose=False) and activate.read_text() == new
 
 
+@posix_only
 def test_zero_padded_positive_count_still_accepted(tmp_path):
     prefix = _prefix(tmp_path, "04")
     assert int(_flags_bash(prefix).split("device_count=")[1]) == 4
 
 
+@posix_only
 def test_migration_keeps_mode_and_original_on_failure(tmp_path, monkeypatch):
     import stat
 
@@ -199,6 +212,7 @@ def test_migration_keeps_mode_and_original_on_failure(tmp_path, monkeypatch):
     assert stat.S_IMODE(activate.stat().st_mode) == 0o640
 
 
+@posix_only
 def test_cleanup_unlink_failure_does_not_mask_false(tmp_path, monkeypatch):
     from pathlib import Path
 

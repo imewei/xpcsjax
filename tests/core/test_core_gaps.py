@@ -290,3 +290,6 @@ def test_heterodyne_residual_needs_the_configuration_and_ignores_a_data_dt():
     from_config = model.compute_residual(params, {**data, "dt": 99.0}, _CTX)
     agrees = model.compute_residual(params, {**data, "dt": 1.0}, _CTX)
     np.testing.assert_array_equal(from_config, agrees)  # a wrong data dt changes nothing
+    # The configured dt is what the residual follows: a constant 1.0 would ignore this.
+    other = {"config": {"analyzer_parameters": {"dt": 2.0}}}
+    assert not np.allclose(from_config, model.compute_residual(params, {**data, "dt": 1.0}, other))

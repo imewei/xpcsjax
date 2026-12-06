@@ -45,14 +45,15 @@ def test_a_tiny_dt_is_compared_on_a_relative_scale(caplog):
     assert "differs from the t1 spacing" in caplog.text
 
 
-def test_power_law_floor_uses_the_configured_dt_not_the_array_spacing():
+@pytest.mark.parametrize("dt", [0.02, 0.1, 3.0])
+def test_power_law_floor_uses_the_configured_dt_not_the_array_spacing(dt):
     """The near-zero time floor is dt/2 from the configuration, never the grid spacing."""
     import jax.numpy as jnp
 
     from xpcsjax.core.physics_utils import calculate_diffusion_coefficient, calculate_shear_rate
 
-    t = jnp.array([0.0, 5.0, 10.0])  # spacing 5 s, but the configured dt is 0.1 s
+    t = jnp.array([0.0, 5.0, 10.0])  # spacing 5 s, whatever the configured dt is
     for fn in (calculate_diffusion_coefficient, calculate_shear_rate):
-        out = fn(t, 2.0, -0.5, 0.1, 0.1)
-        # t=0 is clamped to dt/2 = 0.05: 2 * 0.05**-0.5 + 0.1; a derived floor (2.5) would give 1.4
-        assert float(out[0]) == pytest.approx(2.0 * 0.05**-0.5 + 0.1, rel=1e-12)
+        out = fn(t, 2.0, -0.5, 0.1, dt)
+        # t=0 is clamped to dt/2: 2 * (dt/2)**-0.5 + 0.1; a derived or fixed floor gives another value
+        assert float(out[0]) == pytest.approx(2.0 * (dt / 2) ** -0.5 + 0.1, rel=1e-12)

@@ -111,6 +111,53 @@ def test_out_of_core_raises_without_a_configured_dt_not_a_0_001_fallback(
             _ooc({}, data_dt)
 
 
+_LAMINAR_NAMES = ["D0", "alpha", "D_offset", "gamma_dot_t0", "beta", "gamma_dot_t_offset", "phi0"]
+
+
+def _ooc_laminar(config: Any, data_gap: float | None) -> Any:
+    n_t = 4
+    t = np.arange(float(n_t)) * 0.1
+    data = SimpleNamespace(
+        phi=np.array([0.0]),
+        t1=t,
+        t2=t,
+        g2=np.ones((1, n_t, n_t)),
+        sigma=None,
+        q=0.01,
+        L=data_gap,
+        dt=0.1,
+    )
+    return fit_with_out_of_core_accumulation(
+        None,
+        data,
+        False,
+        _LAMINAR_NAMES,
+        np.array([1.0e3, 0.5, 10.0, 1.0e-3, 0.5, 0.0, 0.0]),
+        None,
+        _LOG,
+        config,
+    )
+
+
+def test_out_of_core_laminar_takes_the_gap_from_the_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seven physical parameters mean laminar_flow even with no mode given anywhere."""
+    seen: dict[str, Any] = {}
+
+    def spy(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise _StopError
+
+    monkeypatch.setattr(parallel_accumulator, "create_ooc_kernels", spy)
+    config = {"analyzer_parameters": {"dt": 0.1, "geometry": {"stator_rotor_gap": 2.0e6}}}
+    with pytest.raises(_StopError):
+        _ooc_laminar(config, data_gap=1.0)  # the data's gap is not used
+    assert seen["L_val"] == 2.0e6
+    with pytest.raises(InstrumentSettingsError, match="stator_rotor_gap"):
+        _ooc_laminar({"analyzer_parameters": {"dt": 0.1}}, data_gap=1.0)
+
+
 class _StopError(Exception):
     """Raised by a spy to end a call once the value under test was captured."""
 
