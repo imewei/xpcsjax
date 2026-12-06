@@ -388,9 +388,10 @@ def compute_theoretical_fits(
 
     Raises
     ------
+    InstrumentSettingsError
+        If the configured ``dt`` (or, for ``laminar_flow``, the gap) is missing or invalid.
     ValueError
-        If ``dt`` or ``q`` is missing from metadata, or the parameter count is
-        invalid.
+        If ``q`` is missing from metadata, or the parameter count is invalid.
 
     Notes
     -----
@@ -441,7 +442,9 @@ def compute_theoretical_fits(
         _resolve_gap_for_local_fit,
     )
 
-    L = _resolve_gap_for_local_fit(config, metadata.get("L"), analysis_mode)
+    # The mode that unpacked the parameters above (override, result, or layout) also decides
+    # whether a gap is needed, so a layout-inferred laminar fit cannot lose its shear term.
+    L = _resolve_gap_for_local_fit(config, metadata.get("L"), normalized_mode)
     dt = _resolve_dt_for_local_fit(config, metadata.get("dt"))
     q = metadata["q"]
 

@@ -109,3 +109,81 @@ def test_out_of_core_raises_without_a_configured_dt_not_a_0_001_fallback(
     for data_dt in (None, 0.5):
         with pytest.raises(InstrumentSettingsError, match="analyzer_parameters.dt"):
             _ooc({}, data_dt)
+
+
+class _StopError(Exception):
+    """Raised by a spy to end a call once the value under test was captured."""
+
+
+_LAMINAR_PHYSICAL = np.array([1.0e3, 0.5, 10.0, 1.0e-3, 0.5, 0.0, 0.0])
+
+
+def test_post_fit_theory_resolves_the_gap_for_the_mode_it_unpacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No mode override and no top-level mode: the parameter layout says laminar_flow."""
+    from xpcsjax.optimization.nlsq import fit_computation
+
+    gap = 2.0e6
+    config = {"analyzer_parameters": {"dt": 0.125, "geometry": {"stator_rotor_gap": gap}}}
+    n_angles, n_t = 2, 4
+    t1, t2 = np.meshgrid(np.arange(n_t) * 0.125, np.arange(n_t) * 0.125, indexing="ij")
+    data = {
+        "phi_angles_list": np.array([0.0, 45.0]),
+        "c2_exp": np.ones((n_angles, n_t, n_t)),
+        "t1": t1,
+        "t2": t2,
+    }
+    params = np.concatenate([np.full(n_angles, 0.5), np.full(n_angles, 1.0), _LAMINAR_PHYSICAL])
+    seen: dict[str, float] = {}
+
+    def spy(**kwargs: Any) -> Any:
+        seen["L"] = kwargs["L"]
+        raise _StopError
+
+    monkeypatch.setattr(fit_computation, "compute_g2_batch", spy)
+    with pytest.raises(_StopError):
+        fit_computation.compute_theoretical_fits(
+            SimpleNamespace(parameters=params), data, {"q": 0.01}, config=config
+        )
+    assert seen["L"] == gap
+
+
+def test_out_of_core_resolves_the_gap_for_the_laminar_layout_without_a_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A direct call that omits ``analysis_mode`` must not turn the shear term off (L=0)."""
+    from xpcsjax.config.parameter_registry import AnalysisMode
+    from xpcsjax.optimization.nlsq.core import _get_physical_param_names
+
+    gap = 2.0e6
+    config = {"analyzer_parameters": {"dt": 0.5, "geometry": {"stator_rotor_gap": gap}}}
+    seen: dict[str, float] = {}
+
+    def spy(**kwargs: Any) -> Any:
+        seen["L"] = kwargs["L_val"]
+        raise _StopError
+
+    monkeypatch.setattr(parallel_accumulator, "create_ooc_kernels", spy)
+    t = np.arange(4.0)
+    data = SimpleNamespace(
+        phi=np.array([0.0]), t1=t, t2=t, g2=np.ones((1, 4, 4)), sigma=None, q=0.01, L=gap, dt=0.5
+    )
+    names = _get_physical_param_names(AnalysisMode.LAMINAR_FLOW)
+    with pytest.raises(_StopError):
+        fit_with_out_of_core_accumulation(
+            None, data, False, names, _LAMINAR_PHYSICAL, None, _LOG, config
+        )
+    assert seen["L"] == gap
+
+
+def test_the_time_floor_follows_the_grid_dtype() -> None:
+    """A float64 ``dt`` must not promote a float32 grid's result to float64."""
+    import jax.numpy as jnp
+
+    from xpcsjax.core.physics_utils import calculate_diffusion_coefficient, calculate_shear_rate
+
+    grid = jnp.asarray([0.0, 0.125, 0.25], dtype=jnp.float32)
+    dt = jnp.asarray(0.125, dtype=jnp.float64)
+    assert calculate_diffusion_coefficient(grid, 1e3, -0.63, 0.0, dt).dtype == jnp.float32
+    assert calculate_shear_rate(grid, 1e-2, -0.63, 0.0, dt).dtype == jnp.float32

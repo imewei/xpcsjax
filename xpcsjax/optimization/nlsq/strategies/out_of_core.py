@@ -274,11 +274,19 @@ def fit_with_out_of_core_accumulation(
     # Extract physics constants from data (full homodyne physics)
     q_val = float(data.q)
     # dt and the gap L come from the configuration only; a data value is checked, never used.
+    from xpcsjax.config.parameter_registry import AnalysisMode
     from xpcsjax.optimization.nlsq.core import (
+        _get_physical_param_names,
         _resolve_dt_for_local_fit,
         _resolve_gap_for_local_fit,
     )
 
+    # A direct call may omit the mode; the physical layout then says whether the shear term
+    # (and so the gap) is in use, instead of the config default switching it off (L = 0).
+    if analysis_mode is None and list(physical_param_names) == _get_physical_param_names(
+        AnalysisMode.LAMINAR_FLOW
+    ):
+        analysis_mode = AnalysisMode.LAMINAR_FLOW
     L_val = _resolve_gap_for_local_fit(config, getattr(data, "L", None), analysis_mode)
     dt_val = _resolve_dt_for_local_fit(config, getattr(data, "dt", None))
 
