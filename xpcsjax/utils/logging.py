@@ -1204,12 +1204,11 @@ def log_calls(
     Callable
         A decorator that wraps the target function.
     """
-    resolved_logger: LoggerType | None = logger
 
     def decorator(func: F) -> F:
-        nonlocal resolved_logger
-        if resolved_logger is None:
-            resolved_logger = get_logger(func.__module__)
+        # Per-decorated-function logger: a reused decorator instance must not
+        # pin the first function's module logger onto later functions.
+        resolved_logger: LoggerType = logger if logger is not None else get_logger(func.__module__)
 
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -1279,12 +1278,11 @@ def log_performance(
     Callable
         A decorator that wraps the target function.
     """
-    resolved_logger: LoggerType | None = logger
 
     def decorator(func: F) -> F:
-        nonlocal resolved_logger
-        if resolved_logger is None:
-            resolved_logger = get_logger(func.__module__)
+        # Per-decorated-function logger: a reused decorator instance must not
+        # pin the first function's module logger onto later functions.
+        resolved_logger: LoggerType = logger if logger is not None else get_logger(func.__module__)
 
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:

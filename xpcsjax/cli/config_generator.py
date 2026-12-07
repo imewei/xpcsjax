@@ -207,7 +207,7 @@ def main() -> None:
     if args.interactive:
         try:
             config = interactive_builder(args.mode)
-        except (ValueError, KeyboardInterrupt) as exc:
+        except (ValueError, KeyboardInterrupt, EOFError) as exc:
             print(f"\nAborted: {exc}")
             raise SystemExit(1) from exc
 
