@@ -102,6 +102,8 @@ def _sample_artifact_inputs(tmp_path: Path) -> dict[str, Any]:
         parameter_names=["D0", "alpha", "D_offset"],
         contrast=0.2,
         offset=1.0,
+        contrast_per_angle=np.array([0.1, 0.2, 0.3, 0.4]),
+        offset_per_angle=np.array([1.0, 1.1, 1.2, 1.3]),
         reduced_chi_squared=0.906,
         convergence_status="converged",
         iterations=42,
@@ -131,9 +133,12 @@ def test_save_artifacts_npz_schema(tmp_path: Path) -> None:
         "params",
         "contrast",
         "offset",
+        "contrast_per_angle",
+        "offset_per_angle",
         "reduced_chi_squared",
     }
     assert set(loaded.files) == expected
+    np.testing.assert_array_equal(loaded["contrast_per_angle"], [0.1, 0.2, 0.3, 0.4])
 
 
 def test_save_artifacts_json_schema(tmp_path: Path) -> None:
@@ -178,3 +183,81 @@ def test_save_artifacts_lzma_fallback_on_memoryerror(
     _save_fit_artifacts(**_sample_artifact_inputs(tmp_path), compression="lzma")
     assert call_log == ["lzma", "deflate"]
     assert (tmp_path / "c2_fitted_data.npz").exists()
+
+
+def test_save_artifacts_json_per_angle_scaling_and_summary_label(tmp_path: Path) -> None:
+    _save_fit_artifacts(**_sample_artifact_inputs(tmp_path))
+    with open(tmp_path / "simulation_config_fitted.json") as f:
+        fit = json.load(f)["fit"]
+    assert fit["contrast_per_angle"] == [0.1, 0.2, 0.3, 0.4]
+    assert fit["offset_per_angle"] == [1.0, 1.1, 1.2, 1.3]
+    assert (
+        "summary" in fit["scalar_scaling_is_summary"] or "mean" in fit["scalar_scaling_is_summary"]
+    )
+    assert fit["contrast"] == pytest.approx(0.2)  # legacy scalar key kept
+
+
+class _FakeHomodyne:
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, float]] = []
+
+    def compute_c2_single_angle(self, physical, phi, contrast, offset):
+        self.calls.append((contrast, offset))
+        return np.zeros((2, 2))
+
+
+def test_homodyne_export_matches_evaluator_for_unsorted_angles(monkeypatch) -> None:
+    from xpcsjax.viz import nlsq_plots as npl
+
+    # Fit stores scaling in SORTED-unique phi order: slots for phi = 0, 45, 90.
+    contrasts = np.array([0.1, 0.2, 0.3])
+    offsets = np.array([1.1, 1.2, 1.3])
+    phi_rows = np.array([90.0, 0.0, 45.0])  # unsorted data rows
+    data = {"phi_angles_list": phi_rows}
+    model = _FakeHomodyne()
+    monkeypatch.setattr(npl, "_is_homodyne_family", lambda m: True)
+    monkeypatch.setattr(
+        npl,
+        "_homodyne_scaling_arrays",
+        lambda m, r: (contrasts, offsets, np.zeros(1), ["D0"]),
+    )
+    monkeypatch.setattr(npl, "_stateful_model_at_fit_q", lambda m, d: m)
+
+    c_rows, o_rows = npl._per_angle_scaling_rows(model, None, data, 3)
+    np.testing.assert_array_equal(c_rows, [0.3, 0.1, 0.2])
+    np.testing.assert_array_equal(o_rows, [1.3, 1.1, 1.2])
+    for i, phi in enumerate(phi_rows):
+        npl._evaluate_c2_per_angle(model, None, data, {}, float(phi), phi_index=i)
+    assert model.calls == list(zip(c_rows.tolist(), o_rows.tolist(), strict=True))
+
+
+def test_heterodyne_export_is_row_ordered_with_duplicate_angles(monkeypatch) -> None:
+    from xpcsjax.viz import nlsq_plots as npl
+
+    c = np.array([0.1, 0.2, 0.3])
+    o = np.array([1.1, 1.2, 1.3])
+    monkeypatch.setattr(npl, "_is_homodyne_family", lambda m: False)
+    monkeypatch.setattr(
+        npl, "_unpack_heterodyne_scaling", lambda m, r, n_phi_expected: (c, o, np.zeros(1), 3)
+    )
+    # Rows 0 and 2 share phi=10: export must follow ROW index, not a phi lookup.
+    c_rows, o_rows = npl._per_angle_scaling_rows(object(), None, {}, 3)
+    np.testing.assert_array_equal(c_rows, c)
+    np.testing.assert_array_equal(o_rows, o)
+
+
+def test_homodyne_export_missing_scaling_pair_yields_nan(monkeypatch) -> None:
+    from xpcsjax.viz import nlsq_plots as npl
+
+    # 3 distinct angles but only 2 fitted pairs: the third row has no pair -> NaN, no raise.
+    data = {"phi_angles_list": np.array([0.0, 45.0, 90.0])}
+    monkeypatch.setattr(npl, "_is_homodyne_family", lambda m: True)
+    monkeypatch.setattr(
+        npl,
+        "_homodyne_scaling_arrays",
+        lambda m, r: (np.array([0.1, 0.2]), np.array([1.1, 1.2]), np.zeros(1), ["D0"]),
+    )
+    c_rows, o_rows = npl._per_angle_scaling_rows(object(), None, data, 3)
+    np.testing.assert_array_equal(c_rows[:2], [0.1, 0.2])
+    np.testing.assert_array_equal(o_rows[:2], [1.1, 1.2])
+    assert np.isnan(c_rows[2]) and np.isnan(o_rows[2])
