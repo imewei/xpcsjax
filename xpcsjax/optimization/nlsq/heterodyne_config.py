@@ -10,7 +10,7 @@ fitting of heterodyne XPCS correlation functions:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Any, Literal, get_args
 
 import numpy as np
@@ -1184,6 +1184,7 @@ class NLSQConfig:
                 logger.warning("NLSQConfig.from_dict: unrecognised key %r — ignoring", key)
 
         kwargs: dict[str, Any] = {}
+        _field_defaults = {f.name: f.default for f in fields(cls) if f.default is not MISSING}
 
         # --- Parse scalar fields -----------------------------------------
         for field_name, kind in known_scalar_fields.items():
@@ -1209,18 +1210,25 @@ class NLSQConfig:
             if raw is None and kind in ("int", "float", "bool", "str"):
                 continue  # use dataclass default
 
+            # An unparseable / non-finite value falls back to the field's own
+            # dataclass default, never a fixed 0 / 0.0 / False.
+            fb = _field_defaults.get(field_name, _SENTINEL)
             if kind == "float":
-                kwargs[field_name] = safe_float(raw, 0.0)
+                kwargs[field_name] = safe_float(raw, 0.0 if fb is _SENTINEL else fb)
             elif kind == "int":
-                kwargs[field_name] = safe_int(raw, 0)
+                kwargs[field_name] = safe_int(raw, 0 if fb is _SENTINEL else fb)
             elif kind == "bool":
-                kwargs[field_name] = safe_bool(raw, False)
+                kwargs[field_name] = safe_bool(raw, False if fb is _SENTINEL else fb)
             elif kind == "str":
                 kwargs[field_name] = str(raw)
             elif kind == "float_or_none":
-                kwargs[field_name] = None if raw is None else safe_float(raw, 0.0)
+                kwargs[field_name] = (
+                    None if raw is None else safe_float(raw, 0.0 if fb is _SENTINEL else fb)
+                )
             elif kind == "int_or_none":
-                kwargs[field_name] = None if raw is None else safe_int(raw, 0)
+                kwargs[field_name] = (
+                    None if raw is None else safe_int(raw, 0 if fb is _SENTINEL else fb)
+                )
             elif kind == "str_or_none":
                 kwargs[field_name] = None if raw is None else str(raw)
             elif kind == "passthrough":

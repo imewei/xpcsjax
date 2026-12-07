@@ -2343,3 +2343,105 @@ def test_streaming_unrepresentable_layer_numbers_use_defaults(bad):
     # A huge but valid integer threshold is a real setting, not a bad value: n_phi < 10**400.
     expected = "individual" if bad == 10**400 else "averaged"
     assert info["anti_degeneracy"]["per_angle_mode"] == expected
+
+
+def test_streaming_l2_covariance_dof_excludes_zero_weight_rows(monkeypatch):
+    """L2 ``s2`` divides by contributing observations, not residual length.
+
+    A zero-weight pixel keeps its row (sigma = inf) but is not an observation
+    (CLAUDE.md, 2026-11 contracts), so the DOF must be ``n_contributing - n_params``.
+    """
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
+        build_heterodyne_stratified_data,
+    )
+    from xpcsjax.optimization.nlsq.strategies import (
+        heterodyne_hybrid_streaming as hs,
+    )
+
+    monkeypatch.setattr(
+        hs.ChunkedObjective, "hessian", lambda self, params, aux=None: np.eye(params.shape[0]) * 4.0
+    )
+    model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=6)
+    rng = np.random.default_rng(seed=20260822)
+    c2_noisy = c2 + rng.normal(0.0, 1e-3, size=c2.shape)
+    weights = np.ones_like(c2_noisy)
+    weights[:, 3:, 3:] = 0.0  # mask a block of pixels in every angle
+    strat = build_heterodyne_stratified_data(model, c2_noisy, phi, weights=weights)
+    lo, hi = model.param_manager.get_bounds()
+
+    popt, pcov, info = hs.fit_with_stratified_hybrid_streaming_heterodyne(
+        stratified_data=strat,
+        model=model,
+        physical_param_names=list(model.param_manager.varying_names),
+        initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+        bounds=(np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)),
+        hybrid_config={
+            "warmup_iterations": 5,
+            "max_warmup_iterations": 10,
+            "gauss_newton_max_iterations": 5,
+            "verbose": 0,
+        },
+        anti_degeneracy_config={
+            "per_angle_mode": "individual",
+            "hierarchical": {"enable": True, "max_outer_iterations": 2},
+        },
+    )
+
+    n = popt.shape[0]
+    assert info["n_data_points"] < info["n_data_rows"], "fixture must mask rows"
+    assert info["n_data_points"] > n, "fixture must keep positive DOF"
+    assert info["covariance_is_placeholder"] is False
+    final_cost = float(
+        info["hybrid_streaming_diagnostics"]["gauss_newton_diagnostics"]["final_cost"]
+    )
+    s2 = final_cost / (int(info["n_data_points"]) - n)
+    np.testing.assert_allclose(pcov, 2.0 * s2 * np.eye(n) / 4.0, rtol=1e-10)
+
+
+def test_l2_no_data_dof_marks_nested_placeholder_flag(monkeypatch):
+    """8 observations < params with a positive-definite Hessian: both flags say placeholder."""
+    import jax.numpy as jnp
+
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_data import (
+        build_heterodyne_stratified_data,
+    )
+    from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as hs
+
+    model, c2, phi = _make_synthetic_heterodyne(n_phi=2, n_t=8)
+    weights = np.zeros_like(c2)
+    weights[0, 1, 3] = weights[0, 2, 5] = weights[0, 4, 6] = weights[0, 3, 7] = 1.0
+    weights[1, 1, 4] = weights[1, 2, 6] = weights[1, 3, 5] = weights[1, 5, 7] = 1.0
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=weights)
+    monkeypatch.setattr(
+        hs.jax, "hessian", lambda fun: lambda p: jnp.eye(p.shape[0], dtype=jnp.float64)
+    )
+
+    lo, hi = model.param_manager.get_bounds()
+    popt, pcov, info = hs.fit_with_stratified_hybrid_streaming_heterodyne(
+        stratified_data=strat,
+        model=model,
+        physical_param_names=list(model.param_manager.varying_names),
+        initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+        bounds=(np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)),
+        hybrid_config={
+            "warmup_iterations": 2,
+            "max_warmup_iterations": 4,
+            "gauss_newton_max_iterations": 2,
+            "verbose": 0,
+        },
+        anti_degeneracy_config={
+            "per_angle_mode": "individual",
+            "hierarchical": {
+                "enable": True,
+                "max_outer_iterations": 1,
+                "physical_max_iterations": 2,
+                "per_angle_max_iterations": 2,
+            },
+            "regularization": {"enable": False},
+        },
+    )
+
+    assert info["n_data_points"] == 8 and info["n_data_points"] <= popt.size
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
+    assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True

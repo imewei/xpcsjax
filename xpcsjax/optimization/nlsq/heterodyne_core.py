@@ -1741,6 +1741,9 @@ def _fit_joint_averaged_multi_phi(
         # skip). Build as a plain result for stats; the ``global_escape`` tag is
         # set independently below, so the skip is still recorded.
         is_escape = False
+    # A pure revert carries no escape tag: label it as such and flag its dropped
+    # covariance as a placeholder (only a tagged escape is exempt).
+    pure_revert = is_escape and global_escape_tag is None
 
     fitted_physics = fitted_all[:n_physics_varying]
     fitted_contrast = float(fitted_all[n_physics_varying])
@@ -1957,7 +1960,7 @@ def _fit_joint_averaged_multi_phi(
         # True when the reported covariance is NOT a measured estimate (all-NaN
         # from a singular / absent solver covariance, or no data dof); an escape
         # with dof left carries its own ``global_escape`` marker instead.
-        covariance_is_placeholder=(not is_escape or n_valid <= n_total_params)
+        covariance_is_placeholder=(not is_escape or pure_revert or n_valid <= n_total_params)
         and not bool(np.all(np.isfinite(uncertainties))),
         # The solver residual carries exactly the valid observations here (no
         # padding, diagonal + t=0 excluded) plus any L3 penalty rows, which the
@@ -1981,11 +1984,23 @@ def _fit_joint_averaged_multi_phi(
         offset_initial_average=float(avg_offset),
         phi_angles=np.asarray(phi_angles, dtype=np.float64),
         n_angles_joint=n_phi,
-        convergence_reason=("global_escape" if is_escape else joint_result.convergence_reason),
+        convergence_reason=(
+            "keep_better_floor_revert"
+            if pure_revert
+            else "global_escape"
+            if is_escape
+            else joint_result.convergence_reason
+        ),
         n_function_evals=(0 if is_escape else int(joint_result.n_function_evals or 0)),
         n_iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
         wall_time_seconds=wall_time,
-        message=("global escape" if is_escape else str(joint_result.message)),
+        message=(
+            "keep-better floor revert"
+            if pure_revert
+            else "global escape"
+            if is_escape
+            else str(joint_result.message)
+        ),
         **hierarchical_extras,
         **regularization_extras,
         **gradient_monitor_extras,
@@ -4226,19 +4241,29 @@ def _build_joint_result(
     # Solve-shape diagnostics. A global escape supplies no NLSQResult; report
     # neutral defaults (the escape's own convergence is summarised by the
     # ``global_escape`` tag below).
-    convergence_reason = (
-        joint_result.convergence_reason if joint_result is not None else "global_escape"
-    )
+    # A pure floor revert (no joint_result, no escape tag) is not an escape: it
+    # reports its own reason and its dropped covariance is a placeholder.
+    _pure_revert = joint_result is None and global_escape is None
+    if joint_result is not None:
+        convergence_reason = joint_result.convergence_reason
+    else:
+        convergence_reason = "keep_better_floor_revert" if _pure_revert else "global_escape"
     n_function_evals = int(joint_result.n_function_evals or 0) if joint_result is not None else 0
     n_iterations = int(joint_result.n_iterations or 0) if joint_result is not None else 0
-    solve_message = str(joint_result.message) if joint_result is not None else "global escape"
+    solve_message = (
+        str(joint_result.message)
+        if joint_result is not None
+        else ("keep-better floor revert" if _pure_revert else "global escape")
+    )
 
     diagnostics = _build_heterodyne_diagnostics(
         per_angle_mode=per_angle_mode_label,
         chi2_per_angle=chi2_per_angle,
         scaling_source="fitted",
         parameter_names=joint_param_names,
-        covariance_is_placeholder=(joint_result is not None or n_valid <= n_total_params)
+        covariance_is_placeholder=(
+            joint_result is not None or _pure_revert or n_valid <= n_total_params
+        )
         and not bool(np.all(np.isfinite(uncertainties))),
         covariance_dof={
             "n_rows_solver": int(data_only_residual.size) + int(n_penalty_rows),
