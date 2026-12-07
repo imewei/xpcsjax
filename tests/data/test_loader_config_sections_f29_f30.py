@@ -78,7 +78,7 @@ def test_export_flag_on_writes_quality_report(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     "section",
-    ["data_filtering", "optimization_config", "quality_control", "preprocessing"],
+    ["quality_control", "preprocessing"],
 )
 def test_null_config_sections_do_not_crash(tmp_path, monkeypatch, section) -> None:
     """A blank YAML section (``None``) reads as absent (F30)."""
@@ -87,10 +87,24 @@ def test_null_config_sections_do_not_crash(tmp_path, monkeypatch, section) -> No
     assert data["c2_exp"].shape == (1, 6, 6)
 
 
-def test_null_nested_angle_filtering_does_not_crash(tmp_path, monkeypatch) -> None:
-    cfg = _config(tmp_path, optimization_config={"angle_filtering": None})
-    data = _load(tmp_path, monkeypatch, cfg)
-    assert data["c2_exp"].shape == (1, 6, 6)
+_FILTERING = {"enabled": True, "q_range": {"min": 0.0, "max": 1.0}}
+
+
+@pytest.mark.parametrize(
+    ("sections", "expected"),
+    [
+        ({"data_filtering": None}, None),
+        ({"data_filtering": _FILTERING, "optimization_config": None}, [0]),
+        ({"data_filtering": _FILTERING, "optimization_config": {"angle_filtering": None}}, [0]),
+    ],
+    ids=["data_filtering", "optimization_config", "angle_filtering"],
+)
+def test_null_filtering_sections_read_as_absent(tmp_path, sections, expected) -> None:
+    """Called directly: a cached load never reaches the filtering code."""
+    (tmp_path / "dummy.npz").touch()
+    loader = XPCSDataLoader(config_dict=_config(tmp_path, **sections))
+    selected = loader._get_selected_indices(np.array([0.01]), np.array([0.0]))
+    assert selected is None if expected is None else list(selected) == expected
 
 
 def test_null_experimental_data_is_rejected_cleanly(tmp_path) -> None:

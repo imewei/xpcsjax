@@ -11,7 +11,7 @@ from xpcsjax.optimization.nlsq.recovery import execute_with_recovery
 
 
 def test_f3_batch_deadline_scales_with_rounds_of_tasks(monkeypatch):
-    """_WORKER_TIMEOUT is per task: 5 starts on 2 workers need 3 rounds."""
+    """_WORKER_TIMEOUT is per round: 5 starts on 2 workers need 3 rounds."""
     seen = {}
 
     class _Pool:
@@ -50,34 +50,42 @@ def test_f3_batch_deadline_scales_with_rounds_of_tasks(monkeypatch):
     assert seen["timeout"] == ms._WORKER_TIMEOUT * 3
 
 
-def test_f11_uncached_adapter_model_is_jax_traceable():
+def test_f11_uncached_adapter_model_is_jax_traceable_and_matches_the_cached_one():
     import jax
     import jax.numpy as jnp
 
     from xpcsjax.optimization.nlsq.adapter import AdapterConfig, NLSQAdapter
 
     dt = 0.5
-    adapter = NLSQAdapter(config=AdapterConfig(enable_cache=False, enable_jit=False))
     data = {
-        "t1": np.array([0.0, dt]),
-        "t2": np.array([0.0, dt]),
-        "phi": np.array([0.0]),
+        "t1": dt * np.arange(3),
+        "t2": dt * np.arange(3),
+        "phi": np.array([0.0, 90.0]),
         "q": 0.01,
         "dt": dt,
         "L": 1.0,
     }
-    model_func, _, _ = adapter._build_model_function(
-        data=data,
-        config={"analyzer_parameters": {"dt": dt}},
-        analysis_mode="static_isotropic",
-        per_angle_scaling=True,
-        n_phi=1,
-    )
-    xdata = np.array([[0.0, dt, 0.0], [dt, dt, 0.0]])
-    params = jnp.array([0.5, 1.0, 100.0, 0.5, 1.0])  # contrast, offset, D0, alpha, D_offset
-    out = jax.jit(lambda p: model_func(jnp.asarray(xdata), *p))(params)
-    assert out.shape == (2,)
-    assert np.all(np.isfinite(np.asarray(out)))
+    # columns: t1, t2, phi index
+    xdata = np.array([[0.0, dt, 0.0], [dt, 2 * dt, 1.0], [0.0, 2 * dt, 1.0]])
+    # contrast x2, offset x2, D0, alpha, D_offset
+    params = jnp.array([0.5, 0.4, 1.0, 1.1, 100.0, 0.5, 1.0])
+    outputs = {}
+    for cached in (False, True):
+        adapter = NLSQAdapter(config=AdapterConfig(enable_cache=cached, enable_jit=False))
+        model_func, _, _ = adapter._build_model_function(
+            data=data,
+            config={"analyzer_parameters": {"dt": dt}},
+            analysis_mode="static_isotropic",
+            per_angle_scaling=True,
+            n_phi=2,
+        )
+        if cached:
+            outputs[cached] = np.asarray(model_func(jnp.asarray(xdata), *params))
+        else:
+            outputs[cached] = np.asarray(jax.jit(lambda p, f=model_func: f(xdata, *p))(params))
+
+    assert outputs[False].shape == (3,)
+    np.testing.assert_allclose(outputs[False], outputs[True], rtol=1e-12)
 
 
 def test_f13_adapter_reports_solver_iterations_not_nfev():

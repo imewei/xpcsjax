@@ -113,6 +113,37 @@ def test_ooc_setup_failure_does_not_allocate_shared_memory(monkeypatch):
     assert created == []
 
 
+class _Abort(BaseException):
+    """Not an Exception, so no solver fallback can absorb it."""
+
+
+@pytest.mark.parametrize("failing_step", ["__init__", "shutdown"])
+def test_ooc_shared_memory_is_released_when_the_pool_fails(monkeypatch, failing_step):
+    from tests.optimization import test_out_of_core_scaling as scaling
+
+    released: list[bool] = []
+
+    class _Spy(pa.OOCSharedArrays):
+        def cleanup(self):
+            released.append(True)
+            super().cleanup()
+
+    real = getattr(pa.OOCComputePool, failing_step)
+
+    def fail(self, *a, **k):
+        if failing_step == "shutdown":
+            real(self, *a, **k)
+        raise _Abort
+
+    monkeypatch.setattr(pa, "OOCSharedArrays", _Spy)
+    monkeypatch.setattr(pa, "should_use_parallel_compute", lambda n: True)
+    monkeypatch.setattr(pa.OOCComputePool, failing_step, fail)
+
+    with pytest.raises(_Abort):
+        scaling._fit(monkeypatch, "static_isotropic", {})
+    assert released
+
+
 def test_bound_stuck_ignores_nan_placeholder_covariance():
     n_phi = 1
     popt = np.array([1.0, 0.0, 10.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0])

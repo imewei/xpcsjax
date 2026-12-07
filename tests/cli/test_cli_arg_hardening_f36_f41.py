@@ -14,7 +14,7 @@ def _parse(*extra: str):
     return create_parser().parse_args(["--config", "c.yaml", *extra])
 
 
-@pytest.mark.parametrize("flag", ["--threa=4", "--no-ji", "--max-iter", "--toler=1e-6"])
+@pytest.mark.parametrize("flag", ["--threa=4", "--no-ji", "--max-iter=5", "--toler=1e-6"])
 def test_abbreviations_rejected(flag):
     # The XLA bootstrap only sees exact tokens, so abbreviations must not parse.
     with pytest.raises(SystemExit):
@@ -33,7 +33,8 @@ def test_abbreviations_rejected(flag):
         ["--initial-D0", "nan"],
         ["--initial-alpha", "inf"],
         ["--contrast", "nan"],
-        ["--offset-sim", "-inf"],
+        ["--offset-sim=-inf"],
+        ["--multistart-n", "0"],
     ],
 )
 def test_nonpositive_or_nonfinite_numeric_rejected(extra):
