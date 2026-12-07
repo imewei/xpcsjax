@@ -1382,6 +1382,18 @@ def _run_full_strategy(
         return _run_parallel_with_progress(worker, starts, n_workers, progress)
 
 
+def _kill_stalled_pool(executor: ProcessPoolExecutor) -> None:
+    """Kill a timed-out pool so its starts do not run beside the sequential rerun."""
+    if hasattr(executor, "kill_workers"):  # Python 3.14+
+        executor.kill_workers()
+        return
+    # shortcut: 3.12/3.13 have no public kill API; drop this when 3.14 is the floor.
+    workers = list((getattr(executor, "_processes", None) or {}).values())
+    executor.shutdown(wait=False, cancel_futures=True)
+    for worker in workers:
+        worker.kill()
+
+
 def _run_parallel_with_progress(
     optimize_func: Callable[[int, NDArray[np.float64]], SingleStartResult],
     starts: NDArray[np.float64],
@@ -1428,13 +1440,11 @@ def _run_parallel_with_progress(
         # NOTE: deliberately NOT a `with ProcessPoolExecutor(...) as executor:`
         # block. ProcessPoolExecutor.__exit__() unconditionally calls
         # shutdown(wait=True), which blocks until every worker process (even
-        # ones already-running when we time out and can't be force-killed)
-        # actually exits -- defeating the whole point of _WORKER_TIMEOUT if a
+        # a hung one) actually exits -- defeating the whole point of _WORKER_TIMEOUT if a
         # worker hangs/deadlocks. Instead we shut down explicitly on every
-        # path: wait=True only on the clean-completion path below, and
-        # wait=False (non-blocking, cancels only not-yet-started futures) on
-        # every timeout/error path so the sequential fallback below can start
-        # without waiting for the stuck worker.
+        # path: wait=True only on the clean-completion path below; timeouts
+        # kill the workers, and other error paths use wait=False so the
+        # sequential fallback can start without waiting.
         executor = ProcessPoolExecutor(
             max_workers=n_workers,
             mp_context=mp_context,
@@ -1475,11 +1485,7 @@ def _run_parallel_with_progress(
                 logger.info("Falling back to sequential execution")
                 fallback_to_sequential = True
                 fallback_reason = f"Worker {idx} timeout"
-                # Drop pending work and stop dispatching. cancel_futures=True
-                # (Py3.9+) cancels not-yet-started futures; already-running
-                # workers still finish (processes can't be force-killed here),
-                # but no new starts are launched.
-                executor.shutdown(wait=False, cancel_futures=True)
+                _kill_stalled_pool(executor)
                 break
             except InstrumentSettingsError:
                 raise  # re-raised below the pool; see the outer handler
@@ -1532,11 +1538,11 @@ def _run_parallel_with_progress(
         logger.info("Falling back to sequential execution")
         fallback_to_sequential = True
         fallback_reason = "Overall timeout"
-        # as_completed() itself timed out waiting for the next future -- shut
-        # down without blocking (see NOTE above); `executor` may be undefined
-        # if construction/submission itself is what raised.
+        # as_completed() itself timed out waiting for the next future -- kill
+        # the pool without blocking (see NOTE above); `executor` may be
+        # undefined if construction/submission itself is what raised.
         if "executor" in locals():
-            executor.shutdown(wait=False, cancel_futures=True)
+            _kill_stalled_pool(executor)
 
     except InstrumentSettingsError:
         # A missing or invalid instrument setting is not an executor failure: the sequential
