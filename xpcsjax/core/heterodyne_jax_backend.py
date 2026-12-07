@@ -329,7 +329,13 @@ def compute_chi_squared(
     c2_model = compute_c2_heterodyne(params, t, q, dt, phi_angle, contrast, offset)
     rows, cols = _offdiag_indices(c2_data.shape[0])
     diff = c2_model[rows, cols] - c2_data[rows, cols]
-    return jnp.sum(diff**2 * weights[rows, cols])
+    w = weights[rows, cols]
+    # Same masking as _sqrt_mask_weights: a non-positive/non-finite weight is not an observation.
+    valid = jnp.isfinite(w) & (w > 0)
+    w = jnp.where(valid, w, 0.0)
+    # Mask before squaring: a huge value under a zero weight would overflow to inf and 0*inf = NaN.
+    diff = jnp.where(valid, diff, 0.0)
+    return jnp.sum(diff**2 * w)
 
 
 @jax.jit

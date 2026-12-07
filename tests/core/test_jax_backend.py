@@ -58,6 +58,32 @@ class TestMeshgridCacheCollision:
         g2, _ = get_cached_meshgrid(t, t)
         assert jnp.allclose(g1, g2)
 
+    def test_cache_is_bounded_by_total_bytes(self, monkeypatch) -> None:
+        """The LRU must evict on total cached bytes, not only entry count."""
+        import xpcsjax.core.jax_backend as jb
+
+        # One 100x100 float64 grid pair = 160 kB; budget fits two of them.
+        monkeypatch.setattr(jb, "_MESHGRID_CACHE_MAX_BYTES", 400_000)
+        clear_meshgrid_cache()
+        for k in range(5):
+            t = jnp.linspace(0.0, 1.0 + k, 100, dtype=jnp.float64)
+            get_cached_meshgrid(t, t)
+        cached = sum(a.nbytes + b.nbytes for a, b in jb._meshgrid_cache.values())
+        assert cached <= 400_000
+        assert len(jb._meshgrid_cache) == 2
+
+    def test_oversized_entry_is_returned_but_not_cached(self, monkeypatch) -> None:
+        """A grid larger than the whole byte budget is still meshed, just not retained."""
+        import xpcsjax.core.jax_backend as jb
+
+        monkeypatch.setattr(jb, "_MESHGRID_CACHE_MAX_BYTES", 1_000)
+        clear_meshgrid_cache()
+        t1 = jnp.linspace(0.0, 1.0, 4, dtype=jnp.float64)
+        t2 = jnp.linspace(0.0, 1.0, 50, dtype=jnp.float64)
+        a, b = get_cached_meshgrid(t1, t2)
+        assert a.shape == (4, 50) and b.shape == (4, 50)
+        assert len(jb._meshgrid_cache) == 0
+
     def test_longer_arrays_with_same_endpoints_differ(self) -> None:
         """For N=8 arrays, uniform vs non-uniform spacing at same endpoints differ."""
         t_uniform = jnp.linspace(0.0, 7.0, 8, dtype=jnp.float64)
