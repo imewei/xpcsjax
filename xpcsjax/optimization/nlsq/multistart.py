@@ -34,7 +34,7 @@ from xpcsjax.utils.logging import get_logger
 
 # Timeout for individual worker results (seconds)
 # If a worker doesn't return within this time, we fall back to sequential
-_WORKER_TIMEOUT = 1800  # 30 minutes per worker
+_WORKER_TIMEOUT = 1800  # 30 minutes per task (the batch deadline scales with the rounds of tasks)
 
 # Maximum data points for parallel execution
 # Beyond this, sequential execution is used to avoid memory/serialization issues
@@ -1450,7 +1450,9 @@ def _run_parallel_with_progress(
         completed_count = 0
         total_count = len(futures)
 
-        for future in as_completed(futures, timeout=_WORKER_TIMEOUT):
+        # The budget is per task: with more starts than workers the tasks run in rounds.
+        batch_timeout = _WORKER_TIMEOUT * -(-len(starts) // n_workers)
+        for future in as_completed(futures, timeout=batch_timeout):
             idx = futures[future]
             try:
                 # Timeout for individual result retrieval
@@ -1526,10 +1528,10 @@ def _run_parallel_with_progress(
             )
 
     except TimeoutError:
-        logger.warning(f"Parallel execution timed out after {_WORKER_TIMEOUT}s")
+        logger.warning("Parallel execution timed out (per-task budget exhausted)")
         logger.info("Falling back to sequential execution")
         fallback_to_sequential = True
-        fallback_reason = f"Overall timeout ({_WORKER_TIMEOUT}s)"
+        fallback_reason = "Overall timeout"
         # as_completed() itself timed out waiting for the next future -- shut
         # down without blocking (see NOTE above); `executor` may be undefined
         # if construction/submission itself is what raised.

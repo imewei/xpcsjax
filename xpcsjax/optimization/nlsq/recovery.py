@@ -263,11 +263,8 @@ def execute_with_recovery(
     # Lowest-cost usable solve whose covariance came back NaN/Inf.
     best_unknown: tuple[float, np.ndarray, np.ndarray, dict] | None = None
 
-    def _objective(params: np.ndarray, result: Any) -> float:
-        """Return the solver cost ``0.5 · Σρ``, computing it when none is reported."""
-        cost = getattr(result, "cost", None)
-        if cost is not None:
-            return float(cost)
+    def _cost_at(params: np.ndarray) -> float:
+        """Return the solver cost ``0.5 · Σρ`` at ``params`` from the residual callable."""
         probe = getattr(residual_fn, "fn", residual_fn)
         if hasattr(probe, "n_total_points"):
             residuals = np.asarray(residual_fn(params))
@@ -276,6 +273,11 @@ def execute_with_recovery(
             if sigma is not None:
                 residuals = residuals / np.asarray(sigma)
         return float(0.5 * np.sum(_rho(loss_name, residuals**2)[0]))
+
+    def _objective(params: np.ndarray, result: Any) -> float:
+        """Return the solver cost ``0.5 · Σρ``, computing it when none is reported."""
+        cost = getattr(result, "cost", None)
+        return float(cost) if cost is not None else _cost_at(params)
 
     def _accept_unknown() -> tuple[np.ndarray, np.ndarray, dict, list[str], str]:
         assert best_unknown is not None
@@ -305,16 +307,8 @@ def execute_with_recovery(
             )
 
             if initial_cost is None:
-                # Sniff THROUGH a FunctionEvaluationCounter: the counter is a
-                # transparent call-count wrapper and says nothing about the
-                # wrapped callable's signature, so treating it as params-only
-                # called a model fn f(xdata, *params) as f(params).
-                _probe = getattr(residual_fn, "fn", residual_fn)
-                if hasattr(_probe, "n_total_points"):
-                    initial_residuals = residual_fn(current_params)
-                else:
-                    initial_residuals = residual_fn(xdata, *current_params)
-                initial_cost = float(np.sum(initial_residuals**2))
+                # Same residual construction as the solver cost (see ``_cost_at``).
+                initial_cost = _cost_at(current_params)
 
             if use_large:
                 log.debug("Using curve_fit_large with NLSQ automatic memory management")

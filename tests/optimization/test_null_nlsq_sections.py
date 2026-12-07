@@ -28,6 +28,29 @@ def test_diagnostics_flag_still_reads_enabled():
     assert _is_nlsq_diagnostics_enabled(cfg) is True
 
 
+def test_diagnostics_flag_accepts_legacy_enable_spelling():
+    cfg = {"optimization": {"nlsq": {"diagnostics": {"enable": True}}}}
+    assert _is_nlsq_diagnostics_enabled(cfg) is True
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "nan"])
+def test_initial_parameter_values_reject_non_finite(bad):
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.core import _load_initial_params_from_config
+
+    cfg = SimpleNamespace(
+        config={
+            "initial_parameters": {
+                "parameter_names": ["D0", "alpha", "D_offset"],
+                "values": [1000.0, bad, 0.0],
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="initial_parameters.values"):
+        _load_initial_params_from_config(cfg, "static_isotropic", None)
+
+
 _BAD_ANTI_DEGENERACY = [
     {"optimization": "auto"},
     {"optimization": {"nlsq": "auto"}},
@@ -88,3 +111,22 @@ def test_stratified_route_tolerates_blank_sections(monkeypatch, key):
     config = ConfigManager(config_override=_config(extra_top={"optimization": optimization}))
     result = fit_nlsq(_synthetic_data("laminar_flow"), config)
     assert result.recovery_actions == ["stratified_least_squares_method"]
+
+
+@pytest.mark.parametrize(
+    ("diagnostics", "expected"),
+    [
+        ({"enabled": False}, False),
+        ({"enabled": True}, True),
+        ({"enable": False}, False),
+        ({"enabled": False, "enable": True}, False),  # ``enabled`` wins
+        ({}, True),  # dataclass default
+    ],
+)
+def test_nlsq_config_from_dict_reads_both_diagnostics_spellings(diagnostics, expected):
+    from xpcsjax.optimization.nlsq.config import NLSQConfig
+
+    cfg = NLSQConfig.from_dict({"diagnostics": diagnostics})
+    assert cfg.enable_diagnostics is expected
+    # The serialized form round-trips.
+    assert NLSQConfig.from_dict(cfg.to_dict()).enable_diagnostics is expected

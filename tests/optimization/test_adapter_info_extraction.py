@@ -25,7 +25,7 @@ from xpcsjax.optimization.nlsq.adapter import NLSQAdapter
 PHI = np.array([0.0, 45.0, 90.0])
 N_T = 4
 T1 = np.tile(np.arange(N_T, dtype=float), len(PHI))
-T2 = T1.copy()
+T2 = T1 + 1.0  # off-diagonal: the adapter drops t1 == t2 rows
 G2 = np.ones_like(T1)
 DATA = {"phi": PHI, "t1": T1, "t2": T2, "g2": G2}
 
@@ -62,7 +62,7 @@ def test_fit_reads_top_level_diagnostics_not_empty_info():
     adapter = _make_adapter_with_stubbed_curve_fit(result)
     opt_result = adapter.fit(
         data=DATA,
-        config={},
+        config={"analyzer_parameters": {"dt": 1.0}},
         initial_params=popt,
         bounds=(np.array([0.0, 0.0]), np.array([10.0, 10.0])),
     )

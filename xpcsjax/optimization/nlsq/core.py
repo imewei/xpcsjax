@@ -1075,7 +1075,9 @@ def _is_nlsq_diagnostics_enabled(config: ConfigManager | dict[str, Any]) -> bool
         return False
 
     nlsq_section = extract_nlsq_settings(config_dict)
-    return bool(dict_section(nlsq_section, "diagnostics").get("enabled", False))
+    diagnostics = dict_section(nlsq_section, "diagnostics")
+    # ``enabled`` is the template spelling; ``enable`` is accepted for NLSQConfig/wrapper parity.
+    return bool(diagnostics.get("enabled", diagnostics.get("enable", False)))
 
 
 def _extract_shear_transform_config(
@@ -1155,7 +1157,9 @@ def _load_initial_params_from_config(
     params = {}
     for name, value in zip(names, values, strict=False):
         mapped_name = NAME_MAP.get(name, name)
-        params[mapped_name] = float(value)
+        params[mapped_name] = coerce_finite_float(
+            value, context=f"initial_parameters.values[{name}]"
+        )
 
     # Add scaling parameters if missing
     # (config typically only includes physical parameters)

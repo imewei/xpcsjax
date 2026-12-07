@@ -471,7 +471,8 @@ class NLSQConfig:
             x_scale=config_dict.get("x_scale", "jac"),
             x_scale_map=config_dict.get("x_scale_map"),
             # Diagnostics
-            enable_diagnostics=diagnostics.get("enable", True),
+            # ``enabled`` (template spelling) wins over legacy ``enable``, as in wrapper/core.
+            enable_diagnostics=bool(diagnostics.get("enabled", diagnostics.get("enable", True))),
             # Streaming
             enable_streaming=streaming.get("enable", True),
             streaming_chunk_size=safe_int(streaming.get("chunk_size"), 50000),

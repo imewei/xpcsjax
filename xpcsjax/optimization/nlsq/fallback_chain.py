@@ -329,6 +329,7 @@ def execute_optimization_with_fallback(
     fast_mode: bool = False,
     callback: Callable | None = None,
     sigma: np.ndarray | None = None,
+    convergence: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, dict[str, Any], list[str], str]:
     """Execute optimization with automatic strategy fallback.
 
@@ -378,6 +379,10 @@ def execute_optimization_with_fallback(
         and the recovery executor (root-cause fix: previously computed by the
         caller and silently dropped here). Not forwarded to the STREAMING
         (hybrid-streaming) branch, which has no sigma support yet.
+    convergence : dict[str, float] | None, optional
+        Resolved ``gtol``/``ftol``/``xtol``/``max_nfev`` overlaid on the
+        no-recovery solves' defaults (1e-6 / 1e-6 / 5000; ``xtol`` only when
+        given). The recovery path receives its own scaling and is unaffected.
 
     Returns
     -------
@@ -391,6 +396,12 @@ def execute_optimization_with_fallback(
     """
     current_strategy = strategy
     strategy_attempts: list[OptimizationStrategy] = []
+    _conv_kw: dict[str, float] = {
+        "gtol": 1e-6,
+        "ftol": 1e-6,
+        "max_nfev": 5000,
+        **(convergence or {}),
+    }
 
     while current_strategy is not None:
         try:
@@ -483,9 +494,7 @@ def execute_optimization_with_fallback(
                             bounds=nlsq_bounds if nlsq_bounds is not None else (-np.inf, np.inf),
                             loss=loss_name,
                             x_scale=x_scale_large,
-                            gtol=1e-6,
-                            ftol=1e-6,
-                            max_nfev=5000,
+                            **_conv_kw,
                             verbose=_solver_verbose,
                             show_progress=_solver_show,
                             stability="auto",
@@ -504,9 +513,7 @@ def execute_optimization_with_fallback(
                         bounds=nlsq_bounds,
                         loss=loss_name,
                         x_scale=x_scale_value,
-                        gtol=1e-6,
-                        ftol=1e-6,
-                        max_nfev=5000,
+                        **_conv_kw,
                         verbose=0,
                         stability="auto",
                         rescale_data=False,
