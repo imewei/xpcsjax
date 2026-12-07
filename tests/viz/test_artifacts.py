@@ -261,3 +261,19 @@ def test_homodyne_export_missing_scaling_pair_yields_nan(monkeypatch) -> None:
     np.testing.assert_array_equal(c_rows[:2], [0.1, 0.2])
     np.testing.assert_array_equal(o_rows[:2], [1.1, 1.2])
     assert np.isnan(c_rows[2]) and np.isnan(o_rows[2])
+
+
+def test_heterodyne_export_without_matching_scaling_yields_nan(monkeypatch):
+    """Fewer stored pairs than angles is reported by the per-angle loop, not here."""
+    from xpcsjax.viz import nlsq_plots
+
+    def _raise(*_args, **_kwargs):
+        raise ValueError("1 stored scaling pair for 2 angles")
+
+    monkeypatch.setattr(nlsq_plots, "_is_homodyne_family", lambda _model: False)
+    monkeypatch.setattr(nlsq_plots, "_unpack_heterodyne_scaling", _raise)
+
+    contrasts, offsets = nlsq_plots._per_angle_scaling_rows(object(), object(), {}, 2)
+
+    assert np.isnan(contrasts).all() and np.isnan(offsets).all()
+    assert contrasts.shape == offsets.shape == (2,)

@@ -298,7 +298,11 @@ def _per_angle_scaling_rows(
             np.array([c for c, _ in pairs], dtype=np.float64),
             np.array([o for _, o in pairs], dtype=np.float64),
         )
-    contrasts, offsets, _, _ = _unpack_heterodyne_scaling(model, result, n_phi_expected=n_rows)
+    try:
+        contrasts, offsets, _, _ = _unpack_heterodyne_scaling(model, result, n_phi_expected=n_rows)
+    except ValueError:
+        # Same contract as above: the surface loop reports the failure per angle.
+        return np.full(n_rows, np.nan), np.full(n_rows, np.nan)
     return (
         np.asarray(contrasts, dtype=np.float64)[:n_rows],
         np.asarray(offsets, dtype=np.float64)[:n_rows],
