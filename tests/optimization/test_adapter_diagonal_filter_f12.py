@@ -7,6 +7,7 @@ import pytest
 
 from tests.optimization import test_fixed_parameters_integration as base
 from xpcsjax.config import ConfigManager
+from xpcsjax.config.instrument_settings import InstrumentSettingsError
 from xpcsjax.optimization.nlsq.adapter import AdapterConfig, NLSQAdapter
 from xpcsjax.optimization.nlsq.core import (
     _get_param_names,
@@ -19,10 +20,9 @@ _N_T = 10
 _N_PHI = 2
 
 
-def _fit(*, perturb_diagonal=0.0, enable_cache=True, config_override=None, data_edit=None):
+def _fit(*, perturb_diagonal=0.0, enable_cache=True, solver_config=None, data_edit=None):
     config = ConfigManager(
-        config_override=config_override
-        or base._config(_MODE, extra_top={"optimization": {"max_iterations": 20}})
+        config_override=base._config(_MODE, extra_top={"optimization": {"max_iterations": 20}})
     )
     data = base._synthetic_data(_MODE, n_t=_N_T, n_phi=_N_PHI)
     if perturb_diagonal:
@@ -38,7 +38,12 @@ def _fit(*, perturb_diagonal=0.0, enable_cache=True, config_override=None, data_
     obj = _normalize_data_to_object(data, config, logging.getLogger(__name__))
     solver = NLSQAdapter(AdapterConfig(enable_cache=enable_cache))
     return solver.fit(
-        obj, config, x0, (lower, upper), analysis_mode=_MODE, per_angle_scaling_initial=scaling
+        obj,
+        solver_config or config,
+        x0,
+        (lower, upper),
+        analysis_mode=_MODE,
+        per_angle_scaling_initial=scaling,
     )
 
 
@@ -77,7 +82,9 @@ def test_all_diagonal_data_is_rejected():
 
 
 def test_missing_config_dt_is_never_defaulted():
-    config = base._config(_MODE)
-    del config["analyzer_parameters"]["dt"]
-    with pytest.raises(Exception, match="dt"):
-        _fit(config_override=config)
+    # Only the solver sees the config without dt; data preparation gets the full one.
+    no_dt = base._config(_MODE)
+    del no_dt["analyzer_parameters"]["dt"]
+    solver_config = ConfigManager(config_override=no_dt)
+    with pytest.raises(InstrumentSettingsError, match="analyzer_parameters.dt"):
+        _fit(solver_config=solver_config)

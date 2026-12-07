@@ -93,18 +93,23 @@ def test_ooc_setup_failure_does_not_allocate_shared_memory(monkeypatch):
             super().__init__(*a, **k)
             created.append(self)
 
+    reached: list[bool] = []
+
     def _boom(*a, **k):
+        reached.append(True)
         raise ValueError("setup failure")
 
     monkeypatch.setattr(pa, "OOCSharedArrays", _Spy)
     monkeypatch.setattr(pa, "should_use_parallel_compute", lambda n: True)
     monkeypatch.setattr(out_of_core, "count_residual_rows", _boom)
     try:
-        with pytest.raises(Exception):  # noqa: B017
+        # core turns the ValueError into a failed result, which _fit's route check rejects
+        with pytest.raises(AssertionError, match="out_of_core_delegation"):
             scaling._fit(monkeypatch, "static_isotropic", {})
     finally:
         for shared in created:
             shared.cleanup()
+    assert reached, "the fit never reached the injected setup failure"
     assert created == []
 
 

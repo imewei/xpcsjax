@@ -42,15 +42,21 @@ def test_compressed_modes_x_scale_matches_x0_on_large_tiers(
         np.ones((3, 20, 20)),
         {
             "stratification": {"enabled": True, "target_chunk_size": 100},
-            "nlsq": {"anti_degeneracy": {"per_angle_mode": per_angle_mode}},
+            "nlsq": {
+                "anti_degeneracy": {"per_angle_mode": per_angle_mode},
+                "gtol": 3.3e-7,
+                "max_iterations": 137,
+            },
         },
     )
     config.config.setdefault("performance", {})["strategy_override"] = strategy_override
     seen = []
+    convergence = []
     original = wrapper_module.curve_fit_large
 
     def spy(*args, **kwargs):
         seen.append((np.asarray(kwargs["x_scale"]), np.asarray(kwargs["p0"])))
+        convergence.append((kwargs.get("gtol"), kwargs.get("max_nfev")))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(wrapper_module, "curve_fit_large", spy)
@@ -68,6 +74,7 @@ def test_compressed_modes_x_scale_matches_x0_on_large_tiers(
     assert seen, "the fit did not reach curve_fit_large"
     for x_scale, p0 in seen:
         assert x_scale.shape == p0.shape
+    assert set(convergence) == {(3.3e-7, 137)}  # recovery off still gets the settings
     assert np.all(np.isfinite(result.parameters))
 
 
