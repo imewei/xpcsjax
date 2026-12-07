@@ -458,6 +458,52 @@ def _unique_streaming_axes(stratified_data: Any) -> tuple[np.ndarray, np.ndarray
     return axes[0], axes[1], axes[2]
 
 
+def _find_bound_stuck_params(
+    popt: np.ndarray,
+    pcov: np.ndarray,
+    lower_bounds: Any,
+    upper_bounds: Any,
+    n_phi: int,
+) -> list[tuple[str, str, float, float]]:
+    """Return laminar-flow physical parameters at a bound with zero uncertainty.
+
+    A NaN (placeholder) variance means "uncertainty unknown", not "exactly
+    zero", so it never qualifies; NaN propagates through ``sqrt``/``clip`` and
+    fails the ``< 1e-15`` test.
+    """
+    perr = np.sqrt(np.clip(np.diag(pcov), 0.0, None))
+    param_statuses = _classify_parameter_status(popt, lower_bounds, upper_bounds, atol=1e-6)
+
+    # Layout: [n_phi contrasts] + [n_phi offsets] + [7 physical params]
+    physical_param_names_local = [
+        "D0",
+        "alpha",
+        "D_offset",
+        "gamma_dot_t0",
+        "beta",
+        "gamma_dot_t_offset",
+        "phi0",
+    ]
+
+    found: list[tuple[str, str, float, float]] = []
+    for i, idx in enumerate(range(2 * n_phi, len(popt))):
+        if idx < len(param_statuses):
+            status = param_statuses[idx]
+            uncertainty = perr[idx] if idx < len(perr) else 0.0
+            if (
+                status != "active"
+                and uncertainty < 1e-15
+                and lower_bounds[idx] != upper_bounds[idx]  # held there on purpose
+            ):
+                param_name = (
+                    physical_param_names_local[i]
+                    if i < len(physical_param_names_local)
+                    else f"param[{idx}]"
+                )
+                found.append((param_name, status, popt[idx], uncertainty))
+    return found
+
+
 def fit_with_stratified_hybrid_streaming(
     stratified_data: Any,
     per_angle_scaling: bool,
@@ -1849,38 +1895,7 @@ def fit_with_stratified_hybrid_streaming(
     # This indicates the optimizer could not move these parameters away from bounds
     bound_stuck_warning = None
     if bounds is not None and is_laminar_flow:
-        perr = np.sqrt(np.clip(np.nan_to_num(np.diag(pcov), nan=0.0), 0.0, None))
-        param_statuses = _classify_parameter_status(popt, lower_bounds, upper_bounds, atol=1e-6)
-
-        # Map indices to physical parameter names for laminar_flow mode
-        # Layout: [n_phi contrasts] + [n_phi offsets] + [7 physical params]
-        physical_indices_list = list(range(2 * n_phi, len(popt)))
-        physical_param_names_local = [
-            "D0",
-            "alpha",
-            "D_offset",
-            "gamma_dot_t0",
-            "beta",
-            "gamma_dot_t_offset",
-            "phi0",
-        ]
-
-        bound_stuck_params = []
-        for i, idx in enumerate(physical_indices_list):
-            if idx < len(param_statuses) and idx < len(popt):
-                status = param_statuses[idx]
-                uncertainty = perr[idx] if idx < len(perr) else 0.0
-                if (
-                    status != "active"
-                    and uncertainty < 1e-15
-                    and lower_bounds[idx] != upper_bounds[idx]  # held there on purpose
-                ):
-                    param_name = (
-                        physical_param_names_local[i]
-                        if i < len(physical_param_names_local)
-                        else f"param[{idx}]"
-                    )
-                    bound_stuck_params.append((param_name, status, popt[idx], uncertainty))
+        bound_stuck_params = _find_bound_stuck_params(popt, pcov, lower_bounds, upper_bounds, n_phi)
 
         if bound_stuck_params:
             logger.warning("=" * 80)

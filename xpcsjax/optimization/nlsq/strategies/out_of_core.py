@@ -356,6 +356,22 @@ def fit_with_out_of_core_accumulation(
         dt_val=dt_val,
     )
 
+    # Pure setup (can raise) is computed BEFORE the pool / shared-memory segments
+    # are acquired, so nothing leaks if it fails.
+    # A fixed parameter is not estimated (same rule as stratified_ls.py). The route
+    # reads this from ``info`` so reduced chi-squared uses the covariance's count.
+    n_fixed = 0
+    if free_idx is not None:
+        # One held slot of the expanded (averaged) basis stands for n_phi held angles;
+        # otherwise every represented slot counts once.
+        n_fixed = _n_fixed_for_dof(
+            n_params, len(free_idx), n_held_head, n_phi, expanded=n_params_effective > n_params
+        )
+    n_params_estimated = n_params_effective - n_fixed
+
+    # The kernel zero-masks the diagonal and gives a +inf sigma no weight.
+    n_observed = count_residual_rows(t1_flat, t2_flat, sigma_flat, diagonal_tol=1e-15)
+
     # Lazy import for parallel chunk accumulation
     from xpcsjax.optimization.nlsq.parallel_accumulator import (
         OOCComputePool,
@@ -437,6 +453,11 @@ def fit_with_out_of_core_accumulation(
                 ooc_shared.cleanup()
                 ooc_shared = None
             ooc_pool = None
+        except BaseException:
+            # Any other setup failure must not leak /dev/shm segments.
+            if ooc_shared is not None:
+                ooc_shared.cleanup()
+            raise
 
     def evaluate_total_chi2(params_eval: Any) -> float:
         stride = chi2_stride
@@ -528,20 +549,6 @@ def fit_with_out_of_core_accumulation(
         if free_idx is None:
             return active_step
         return jnp.zeros(n_params).at[jnp.asarray(free_idx)].set(active_step)
-
-    # A fixed parameter is not estimated (same rule as stratified_ls.py). The route
-    # reads this from ``info`` so reduced chi-squared uses the covariance's count.
-    n_fixed = 0
-    if free_idx is not None:
-        # One held slot of the expanded (averaged) basis stands for n_phi held angles;
-        # otherwise every represented slot counts once.
-        n_fixed = _n_fixed_for_dof(
-            n_params, len(free_idx), n_held_head, n_phi, expanded=n_params_effective > n_params
-        )
-    n_params_estimated = n_params_effective - n_fixed
-
-    # The kernel zero-masks the diagonal and gives a +inf sigma no weight.
-    n_observed = count_residual_rows(t1_flat, t2_flat, sigma_flat, diagonal_tol=1e-15)
 
     def _pcov_from_active_jtj(active_JtJ: Any, chi2: float, count: int) -> tuple[np.ndarray, bool]:
         """Invert the free-submatrix Hessian into a full-length covariance.
@@ -801,10 +808,13 @@ def fit_with_out_of_core_accumulation(
             _final_accum = _accumulate_at(params_curr)
     finally:
         # Clean up parallel compute pool and shared memory
-        if ooc_pool is not None:
-            ooc_pool.shutdown()
-        if ooc_shared is not None:
-            ooc_shared.cleanup()
+        try:
+            if ooc_pool is not None:
+                ooc_pool.shutdown()
+        finally:
+            # Unlink /dev/shm segments even if the pool shutdown raised.
+            if ooc_shared is not None:
+                ooc_shared.cleanup()
 
     if _early_result is not None:
         return _early_result
