@@ -167,16 +167,8 @@ def accumulate_chunks_parallel(
         if chunks[w::n_workers]
     ]
 
-    total_JtJ = np.zeros_like(partials[0][0])
-    total_Jtr = np.zeros_like(partials[0][1])
-    total_chi2 = 0.0
-    total_count = 0
-    for JtJ, Jtr, chi2, count in partials:
-        total_JtJ += JtJ
-        total_Jtr += Jtr
-        total_chi2 += chi2
-        total_count += count
-    return total_JtJ, total_Jtr, total_chi2, total_count
+    total_JtJ, total_Jtr, total_chi2, _ = accumulate_chunks_sequential([p[:3] for p in partials])
+    return total_JtJ, total_Jtr, total_chi2, len(chunks)
 
 
 # ============================================================================
@@ -364,7 +356,7 @@ def _ooc_worker_init(
 
     jax.config.update("jax_enable_x64", True)
 
-    # Persistent compilation cache (CLAUDE.md rule #9). xpcsjax-specific default
+    # Persistent compilation cache. xpcsjax-specific default
     # dir (never the upstream homodyne package's), JAX's normal min-compile-time
     # threshold (sub-second compiles are not worth persisting), and a bounded size
     # unless the user set one explicitly.

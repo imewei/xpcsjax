@@ -538,9 +538,7 @@ class ConfigManager:
         # this, self.analysis_mode (strict AnalysisMode(value)) and
         # _get_parameter_manager()'s hand-rolled synonym matching can disagree
         # on the same unnormalized string (e.g. "HETERODYNE").
-        if keys == ["analysis_mode"]:
-            self._normalize_schema()
-        elif keys[0] == "experimental_data":
+        if keys == ["analysis_mode"] or keys[0] == "experimental_data":
             self._normalize_schema()
 
         # Invalidate cached ParameterManager — config mutations may change

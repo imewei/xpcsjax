@@ -1243,23 +1243,19 @@ class NLSQConfig:
 
             # An unparseable / non-finite value falls back to the field's own
             # dataclass default, never a fixed 0 / 0.0 / False.
-            fb = _field_defaults.get(field_name, _SENTINEL)
+            fb: Any = _field_defaults.get(field_name)
             if kind == "float":
-                kwargs[field_name] = safe_float(raw, 0.0 if fb is _SENTINEL else fb)
+                kwargs[field_name] = safe_float(raw, fb)
             elif kind == "int":
-                kwargs[field_name] = safe_int(raw, 0 if fb is _SENTINEL else fb)
+                kwargs[field_name] = safe_int(raw, fb)
             elif kind == "bool":
-                kwargs[field_name] = safe_bool(raw, False if fb is _SENTINEL else fb)
+                kwargs[field_name] = safe_bool(raw, fb)
             elif kind == "str":
                 kwargs[field_name] = str(raw)
             elif kind == "float_or_none":
-                kwargs[field_name] = (
-                    None if raw is None else safe_float(raw, 0.0 if fb is _SENTINEL else fb)
-                )
+                kwargs[field_name] = None if raw is None else safe_float(raw, fb)
             elif kind == "int_or_none":
-                kwargs[field_name] = (
-                    None if raw is None else safe_int(raw, 0 if fb is _SENTINEL else fb)
-                )
+                kwargs[field_name] = None if raw is None else safe_int(raw, fb)
             elif kind == "str_or_none":
                 kwargs[field_name] = None if raw is None else str(raw)
             elif kind == "passthrough":
