@@ -575,6 +575,8 @@ def run_stratified_ls_route(
 
                 return result
 
+            except AntiDegeneracyConfigError:
+                raise
             except (ValueError, RuntimeError, MemoryError, OSError) as e:
                 logger.warning(
                     f"Hybrid streaming optimization failed: {e}\n"

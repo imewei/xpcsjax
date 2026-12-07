@@ -23,6 +23,7 @@ import numpy as np
 from scipy.stats import qmc
 
 from xpcsjax.config.instrument_settings import InstrumentSettingsError
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
@@ -893,7 +894,7 @@ def _run_sequential(
         try:
             result = optimize_func(idx, start)
             results.append(result)
-        except InstrumentSettingsError:
+        except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a bad start: every start would fail the same way
         except (ValueError, RuntimeError, OSError) as e:
             logger.warning(f"Start {idx} failed: {e}")
@@ -1284,7 +1285,7 @@ def _run_start_safely(
             wall_time=result.wall_time,
         )
         return result
-    except InstrumentSettingsError:
+    except (InstrumentSettingsError, AntiDegeneracyConfigError):
         raise  # a configuration error, not a bad start: every start would fail the same way
     except (ValueError, RuntimeError, OSError) as e:
         logger.debug(f"Optimization {idx + 1} raised exception: {e}")
@@ -1487,7 +1488,7 @@ def _run_parallel_with_progress(
                 fallback_reason = f"Worker {idx} timeout"
                 _kill_stalled_pool(executor)
                 break
-            except InstrumentSettingsError:
+            except (InstrumentSettingsError, AntiDegeneracyConfigError):
                 raise  # re-raised below the pool; see the outer handler
             except (
                 ValueError,
@@ -1544,7 +1545,7 @@ def _run_parallel_with_progress(
         if "executor" in locals():
             _kill_stalled_pool(executor)
 
-    except InstrumentSettingsError:
+    except (InstrumentSettingsError, AntiDegeneracyConfigError):
         # A missing or invalid instrument setting is not an executor failure: the sequential
         # fallback would only hit it again. The ``finally`` below still cleans up the pool.
         raise

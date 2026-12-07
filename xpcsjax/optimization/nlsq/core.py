@@ -244,6 +244,15 @@ class NLSQResult:
 
 
 @log_performance(threshold=1.0)
+def _check_regularization_mode(config: Any) -> None:
+    """Reject a bad ``regularization.mode`` before any route or fallback handler runs."""
+    from xpcsjax.optimization.nlsq.anti_degeneracy_controller import _resolve_regularization_mode
+
+    settings = extract_nlsq_settings(config.config if hasattr(config, "config") else config)
+    anti_degeneracy = dict_section(settings, "anti_degeneracy")
+    _resolve_regularization_mode(dict_section(anti_degeneracy, "regularization"))
+
+
 def fit_nlsq_jax(
     data: dict[str, Any],
     config: ConfigManager,
@@ -332,6 +341,8 @@ def fit_nlsq_jax(
         physical parameters (see
         :func:`~xpcsjax.optimization.nlsq.parameter_utils.resolve_optimized_physical_parameters`).
     """
+    _check_regularization_mode(config)
+
     # Determine which backend to use
     _use_adapter = use_adapter and HAS_NLSQ_ADAPTER
 
@@ -1596,7 +1607,7 @@ class _SingleFitWorker:
                 covariance=result.covariance if hasattr(result, "covariance") else None,
                 recovery_actions=list(result.recovery_actions),
             )
-        except InstrumentSettingsError:
+        except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a failed start
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
             return SingleStartResult(
@@ -1686,6 +1697,7 @@ def fit_nlsq_multistart(
             "Multi-start optimization is not enabled. "
             "Set optimization.nlsq.multi_start.enable: true in config."
         )
+    _check_regularization_mode(config)
 
     from xpcsjax.optimization.nlsq.config import NLSQConfig
 
@@ -2012,6 +2024,7 @@ def fit_nlsq_cmaes(
             "CMA-ES optimization is not enabled. "
             "Set optimization.nlsq.cmaes.enable: true in config."
         )
+    _check_regularization_mode(config)
 
     from xpcsjax.optimization.nlsq.config import NLSQConfig
 
