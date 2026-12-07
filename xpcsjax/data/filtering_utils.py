@@ -34,7 +34,11 @@ import numpy as np
 # Note: JAX is not used in this module. Data filtering is numpy-only
 # for simplicity and compatibility. See jax_backend.py for JAX operations.
 from xpcsjax.core.physics import PhysicsConstants
-from xpcsjax.data.angle_filtering import angle_mask_in_range
+from xpcsjax.data.angle_filtering import (
+    angle_mask_in_range,
+    normalize_angle_to_symmetric_range,
+    normalize_range_bounds,
+)
 from xpcsjax.utils.logging import get_logger, log_performance
 
 # Data validation integration
@@ -294,8 +298,16 @@ class XPCSDataFilter:
 
         # A missing bound is open-ended; the shared mask handles wrapped windows and treats
         # +180/-180 as one direction.
+        # Two-sided window: raw HDF5 angles (e.g. 350) and bounds (e.g. 190) are wrapped to
+        # [-180, 180] first, as the other phi paths do. A one-sided bound has no defined wrap
+        # direction (min=350 would become [-10, +inf) and keep 0 deg), so it keeps the raw
+        # comparison against the raw angles.
+        angles = np.asarray(dphilist, dtype=float)
+        if phi_min is not None and phi_max is not None:
+            phi_min, phi_max = normalize_range_bounds(phi_min, phi_max)
+            angles = np.asarray(normalize_angle_to_symmetric_range(angles))
         mask = angle_mask_in_range(
-            dphilist,
+            angles,
             -np.inf if phi_min is None else phi_min,
             np.inf if phi_max is None else phi_max,
         )
@@ -396,8 +408,8 @@ class XPCSDataFilter:
         # Stride-based frame filtering is data subsampling, which violates
         # the "Never subsample data" rule. Raise an error if stride > 1
         # is requested. This prevents silent precision loss.
-        stride = frame_filtering.get("stride", 1)
-        if stride <= 1:
+        stride = frame_filtering.get("stride")
+        if stride is None or stride <= 1:  # null stride reads as the default (1)
             return None
 
         raise ValueError(

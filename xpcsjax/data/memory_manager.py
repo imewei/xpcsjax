@@ -683,6 +683,7 @@ class AdvancedMemoryManager:
         self._gc_state_lock = threading.Lock()
         self._consecutive_zero_gc: int = 0
         self._last_gc_freed: int = 0
+        self._probe_gc_on_next_warning: bool = False
 
         # JAX compilation-cache-clear gating (see _maybe_clear_jax_caches).
         # Clearing the JIT cache mid-solve evicts compiled XLA executables and
@@ -764,7 +765,17 @@ class AdvancedMemoryManager:
         if self._gc_optimization_enabled:
             # Skip GC if we've had 3+ consecutive zero-result collections
             # This indicates memory is in use by JAX/NumPy, not collectable
-            if self._consecutive_zero_gc >= 3:
+            # The first warning after a recovery probes with a real collection so the latch
+            # can reset once memory is reclaimable again (callbacks fire on state entry only,
+            # and only critical events collected before, so a warning-only workload stayed
+            # latched forever).
+            skip = self._consecutive_zero_gc >= 3
+            if skip:
+                with self._gc_state_lock:
+                    if self._probe_gc_on_next_warning:
+                        self._probe_gc_on_next_warning = False
+                        skip = False
+            if skip:
                 logger.debug(
                     "Skipping GC - previous calls freed 0 objects "
                     "(memory likely in JAX/NumPy arrays)"
@@ -808,6 +819,9 @@ class AdvancedMemoryManager:
     def _handle_memory_recovery(self, stats: MemoryStats) -> None:
         """Handle memory pressure recovery."""
         logger.info("Memory pressure recovered - restoring normal operation")
+        # Arm one GC probe for the next warning (see _handle_memory_warning).
+        with self._gc_state_lock:
+            self._probe_gc_on_next_warning = True
 
         # Release this manager's tightening; the shared owner restores the baseline it recorded
         # when the first manager tightened them (not a hardcoded (700, 10, 10)).

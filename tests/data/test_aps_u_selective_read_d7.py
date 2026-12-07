@@ -89,7 +89,7 @@ def test_aps_old_quality_filtering_empty_phi_match_records_one_degradation(tmp_p
     config = {
         "data_filtering": {
             "enabled": True,
-            "phi_range": {"min": 500.0, "max": 600.0},  # matches no phi value
+            "phi_range": {"min": 20.0, "max": 30.0},  # matches no phi value (grid is 0, 85, 170)
             "quality_filtering": {"enabled": True, "quality_threshold": 0.0},
         }
     }
@@ -219,7 +219,7 @@ def test_quality_filtering_empty_phi_match_records_one_degradation(tmp_path):
     config = {
         "data_filtering": {
             "enabled": True,
-            "phi_range": {"min": 500.0, "max": 600.0},  # matches no phi value
+            "phi_range": {"min": 20.0, "max": 30.0},  # matches no phi value (grid is 0, 85, 170)
             "quality_filtering": {"enabled": True, "quality_threshold": 0.0},
         }
     }

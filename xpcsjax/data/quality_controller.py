@@ -41,6 +41,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from xpcsjax.config.types import dict_section
 from xpcsjax.core.diagonal_correction import _is_jax_array
 from xpcsjax.data.validation import (
     ValidationIssue,
@@ -242,7 +243,8 @@ class QualityControlConfig:
         QualityControlConfig
             Populated configuration, falling back to defaults for absent keys.
         """
-        quality_config = config.get("quality_control", {})
+        quality_config = dict_section(config, "quality_control")
+        reporting = dict_section(quality_config, "reporting")  # null/non-mapping reads as absent
 
         return cls(
             enabled=quality_config.get("enabled", True),
@@ -277,11 +279,11 @@ class QualityControlConfig:
             ),
             incremental_validation=quality_config.get("incremental_validation", True),
             parallel_validation=quality_config.get("parallel_validation", False),
-            generate_reports=quality_config.get("reporting", {}).get(
+            generate_reports=reporting.get(
                 "generate_reports",
                 quality_config.get("generate_reports", True),
             ),
-            export_detailed_reports=quality_config.get("reporting", {}).get(
+            export_detailed_reports=reporting.get(
                 "export_detailed_reports",
                 quality_config.get("export_detailed_reports", False),
             ),
