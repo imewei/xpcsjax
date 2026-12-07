@@ -124,3 +124,20 @@ def test_grouped_format_rejects_alias_and_canonical_collision():
     }
     with pytest.raises(ValueError, match="both an alias and its canonical name"):
         ParameterSpace.from_config(config)
+
+
+def test_one_sided_bounds_merge_with_registry_default_grouped_and_list():
+    """A lone min or max overrides that endpoint and keeps the other (homodyne parity)."""
+    from xpcsjax.config.heterodyne_parameter_space import ParameterSpace
+
+    base = ParameterSpace.from_config({}).bounds["D0_ref"]
+    grouped = ParameterSpace.from_config({"parameters": {"reference": {"D0_ref": {"max": 5e3}}}})
+    assert grouped.bounds["D0_ref"] == (base[0], 5e3)
+    listed = ParameterSpace.from_config(
+        {"parameter_space": {"bounds": [{"name": "D0_ref", "min": 10.0}]}}
+    )
+    assert listed.bounds["D0_ref"] == (10.0, base[1])
+    with pytest.raises(ValueError, match="exceeds max"):
+        ParameterSpace.from_config(
+            {"parameters": {"reference": {"D0_ref": {"min": base[1] + 1.0}}}}
+        )

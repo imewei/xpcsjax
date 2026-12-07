@@ -63,6 +63,27 @@ def _parse_vary(value: Any, context: str) -> bool:
     raise ValueError(f"{context}: expected a boolean, got {value!r}")
 
 
+def _merge_bounds_override(
+    entry: dict[str, Any], current: tuple[float, float], context: str
+) -> tuple[float, float] | None:
+    """Merge an optional ``min`` / ``max`` override into ``current`` (homodyne parity).
+
+    Either endpoint may be given alone; an absent or null endpoint keeps the current
+    one. Returns ``None`` when neither endpoint is supplied. Raises ``ValueError`` for
+    a non-finite endpoint or when the merged ``min`` exceeds ``max``.
+    """
+    lo, hi = current
+    if entry.get("min") is not None:
+        lo = coerce_finite_float(entry["min"], context=f"{context}.min")
+    if entry.get("max") is not None:
+        hi = coerce_finite_float(entry["max"], context=f"{context}.max")
+    if entry.get("min") is None and entry.get("max") is None:
+        return None
+    if lo > hi:
+        raise ValueError(f"{context}: min {lo} exceeds max {hi}.")
+    return lo, hi
+
+
 def _canonical(name: str) -> str:
     """Map a user-facing parameter name to its canonical kernel name.
 
@@ -375,35 +396,22 @@ class HeterodyneParameterSpace:
                                 new_val,
                             )
                         space.values[param_name] = new_val
-                    if "min" in pconfig and "max" in pconfig:
-                        new_bounds = (
-                            coerce_finite_float(
-                                pconfig["min"],
-                                context=f"parameters.{group_name}.{param_name}.min",
-                            ),
-                            coerce_finite_float(
-                                pconfig["max"],
-                                context=f"parameters.{group_name}.{param_name}.max",
-                            ),
-                        )
-                        if new_bounds[0] > new_bounds[1]:
-                            raise ValueError(
-                                f"parameters.{group_name}.{param_name}: "
-                                f"min {new_bounds[0]} exceeds max {new_bounds[1]}."
-                            )
-                        if (
-                            new_bounds[0] != reg_info.min_bound
-                            or new_bounds[1] != reg_info.max_bound
-                        ):
+                    merged = _merge_bounds_override(
+                        pconfig,
+                        space.bounds[param_name],
+                        f"parameters.{group_name}.{param_name}",
+                    )
+                    if merged is not None:
+                        if merged != (reg_info.min_bound, reg_info.max_bound):
                             logger.debug(
                                 "Config overrides %s bounds: [%.4g, %.4g] -> [%.4g, %.4g]",
                                 param_name,
                                 reg_info.min_bound,
                                 reg_info.max_bound,
-                                new_bounds[0],
-                                new_bounds[1],
+                                merged[0],
+                                merged[1],
                             )
-                        space.bounds[param_name] = new_bounds
+                        space.bounds[param_name] = merged
                     if "vary" in pconfig:
                         new_vary = _parse_vary(
                             pconfig["vary"], f"parameters.{group_name}.{param_name}.vary"
@@ -863,7 +871,7 @@ def _apply_parameter_space_bounds(space: ParameterSpace, config: dict[str, Any])
 
     Template/alias names are translated to canonical kernel names
     (``v_beta``→``beta``, ``phi0_het``→``phi0``) so the per-parameter overrides
-    land on the right entry. Only ``min``/``max`` are required; ``value`` (when
+    land on the right entry. ``min``/``max`` may each be given alone (the other keeps its current value); ``value`` (when
     not ``None``) and ``vary`` are honored when present.
 
     Parameters
@@ -902,28 +910,21 @@ def _apply_parameter_space_bounds(space: ParameterSpace, config: dict[str, Any])
                 "entry); remove the duplicate."
             )
         seen_names.add(name)
-        if "min" in entry and "max" in entry:
-            lo = coerce_finite_float(
-                entry["min"], context=f"parameter_space.bounds[{raw_name!r}].min"
-            )
-            hi = coerce_finite_float(
-                entry["max"], context=f"parameter_space.bounds[{raw_name!r}].max"
-            )
-            if lo > hi:
-                raise ValueError(
-                    f"parameter_space.bounds entry for {raw_name!r}: min {lo} exceeds max {hi}."
-                )
+        merged = _merge_bounds_override(
+            entry, space.bounds[name], f"parameter_space.bounds[{raw_name!r}]"
+        )
+        if merged is not None:
             reg = registry_info(name)
-            if lo != reg.min_bound or hi != reg.max_bound:
+            if merged != (reg.min_bound, reg.max_bound):
                 logger.debug(
                     "parameter_space.bounds overrides %s bounds: [%.4g, %.4g] -> [%.4g, %.4g]",
                     name,
                     reg.min_bound,
                     reg.max_bound,
-                    lo,
-                    hi,
+                    merged[0],
+                    merged[1],
                 )
-            space.bounds[name] = (lo, hi)
+            space.bounds[name] = merged
         # Optional value / vary overrides (value None means "leave warm-start").
         val = entry.get("value")
         if val is not None:

@@ -19,6 +19,7 @@ xpcsjax.config.parameter_manager.ParameterManager : Resolves active parameters
     and bounds for a given mode; constructed and cached by :class:`ConfigManager`.
 """
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -188,7 +189,9 @@ class ConfigManager:
         self.config_validation_error: Exception | None = None
 
         if config_override is not None:
-            self.config = config_override.copy()
+            # Deep copy: normalization mutates nested sections in place and must not
+            # write a derived file_path back into the caller's dict.
+            self.config = copy.deepcopy(config_override)
             logger.info("Configuration loaded from override data")
         else:
             self.load_config()

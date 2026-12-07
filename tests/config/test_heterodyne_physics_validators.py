@@ -33,8 +33,32 @@ def test_single_parameter_min_severity_filters_warnings() -> None:
 
 
 def test_cross_parameter_fraction_sum_exceeds_unity() -> None:
+    # The kernel clips the fraction to [0, 1], so f0 + f3 > 1 saturates: a warning, not an error.
     violations = validate_cross_parameter_constraints({"f0": 0.7, "f3": 0.5})
-    assert any(v.severity is ConstraintSeverity.ERROR for v in violations)
+    assert [v.severity for v in violations] == [ConstraintSeverity.WARNING]
+    assert (
+        validate_cross_parameter_constraints(
+            {"f0": 0.7, "f3": 0.5}, min_severity=ConstraintSeverity.ERROR
+        )
+        == []
+    )
+
+
+def test_f3_negative_registry_value_is_valid_and_out_of_window_is_error() -> None:
+    # Registry window for f3 is [-1, 1]; negative baselines are legitimate.
+    assert validate_single_parameter("f3", -0.5) == []
+    assert any(
+        v.severity is ConstraintSeverity.ERROR for v in validate_single_parameter("f3", -1.5)
+    )
+    assert any(v.severity is ConstraintSeverity.ERROR for v in validate_single_parameter("f3", 1.5))
+
+
+def test_single_parameter_nonnumeric_and_huge_int_do_not_raise() -> None:
+    # Non-numeric: rules are skipped (homodyne parity), no TypeError.
+    assert validate_single_parameter("f0", "abc") == []  # type: ignore[arg-type]
+    # int beyond float range is classified non-finite; formatting must not OverflowError.
+    violations = validate_single_parameter("f0", 10**400)
+    assert [v.severity for v in violations] == [ConstraintSeverity.ERROR]
 
 
 def test_cross_parameter_valid_fractions() -> None:
