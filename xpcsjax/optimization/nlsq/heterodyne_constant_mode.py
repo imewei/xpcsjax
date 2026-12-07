@@ -72,6 +72,13 @@ except ImportError:  # pragma: no cover — backend always present
     NLSQWrapper = None  # type: ignore[assignment,misc]
 
 
+def replaced_solve_labels(pure_revert: bool) -> tuple[str, str]:
+    """``(convergence_reason, message)`` when the kept vector did not come from the solve."""
+    if pure_revert:
+        return "keep_better_floor_revert", "keep-better floor revert"
+    return "global_escape", "global escape"
+
+
 def _fit_joint_constant_multi_phi(
     model: HeterodyneModel,
     c2_data: np.ndarray,
@@ -353,6 +360,11 @@ def _fit_joint_constant_multi_phi(
     # A pure revert carries no escape tag: label it as such and flag its dropped
     # covariance as a placeholder (only a tagged escape is exempt).
     pure_revert = is_escape and global_escape_tag is None
+    solve_reason, solve_message = (
+        replaced_solve_labels(pure_revert)
+        if is_escape
+        else (nlsq_result.convergence_reason, str(nlsq_result.message))
+    )
 
     full_fitted = param_manager.expand_varying_to_full(fitted_physics)
     model.set_params(full_fitted)
@@ -475,23 +487,11 @@ def _fit_joint_constant_multi_phi(
         # heterodyne_core.py for the same convention (constant -> physics
         # names as-is, no scaling head).
         "parameter_names": list(ALL_PARAM_NAMES),
-        "convergence_reason": (
-            "keep_better_floor_revert"
-            if pure_revert
-            else "global_escape"
-            if is_escape
-            else nlsq_result.convergence_reason
-        ),
+        "convergence_reason": solve_reason,
         "n_function_evals": (0 if is_escape else int(nlsq_result.n_function_evals or 0)),
         "n_iterations": (0 if is_escape else int(nlsq_result.n_iterations or 0)),
         "wall_time_seconds": wall_time,
-        "message": (
-            "keep-better floor revert"
-            if pure_revert
-            else "global escape"
-            if is_escape
-            else str(nlsq_result.message)
-        ),
+        "message": solve_message,
     }
     if global_escape_tag is not None:
         diagnostics["global_escape"] = global_escape_tag

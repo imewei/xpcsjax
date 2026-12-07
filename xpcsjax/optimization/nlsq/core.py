@@ -54,7 +54,7 @@ from xpcsjax.config.types import coerce_finite_float, dict_section
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
-from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
+from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -1090,8 +1090,7 @@ def _is_nlsq_diagnostics_enabled(config: ConfigManager | dict[str, Any]) -> bool
 
     nlsq_section = extract_nlsq_settings(config_dict)
     diagnostics = dict_section(nlsq_section, "diagnostics")
-    # ``enabled`` is the template spelling; ``enable`` is accepted for NLSQConfig/wrapper parity.
-    return bool(diagnostics.get("enabled", diagnostics.get("enable", False)))
+    return diagnostics_flag(diagnostics, False)
 
 
 def _extract_shear_transform_config(

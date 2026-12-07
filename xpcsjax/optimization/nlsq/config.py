@@ -17,7 +17,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
+from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -471,8 +471,7 @@ class NLSQConfig:
             x_scale=config_dict.get("x_scale", "jac"),
             x_scale_map=config_dict.get("x_scale_map"),
             # Diagnostics
-            # ``enabled`` (template spelling) wins over legacy ``enable``, as in wrapper/core.
-            enable_diagnostics=bool(diagnostics.get("enabled", diagnostics.get("enable", True))),
+            enable_diagnostics=diagnostics_flag(diagnostics, True),
             # Streaming
             enable_streaming=streaming.get("enable", True),
             streaming_chunk_size=safe_int(streaming.get("chunk_size"), 50000),

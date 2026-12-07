@@ -34,7 +34,10 @@ from xpcsjax.optimization.nlsq.heterodyne_config import (
     joint_x_scale,
     regularization_strength_error,
 )
-from xpcsjax.optimization.nlsq.heterodyne_constant_mode import _decompose_chi2_per_angle
+from xpcsjax.optimization.nlsq.heterodyne_constant_mode import (
+    _decompose_chi2_per_angle,
+    replaced_solve_labels,
+)
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
@@ -1746,6 +1749,11 @@ def _fit_joint_averaged_multi_phi(
     # A pure revert carries no escape tag: label it as such and flag its dropped
     # covariance as a placeholder (only a tagged escape is exempt).
     pure_revert = is_escape and global_escape_tag is None
+    solve_reason, solve_message = (
+        replaced_solve_labels(pure_revert)
+        if is_escape
+        else (joint_result.convergence_reason, str(joint_result.message))
+    )
 
     fitted_physics = fitted_all[:n_physics_varying]
     fitted_contrast = float(fitted_all[n_physics_varying])
@@ -1986,23 +1994,11 @@ def _fit_joint_averaged_multi_phi(
         offset_initial_average=float(avg_offset),
         phi_angles=np.asarray(phi_angles, dtype=np.float64),
         n_angles_joint=n_phi,
-        convergence_reason=(
-            "keep_better_floor_revert"
-            if pure_revert
-            else "global_escape"
-            if is_escape
-            else joint_result.convergence_reason
-        ),
+        convergence_reason=solve_reason,
         n_function_evals=(0 if is_escape else int(joint_result.n_function_evals or 0)),
         n_iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
         wall_time_seconds=wall_time,
-        message=(
-            "keep-better floor revert"
-            if pure_revert
-            else "global escape"
-            if is_escape
-            else str(joint_result.message)
-        ),
+        message=solve_message,
         **hierarchical_extras,
         **regularization_extras,
         **gradient_monitor_extras,
@@ -4251,17 +4247,13 @@ def _build_joint_result(
     # A pure floor revert (no joint_result, no escape tag) is not an escape: it
     # reports its own reason and its dropped covariance is a placeholder.
     _pure_revert = joint_result is None and global_escape is None
-    if joint_result is not None:
-        convergence_reason = joint_result.convergence_reason
-    else:
-        convergence_reason = "keep_better_floor_revert" if _pure_revert else "global_escape"
+    convergence_reason, solve_message = (
+        (joint_result.convergence_reason, str(joint_result.message))
+        if joint_result is not None
+        else replaced_solve_labels(_pure_revert)
+    )
     n_function_evals = int(joint_result.n_function_evals or 0) if joint_result is not None else 0
     n_iterations = int(joint_result.n_iterations or 0) if joint_result is not None else 0
-    solve_message = (
-        str(joint_result.message)
-        if joint_result is not None
-        else ("keep-better floor revert" if _pure_revert else "global escape")
-    )
 
     diagnostics = _build_heterodyne_diagnostics(
         per_angle_mode=per_angle_mode_label,

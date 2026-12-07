@@ -119,7 +119,7 @@ from xpcsjax.utils.logging import get_logger
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import coerce_finite_float, dict_section
-from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
+from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.adapter_base import (
     PER_ANGLE_SCALING_REMOVED_MSG,
@@ -967,10 +967,7 @@ class NLSQWrapper(NLSQAdapterBase):
         x_scale_value = x_scale_override if x_scale_override is not None else "jac"
         x_scale_map_config = normalize_x_scale_map(nlsq_settings.get("x_scale_map"))
         diagnostics_cfg = nlsq_settings.get("diagnostics") or {}
-        diagnostics_enabled = diagnostics_enabled or bool(
-            # templates and core spell it ``enabled``; ``enable`` is the legacy spelling
-            diagnostics_cfg.get("enabled", diagnostics_cfg.get("enable", False)),
-        )
+        diagnostics_enabled = diagnostics_enabled or diagnostics_flag(diagnostics_cfg, False)
         diagnostics_sample_size = safe_int(diagnostics_cfg.get("sample_size"), 2048)
         diagnostics_payload = (
             {"solver_settings": {"loss": loss_name}} if diagnostics_enabled else None
