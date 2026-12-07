@@ -1147,8 +1147,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         pcov = np.full_like(np.asarray(pcov, dtype=np.float64), np.nan)
         info["covariance_is_placeholder"] = True
         # The nested streaming block was recorded before this check; keep it consistent.
-        if "covariance_is_placeholder" in info["hybrid_streaming_diagnostics"]:
-            info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] = True
+        info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] = True
 
     # ------------------------------------------------------------------
     # SSR + frozen baseline (Task 2)

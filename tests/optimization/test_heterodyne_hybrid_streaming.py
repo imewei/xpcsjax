@@ -2398,7 +2398,8 @@ def test_streaming_l2_covariance_dof_excludes_zero_weight_rows(monkeypatch):
     np.testing.assert_allclose(pcov, 2.0 * s2 * np.eye(n) / 4.0, rtol=1e-10)
 
 
-def test_l2_no_data_dof_marks_nested_placeholder_flag(monkeypatch):
+@pytest.mark.parametrize("hierarchical", [True, False], ids=["l2", "plain"])
+def test_l2_no_data_dof_marks_nested_placeholder_flag(monkeypatch, hierarchical):
     """8 observations < params with a positive-definite Hessian: both flags say placeholder."""
     import jax.numpy as jnp
 
@@ -2432,7 +2433,7 @@ def test_l2_no_data_dof_marks_nested_placeholder_flag(monkeypatch):
         anti_degeneracy_config={
             "per_angle_mode": "individual",
             "hierarchical": {
-                "enable": True,
+                "enable": hierarchical,
                 "max_outer_iterations": 1,
                 "physical_max_iterations": 2,
                 "per_angle_max_iterations": 2,
