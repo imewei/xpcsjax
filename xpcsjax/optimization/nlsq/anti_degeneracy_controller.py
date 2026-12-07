@@ -30,6 +30,7 @@ from typing import Any, Literal, cast
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.adaptive_regularization import (
     AdaptiveRegularizationConfig,
     AdaptiveRegularizer,
@@ -80,7 +81,7 @@ def _resolve_regularization_mode(regularization: dict[str, Any]) -> str:
         return "none"
     mode = regularization.get("mode") or "relative"
     if mode not in _VALID_REGULARIZATION_MODES:
-        raise ValueError(
+        raise AntiDegeneracyConfigError(
             f"regularization.mode={mode!r} must be one of {sorted(_VALID_REGULARIZATION_MODES)}"
         )
     return str(mode)

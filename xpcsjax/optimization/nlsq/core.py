@@ -51,6 +51,7 @@ import numpy as np
 
 from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, InstrumentSettingsError
 from xpcsjax.config.types import coerce_finite_float, dict_section
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
@@ -640,6 +641,8 @@ def fit_nlsq_jax(
             else:
                 logger.info("NLSQWrapper optimization succeeded")
 
+        except AntiDegeneracyConfigError:
+            raise  # configuration error, not a solver failure
         except (
             ValueError,
             RuntimeError,
@@ -3190,7 +3193,7 @@ def fit_nlsq_cmaes(
         if cmaes_result.diagnostics.get("selected") == "start":
             quality_flag = "poor"
 
-    except InstrumentSettingsError:
+    except (InstrumentSettingsError, AntiDegeneracyConfigError):
         raise  # configuration error, not a solver failure
     except ValueError as e:
         if (
