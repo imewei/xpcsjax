@@ -7,6 +7,7 @@ counts leak into every sibling test in the same xdist worker otherwise).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 from unittest.mock import mock_open
 
@@ -212,3 +213,19 @@ def test_configure_jax_cpu_warns_when_flag_entirely_missing(
     result = device_cpu._configure_jax_cpu(4, _cpu_info_no_extras())
 
     assert result["xla_flags_applied"] is False
+
+
+@pytest.mark.parametrize("caller_flags", ["", "--xla_cpu_enable_fast_math=true"])
+def test_configure_jax_cpu_never_adds_fast_math_on_avx512(
+    monkeypatch: pytest.MonkeyPatch, caller_flags: str
+) -> None:
+    """Fits must use exact float64 math on every CPU; only the caller can opt out."""
+    monkeypatch.setattr(device_cpu, "_jax_backend_initialized", lambda: False)
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("XLA_FLAGS", caller_flags)
+
+    device_cpu._configure_jax_cpu(4, {"supports_avx512": True, "cpu_brand": "Generic"})
+
+    added = set(os.environ["XLA_FLAGS"].split()) - set(caller_flags.split())
+    assert added == {"--xla_cpu_multi_thread_eigen=true"}
+    assert set(caller_flags.split()) <= set(os.environ["XLA_FLAGS"].split())

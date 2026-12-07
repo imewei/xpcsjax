@@ -461,20 +461,9 @@ def _configure_jax_cpu(
             "--xla_cpu_multi_thread_eigen=true",
         ]
 
-        # Add AVX-512 optimizations if supported
-        if cpu_info.get("supports_avx512"):
-            xla_flags.extend(
-                [
-                    "--xla_cpu_enable_fast_math=true",
-                    "--xla_cpu_fast_math_honor_nans=true",
-                    "--xla_cpu_fast_math_honor_infs=true",
-                    # --xla_cpu_enable_xla_runtime removed: dropped in newer JAX,
-                    # now causes FATAL parse error from parse_flags_from_env.cc.
-                ]
-            )
-            jax_config["optimizations"] = "avx512_enabled"
-        else:
-            jax_config["optimizations"] = "standard"
+        # No XLA fast-math on any CPU: it reorders float64 arithmetic, so AVX-512
+        # hosts would no longer reproduce other machines. Callers may opt in
+        # through XLA_FLAGS.
 
         # Add oneDNN optimization if requested (experimental for XPCS)
         if enable_onednn:
@@ -504,8 +493,8 @@ def _configure_jax_cpu(
         # does NOT import jax, it only pre-sets env vars for whenever JAX
         # does get imported), writing the env var here is silently ignored. Warn and
         # skip rather than write stale flags and imply success. Unlike the
-        # JAX_PLATFORMS check above, these CPU-specific flags (oneDNN,
-        # AVX-512 fast-math) are NOT pre-set by __init__.py, so this warning
+        # JAX_PLATFORMS check above, the CPU-specific oneDNN flag is NOT
+        # pre-set by __init__.py, so this warning
         # reflects a real loss of optimization, not just redundant work.
         existing_flags = os.environ.get("XLA_FLAGS", "")
         if backend_live:
@@ -514,9 +503,9 @@ def _configure_jax_cpu(
             # (e.g. xla_cpu_multi_thread_eigen) before the first JAX import,
             # so a redundant call here -- backend already live, but the
             # requested flags already match -- is harmless, not a lost
-            # optimization. Only the CPU-model-dependent extras (AVX-512
-            # fast-math, oneDNN), which can't be known until this runtime
-            # probe runs, can actually still be missing at this point.
+            # optimization. Only the CPU-model-dependent oneDNN flag, which
+            # can't be known until this runtime probe runs, can actually
+            # still be missing at this point.
             #
             # Exact-token match (not a flag-name substring check): a flag
             # NAME present with a DIFFERENT value already latched (e.g. a
