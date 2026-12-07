@@ -22,6 +22,7 @@ Phase 6 Sub-PR B contract.
 
 from __future__ import annotations
 
+import copy
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +37,7 @@ from xpcsjax.core.heterodyne_scaling_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, joint_x_scale
 from xpcsjax.optimization.nlsq.heterodyne_results import is_budget_stop
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
 from xpcsjax.optimization.nlsq.results import (
@@ -253,6 +254,7 @@ def _fit_joint_constant_multi_phi(
         max_nfev=(config.max_nfev * n_phi if config.max_nfev is not None else None),
         loss=config.loss,
         use_nlsq_library=config.use_nlsq_library,
+        x_scale=joint_x_scale(config.x_scale, n_physics),
         n_params=n_physics,
     )
 
@@ -592,6 +594,12 @@ def l2_stage1_physics_warm_start(
         n_physics_varying,
         final_scaling_dof + n_physics_varying,
     )
+    if np.ndim(config.x_scale) > 0:
+        # Stage 1 solves physics only: give it the physics slots of the joint vector.
+        n_joint = final_scaling_dof + n_physics_varying
+        physics_scale = joint_x_scale(config.x_scale, n_joint)[final_scaling_dof:]
+        config = copy.copy(config)
+        config.x_scale = physics_scale
     stage1_result = _fit_joint_constant_multi_phi(
         model=model,
         c2_data=c2_data,

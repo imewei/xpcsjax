@@ -380,6 +380,37 @@ class StratificationConfig:
 # ---------------------------------------------------------------------------
 
 
+def joint_x_scale(
+    x_scale: Any, n_params: int, *, scaling_tail: int = 0, head_phi: Any = None
+) -> Any:
+    """Lay ``config.x_scale`` out for a direct joint solve.
+
+    A numeric vector is given in the canonical scaling-first order
+    ``[scaling | physics]``. ``scaling_tail`` is the number of scaling slots a
+    physics-first solve keeps at its tail. ``head_phi`` are the caller's angles
+    for a ``[contrast | offset]`` per-angle head, whose entries are given in
+    ascending-phi order (the engine route and stratified-LS sort their angles).
+
+    Raises
+    ------
+    ValueError
+        If a numeric vector does not have one entry per joint parameter.
+    """
+    if isinstance(x_scale, str) or np.ndim(x_scale) == 0:
+        return x_scale
+    values = np.array(x_scale, dtype=np.float64)  # a copy: reordered in place below
+    if values.shape != (n_params,):
+        raise ValueError(
+            f"x_scale has {values.size} entries but the joint solve has {n_params} parameters"
+        )
+    if head_phi is not None:
+        n_phi = np.size(head_phi)
+        rank = np.argsort(np.argsort(head_phi, kind="stable"))
+        values[:n_phi] = values[:n_phi][rank]
+        values[n_phi : 2 * n_phi] = values[n_phi : 2 * n_phi][rank]
+    return np.roll(values, -scaling_tail)
+
+
 def regularization_strength_error(value: Any) -> str | None:
     """Return a field error unless ``group_variance_lambda`` is a finite number >= 0 (0 is valid)."""
     try:

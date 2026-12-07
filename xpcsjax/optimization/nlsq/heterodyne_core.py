@@ -31,6 +31,7 @@ from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
 from xpcsjax.optimization.nlsq.heterodyne_config import (
     NLSQConfig,
     ResolvedPerAngleMode,
+    joint_x_scale,
     regularization_strength_error,
 )
 from xpcsjax.optimization.nlsq.heterodyne_constant_mode import _decompose_chi2_per_angle
@@ -1644,6 +1645,7 @@ def _fit_joint_averaged_multi_phi(
         max_nfev=(config.max_nfev * n_phi if config.max_nfev is not None else None),
         loss=config.loss,
         use_nlsq_library=config.use_nlsq_library,
+        x_scale=joint_x_scale(config.x_scale, len(x0), scaling_tail=2),
         n_params=len(x0),
     )
 
@@ -3833,6 +3835,11 @@ def _fit_joint_multi_phi(
         # making the solver objective silently mode-dependent.
         loss=config.loss,
         use_nlsq_library=config.use_nlsq_library,
+        x_scale=joint_x_scale(
+            config.x_scale,
+            len(x0),
+            head_phi=phi_angles if prob.meta["resolved_mode"] == "individual" else None,
+        ),
         n_params=len(x0),
     )
 
