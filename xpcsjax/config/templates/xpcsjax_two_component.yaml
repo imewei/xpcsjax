@@ -480,14 +480,13 @@ optimization:
       log_interval: 10            # log every N iters (with verbose >= 2)
 
     # ----------------------------------------------------------------------
-    # DIAGNOSTICS — STRONGLY recommended for first heterodyne fits.
-    # The 14-D parameter space has many local minima; gradient checks
-    # surface issues early.
+    # DIAGNOSTICS — two_component fits do not read this block; it is accepted
+    # so that configs stay portable between modes.
     # ----------------------------------------------------------------------
     diagnostics:
-      enabled: false              # toggle on for first 14-D fits
-      sample_size: 2048           # # points for gradient check. CONSTRAINT: > 0
-      check_gradients: true       # true = numerical vs analytic gradient comparison
+      enabled: false              # not read by two_component
+      sample_size: 2048           # not read by two_component
+      check_gradients: true       # not read by two_component
       log_jacobian_norms: false   # accepted but not read by the fit
 
     # ----------------------------------------------------------------------

@@ -1386,8 +1386,8 @@ class NLSQAdapter(NLSQAdapterBase):
 
         # The t1==t2 samples are the excluded zero-lag self-correlation spike; every
         # other homodyne route corrects or masks that diagonal, but this pointwise model
-        # would compare it with raw theory. Drop those rows (same 1e-6*dt tolerance as
-        # CMA-ES) before counting n_data so the reduced-chi2 DOF matches the rows fitted.
+        # would compare it with raw theory. Drop those rows (the 1e-6*dt tolerance of the
+        # wrapper's per-point branch) before counting n_data so the reduced-chi2 DOF matches the rows fitted.
         # dt is an instrument setting from the config only; it is never defaulted.
         from xpcsjax.optimization.nlsq.core import _resolve_dt_for_local_fit
 

@@ -375,7 +375,9 @@ optimization:
     # -----------------------------------------------------------------------
     # Fixes gradient imbalance when parameters span orders of magnitude.
     # SYMPTOM:    Early convergence, certain params don't move.
-    # FIX:        Give those parameters their typical step size in x_scale_map.
+    # FIX:        List in x_scale_map every parameter whose typical step is not
+    #             of order 1. A map replaces "jac" for all parameters; unlisted
+    #             ones get 1.0.
     #
     # For static modes the 3 parameters are well-scaled (all ~10⁰–10³ in
     # magnitude), so "jac" (Jacobian-based automatic) is usually fine.
@@ -395,18 +397,17 @@ optimization:
       log_interval: 10            # log every N iterations (only with verbose >= 2)
 
     # -----------------------------------------------------------------------
-    # DIAGNOSTICS — gradient sanity checks and Jacobian inspection
+    # DIAGNOSTICS — Jacobian inspection
     # -----------------------------------------------------------------------
     # OFF by default — these add measurable overhead. Enable when:
-    #   * Investigating "stuck" parameters (use check_gradients)
+    #   * Investigating "stuck" parameters (see the Jacobian column norms)
     #   * Debugging suspect fits in detail
     diagnostics:
       enabled: false              # true = compute diagnostics during fitting
-                                  # (Jacobian column norms, gradient checks)
-      sample_size: 2048           # # of points to sample for gradient check.
+                                  # (Jacobian column norms)
+      sample_size: 2048           # # of points to sample for the column norms.
                                   # Larger = more accurate, slower. CONSTRAINT: > 0
-      check_gradients: true       # true = verify analytic gradients numerically
-                                  # via central differences on `sample_size` points
+      check_gradients: true       # accepted but not read by the fit
       log_jacobian_norms: false   # accepted but not read by the fit
 
     # -----------------------------------------------------------------------

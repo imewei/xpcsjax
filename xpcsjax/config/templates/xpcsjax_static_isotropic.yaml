@@ -253,8 +253,8 @@ optimization:
     # (see the static_anisotropic template for x_scale_map).
     diagnostics:
       enabled: false              # true = compute diagnostics during fitting
-      sample_size: 2048           # # of points for gradient check. CONSTRAINT: > 0
-      check_gradients: true       # true = numerical-vs-analytic gradient check
+      sample_size: 2048           # # of points for Jacobian column norms. CONSTRAINT: > 0
+      check_gradients: true       # accepted but not read by the fit
       log_jacobian_norms: false   # accepted but not read by the fit
 
     # -----------------------------------------------------------------------

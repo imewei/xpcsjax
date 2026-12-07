@@ -129,7 +129,7 @@ def _emit_anti_degeneracy_parity_banners(
         # contradicting the honest [AS EXECUTED] summary at fit end.
         _hlog.log_configured_layers_preamble()
 
-        # two_component spells two L3 modes differently; same mapping as the joint solves.
+        # The controller does not know two_component's "adaptive"/"tikhonov" names.
         reg = anti_degeneracy_dict.get("regularization")
         if isinstance(reg, dict) and reg.get("mode") in ("adaptive", "tikhonov"):
             mode = "relative" if reg["mode"] == "adaptive" else "absolute"

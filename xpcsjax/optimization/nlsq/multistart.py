@@ -33,9 +33,9 @@ from xpcsjax.optimization.nlsq.progress import MultiStartProgressTracker
 from xpcsjax.optimization.nlsq.recovery import DROPPED_CHUNKS_NOTE
 from xpcsjax.utils.logging import get_logger
 
-# Timeout for individual worker results (seconds)
-# If a worker doesn't return within this time, we fall back to sequential
-_WORKER_TIMEOUT = 1800  # 30 minutes per task (the batch deadline scales with the rounds of tasks)
+# Seconds allowed per round of parallel starts. The batch deadline is this times the
+# number of rounds; when it passes, the starts rerun sequentially.
+_WORKER_TIMEOUT = 1800  # 30 minutes
 
 # Maximum data points for parallel execution
 # Beyond this, sequential execution is used to avoid memory/serialization issues
@@ -1434,7 +1434,7 @@ def _run_parallel_with_progress(
         logger.info(
             f"Launching parallel execution: {n_workers} workers, {len(starts)} tasks, spawn context"
         )
-        logger.debug(f"Worker timeout: {_WORKER_TIMEOUT}s per task")
+        logger.debug(f"Worker timeout: {_WORKER_TIMEOUT}s per round of {n_workers} starts")
 
         parallel_start_time = time.perf_counter()
 
@@ -1461,7 +1461,7 @@ def _run_parallel_with_progress(
         completed_count = 0
         total_count = len(futures)
 
-        # The budget is per task: with more starts than workers the tasks run in rounds.
+        # One deadline for the whole batch: starts run in rounds of n_workers.
         batch_timeout = _WORKER_TIMEOUT * -(-len(starts) // n_workers)
         for future in as_completed(futures, timeout=batch_timeout):
             idx = futures[future]
@@ -1535,7 +1535,9 @@ def _run_parallel_with_progress(
             )
 
     except TimeoutError:
-        logger.warning("Parallel execution timed out (per-task budget exhausted)")
+        logger.warning(
+            f"Parallel execution timed out (batch deadline, {_WORKER_TIMEOUT}s per round)"
+        )
         logger.info("Falling back to sequential execution")
         fallback_to_sequential = True
         fallback_reason = "Overall timeout"

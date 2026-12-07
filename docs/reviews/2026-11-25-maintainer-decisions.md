@@ -85,7 +85,8 @@ Behaviour-identical or failure-path only:
 - **core-B2** — 64 substeps in the scattered quadrature are deliberate and more accurate than the
   grid trapezoid (`tests/core/test_physics_nlsq_degenerate_grid.py`).
 - **optescape-B5** — multistart workers left alive after the 1800 s timeout: documented as accepted
-  in `multistart.py`.
+  in `multistart.py`. Superseded 2026-12-07 at the maintainer's request (PR #139): stalled workers
+  are now terminated.
 - **cli-B9** — activation scripts keep a caller-supplied XLA device count, matching
   `xpcsjax/__init__.py`.
 - **ioviz-B7** — logging `propagate` handling is pinned by `tests/test_logging_quality_gate.py`.

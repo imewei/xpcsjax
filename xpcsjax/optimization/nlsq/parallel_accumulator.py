@@ -129,11 +129,9 @@ def accumulate_chunks_parallel(
     The chunk results are small ``(n_params, n_params)`` matrices already in
     host memory, so summing them costs microseconds; spawning a process pool
     (and re-importing JAX in each worker) per call cost orders of magnitude
-    more. The partial sums are therefore computed in-process, in the same
-    round-robin partitions and reduced in the same partition order as the
-    former pooled reduction, so results are bitwise identical to it and
-    run-to-run reproducible. Per-chunk evaluation stays parallel in
-    ``OOCComputePool``.
+    more. The partial sums are therefore computed in-process, in round-robin
+    partitions reduced in partition order, so results are run-to-run
+    reproducible. Per-chunk evaluation stays parallel in ``OOCComputePool``.
 
     Parameters
     ----------

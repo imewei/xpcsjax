@@ -523,8 +523,8 @@ class NLSQConfig:
         Apply anti-degeneracy constraints to prevent parameter collapse (e.g.
         two identical relaxation modes).
     x_scale_map : dict of str to float
-        Per-parameter scale overrides keyed by parameter name. Entries here are
-        merged into (and override) the default Jacobian-based scaling.
+        Parsed but ignored by every ``two_component`` solver; a non-empty map
+        logs a warning.
     loss_weights : list of float or None
         Per-data-point loss weights. ``None`` uses uniform weighting.
     loss_scale : float

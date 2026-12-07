@@ -338,9 +338,14 @@ optimization:
     #   * Reduced chi² is much worse than expected
     #   * Multi-start finds very different shear params from different seeds
     #
+    # NOTE: in laminar_flow, built-in scales for gamma_dot_t0, beta and
+    # gamma_dot_t_offset replace "jac" even when x_scale_map is null. A scale
+    # array replaces "jac" for ALL parameters; unlisted ones get 1.0.
+    #
     # RECIPE:
-    #   1. Run an initial NLSQ fit with x_scale="jac" and x_scale_map=null
-    #   2. Give each stuck parameter its typical step size in x_scale_map below
+    #   1. Run an initial NLSQ fit with x_scale_map=null
+    #   2. If a parameter is stuck, list in x_scale_map below every parameter
+    #      whose typical step is not of order 1 (the stuck one included)
     #   3. Re-run NLSQ. Shear params should now respond.
     #
     # Values shown below are an EXAMPLE from the C020 dataset (Nov 2025).
@@ -367,8 +372,8 @@ optimization:
     # ----------------------------------------------------------------------
     diagnostics:
       enabled: false              # true = compute diagnostics (small overhead)
-      sample_size: 2048           # # of points for gradient check. CONSTRAINT: > 0
-      check_gradients: true       # true = numerical vs analytic gradient comparison
+      sample_size: 2048           # # of points for Jacobian column norms. CONSTRAINT: > 0
+      check_gradients: true       # accepted but not read by the fit
       log_jacobian_norms: false   # accepted but not read by the fit
 
     # ----------------------------------------------------------------------
