@@ -375,12 +375,11 @@ optimization:
     # -----------------------------------------------------------------------
     # Fixes gradient imbalance when parameters span orders of magnitude.
     # SYMPTOM:    Early convergence, certain params don't move.
-    # DIAGNOSIS:  python scripts/diagnose_gradients.py --results-dir ./xpcsjax_results
-    # FIX:        Paste diagnose_gradients.py output below as x_scale_map.
+    # FIX:        Give those parameters their typical step size in x_scale_map.
     #
     # For static modes the 3 parameters are well-scaled (all ~10⁰–10³ in
     # magnitude), so "jac" (Jacobian-based automatic) is usually fine.
-    # Laminar_flow / two_component routinely need an explicit map.
+    # Laminar_flow often needs an explicit map. two_component does not read it.
     x_scale: "jac"
     x_scale_map: null
 
@@ -400,7 +399,6 @@ optimization:
     # -----------------------------------------------------------------------
     # OFF by default — these add measurable overhead. Enable when:
     #   * Investigating "stuck" parameters (use check_gradients)
-    #   * Building an x_scale_map (use log_jacobian_norms)
     #   * Debugging suspect fits in detail
     diagnostics:
       enabled: false              # true = compute diagnostics during fitting
@@ -409,8 +407,7 @@ optimization:
                                   # Larger = more accurate, slower. CONSTRAINT: > 0
       check_gradients: true       # true = verify analytic gradients numerically
                                   # via central differences on `sample_size` points
-      log_jacobian_norms: false   # true = log per-iteration column-wise Jacobian
-                                  # norms (useful input to diagnose_gradients.py)
+      log_jacobian_norms: false   # accepted but not read by the fit
 
     # -----------------------------------------------------------------------
     # ANTI-DEGENERACY DEFENSE SYSTEM

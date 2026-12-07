@@ -424,7 +424,7 @@ parameter_space:
 # parameters is large (D0 ~ 1e4 vs f0 ~ 1e-1, ratio ~1e5+), so:
 #   * CMA-ES auto-engagement is the norm — leave auto_select on
 #   * Multi-start is disabled (would be redundant with CMA-ES)
-#   * x_scale_map is dataset-specific and worth computing
+#   * x_scale="jac" handles the scaling; x_scale_map is not read in this mode
 #
 # Strategy selection (AUTOMATIC):
 #   < 1M  → STANDARD          1M–10M  → LARGE
@@ -466,15 +466,13 @@ optimization:
     loss: "soft_l1"
 
     # ----------------------------------------------------------------------
-    # PARAMETER SCALING — STRONGLY recommended to compute x_scale_map for
-    # heterodyne. With 14 parameters spanning ~1e5 in scale, "jac" often
-    # leaves several params under-optimized. Run after a first NLSQ fit:
-    #   python scripts/diagnose_gradients.py --results-dir ./xpcsjax_results
-    # Then paste the output below as x_scale_map.
+    # PARAMETER SCALING. "jac" (Jacobian-based automatic) is the default.
+    # x_scale also accepts one number per optimized parameter: scaling entries
+    # first (per-angle ones by ascending phi), then the physics parameters.
+    # x_scale_map is NOT read by two_component fits; a non-empty map logs a warning.
     # ----------------------------------------------------------------------
     x_scale: "jac"
     x_scale_map: null
-    # Two-component scale_map is dataset-specific — use diagnose_gradients.py.
 
     progress:
       enable: true                # true = tqdm progress bar; false = silent
@@ -490,8 +488,7 @@ optimization:
       enabled: false              # toggle on for first 14-D fits
       sample_size: 2048           # # points for gradient check. CONSTRAINT: > 0
       check_gradients: true       # true = numerical vs analytic gradient comparison
-      log_jacobian_norms: false   # true = log column-wise J norms (input to
-                                  # diagnose_gradients.py for x_scale_map)
+      log_jacobian_norms: false   # accepted but not read by the fit
 
     # ----------------------------------------------------------------------
     # ANTI-DEGENERACY DEFENSE SYSTEM — 4-LAYER (heterodyne)

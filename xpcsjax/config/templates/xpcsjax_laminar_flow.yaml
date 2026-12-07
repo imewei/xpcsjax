@@ -338,17 +338,16 @@ optimization:
     #   * Reduced chi² is much worse than expected
     #   * Multi-start finds very different shear params from different seeds
     #
-    # DIAGNOSIS RECIPE:
+    # RECIPE:
     #   1. Run an initial NLSQ fit with x_scale="jac" and x_scale_map=null
-    #   2. python scripts/diagnose_gradients.py --results-dir ./xpcsjax_results
-    #   3. Paste the script's output into the x_scale_map block below
-    #   4. Re-run NLSQ. Shear params should now respond.
+    #   2. Give each stuck parameter its typical step size in x_scale_map below
+    #   3. Re-run NLSQ. Shear params should now respond.
     #
     # Values shown below are an EXAMPLE from the C020 dataset (Nov 2025).
     # Always compute dataset-specific values — bounds matter.
     x_scale: "jac"
     x_scale_map: null
-    # x_scale_map:                  # uncomment + replace with diagnose output
+    # x_scale_map:                  # uncomment + replace with your values
     #   D0: 1.20
     #   alpha: 7.61e-4
     #   D_offset: 1.13
@@ -364,14 +363,13 @@ optimization:
 
     # ----------------------------------------------------------------------
     # DIAGNOSTICS — turn ON for laminar_flow when investigating flat shear
-    # params. log_jacobian_norms is the input to diagnose_gradients.py.
+    # params.
     # ----------------------------------------------------------------------
     diagnostics:
       enabled: false              # true = compute diagnostics (small overhead)
       sample_size: 2048           # # of points for gradient check. CONSTRAINT: > 0
       check_gradients: true       # true = numerical vs analytic gradient comparison
-      log_jacobian_norms: false   # true = log column-wise Jacobian norms per iter
-                                  # (essential when building x_scale_map)
+      log_jacobian_norms: false   # accepted but not read by the fit
 
     # ----------------------------------------------------------------------
     # ANTI-DEGENERACY DEFENSE SYSTEM — full 5-layer stack for laminar_flow

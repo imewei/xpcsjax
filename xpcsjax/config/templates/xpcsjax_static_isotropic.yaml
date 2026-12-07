@@ -218,7 +218,7 @@ parameter_space:
 #
 # For static_isotropic, parameters are well-scaled (3 params spanning
 # ~10⁰–10³), so x_scale="jac" (automatic) is sufficient. See the static
-# anisotropic / laminar_flow templates for x_scale_map diagnostic guidance.
+# anisotropic / laminar_flow templates for x_scale_map guidance.
 optimization:
   method: "nlsq"
 
@@ -250,12 +250,12 @@ optimization:
       log_interval: 10            # log every N iterations (with verbose >= 2)
 
     # Diagnostics OFF by default — turn on when investigating "stuck" parameters
-    # or building an x_scale_map (see static_anisotropic template for the recipe).
+    # (see the static_anisotropic template for x_scale_map).
     diagnostics:
       enabled: false              # true = compute diagnostics during fitting
       sample_size: 2048           # # of points for gradient check. CONSTRAINT: > 0
       check_gradients: true       # true = numerical-vs-analytic gradient check
-      log_jacobian_norms: false   # true = log per-iteration column-wise J norms
+      log_jacobian_norms: false   # accepted but not read by the fit
 
     # -----------------------------------------------------------------------
     # ANTI-DEGENERACY — isotropic mode

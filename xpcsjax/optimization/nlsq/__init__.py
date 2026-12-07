@@ -798,6 +798,15 @@ def _fit_nlsq_heterodyne(
         nlsq_dict = yaml_dict
 
     nlsq_cfg = _HeterodyneNLSQConfig.from_dict(nlsq_dict)
+    if nlsq_cfg.x_scale_map:
+        # Warned here, before route selection: no heterodyne solver reads the map.
+        from xpcsjax.utils.logging import get_logger
+
+        get_logger(__name__).warning(
+            "x_scale_map is not read by two_component fits and is ignored (%d entries); "
+            'use x_scale ("jac" or a list) instead',
+            len(nlsq_cfg.x_scale_map),
+        )
 
     # Extract c2 + phi from data dict, accepting either heterodyne or
     # xpcsjax-loader key names.
