@@ -515,6 +515,21 @@ class ConfigManager:
                 )
             config_ref = config_ref[k]
 
+        # Last write wins: the loader prefers file_path, so it must not outlive a
+        # new folder or name. Done before the write, while the old values agree.
+        if keys in (
+            ["experimental_data", "data_folder_path"],
+            ["experimental_data", "data_file_name"],
+        ):
+            stale = config_ref.pop("file_path", None)
+            if isinstance(stale, str) and stale:
+                folder = config_ref.get("data_folder_path")
+                name = config_ref.get("data_file_name")
+                # A pair that does not spell file_path was never read: replace it.
+                if folder is None or name is None or Path(folder) / name != Path(stale):
+                    config_ref["data_folder_path"] = str(Path(stale).parent)
+                    config_ref["data_file_name"] = Path(stale).name
+
         # Set the value
         config_ref[keys[-1]] = value
 
@@ -524,6 +539,8 @@ class ConfigManager:
         # _get_parameter_manager()'s hand-rolled synonym matching can disagree
         # on the same unnormalized string (e.g. "HETERODYNE").
         if keys == ["analysis_mode"]:
+            self._normalize_schema()
+        elif keys[0] == "experimental_data":
             self._normalize_schema()
 
         # Invalidate cached ParameterManager — config mutations may change
