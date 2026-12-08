@@ -78,7 +78,7 @@ initial_parameters:
     - beta
     - gamma_dot_t_offset
     - phi0
-  # One number per name; null = built-in starting values.
+  # One number per name; null = built-in starting values (mid-bounds with --initial-*).
   # Example: [1000.0, 0.0, 10.0, 0.01, 0.0, 0.0, 0.0]
   values: null
 
