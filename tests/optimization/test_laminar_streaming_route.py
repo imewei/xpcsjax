@@ -30,7 +30,7 @@ _STRATIFIED = ["stratified_least_squares_method"]
 _POOR = {"D0": 9600.0, "alpha": -1.08, "gamma_dot_t0": 0.013, "beta": 0.15}
 _SHEAR_OFFSET = {"gamma_dot_t_offset": 0.002, "phi0": 5.0}
 # At gamma_dot_t0 = 0.01 the shear phase is about 5 rad per frame, and stratified
-# least squares can stop in a neighbouring fringe minimum.
+# least squares ended at a far higher chi-squared than streaming.
 _RESOLVED_SHEAR = {"gamma_dot_t0": 0.01 / np.pi}
 
 

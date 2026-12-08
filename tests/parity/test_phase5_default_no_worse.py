@@ -22,10 +22,10 @@ def _fit(mode, n_phi, n_t=10, seed=11):
     # with dt=0.1 s made the t=0 floor of the power-law coefficients depend on which of the two
     # was used, and the averaged/individual SSR comparison landed on one side of a degenerate fit.
     t = 0.1 * np.arange(n_t, dtype=np.float64)
-    # Negligible shear, held fixed: every angle then has the same physics, so scaling
-    # mode is the only difference between the two fits. With a resolvable shear the
-    # uncorrected data diagonal leaves an angle-dependent residual that per-angle
-    # scaling absorbs, and free shear parameters can end in different minima.
+    # Negligible shear, held fixed, so every angle has the same physics. This test
+    # therefore says nothing about the two scaling modes under shear: on this tiny grid
+    # fits with free shear parameters end in unrelated minima, and with shear fixed at
+    # 0.01 per-angle scaling lowers the SSR by 0.8%, beyond the band.
     true = np.array([1000.0, 0.5, 10.0, 1e-6, 0.0, 0.0, 0.0])
     ad = {"enable": True, "per_angle_mode": mode, "constant_scaling_threshold": 3}
     cfg = ConfigManager(
