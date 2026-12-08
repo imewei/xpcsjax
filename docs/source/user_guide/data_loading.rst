@@ -10,7 +10,7 @@ class in :mod:`xpcsjax.data.xpcs_loader`. For v0.1 the convenience wrapper is th
 recommended entry point; direct instantiation is rarely needed.
 
 :class:`~xpcsjax.data.xpcs_loader.XPCSDataLoader` implements context-manager support
-to automatically clean up performance monitoring threads and memory caches on exit.
+to clean up the memory manager on exit.
 
 The function signature
 ----------------------
@@ -20,7 +20,7 @@ The function signature
    xpcsjax.load_xpcs_data(
        config_path: str | dict | None = None,
        config_dict: dict | None = None,
-   ) -> dict[str, Any]
+   ) -> XpcsDataset  # a dict subclass
 
 Both arguments are positionally compatible with the legacy upstream
 ``homodyne`` call style — passing a configuration ``dict`` as
@@ -49,7 +49,7 @@ Useful when the configuration was constructed in memory:
 
    config = {
        "analysis_mode": "static_isotropic",
-       "experimental_data": {"data_file_name": "experiment.h5"},
+       "experimental_data": {"data_folder_path": "./", "data_file_name": "experiment.h5"},
        # ...
    }
    data = xpcsjax.load_xpcs_data(config)
@@ -70,13 +70,13 @@ Direct loader instantiation (advanced)
 For advanced workflows that require direct control over the loader lifecycle,
 :class:`~xpcsjax.data.xpcs_loader.XPCSDataLoader` can be instantiated directly.
 The loader implements context-manager support (``with`` statement) to automatically
-shut down the performance engine and memory manager:
+shut down the memory manager:
 
 .. code-block:: python
 
    from xpcsjax.data import XPCSDataLoader
 
-   # Context manager ensures clean shutdown of monitoring threads and caches
+   # Context manager shuts down the memory manager
    with XPCSDataLoader(config_path="xpcs_config.yaml") as loader:
        data = loader.load_experimental_data()
        # ... use data ...
@@ -88,7 +88,7 @@ Alternatively, call :meth:`~xpcsjax.data.xpcs_loader.XPCSDataLoader.close` expli
 
    loader = XPCSDataLoader(config_path="xpcs_config.yaml")
    data = loader.load_experimental_data()
-   loader.close()  # Shutdown performance engine and memory manager
+   loader.close()  # Shut down the memory manager
 
 The returned dictionary
 -----------------------
@@ -109,9 +109,8 @@ plain Python ``dict`` with exactly five keys:
      - Azimuthal angles :math:`\phi` (degrees) corresponding to each
        ``q`` entry; same length as ``wavevector_q_list``.
    * - ``t1``
-     - First time axis (frame indices or seconds depending on
-       configuration); the row index of the two-time correlation
-       function.
+     - First time axis in seconds, ``[0, dt, 2*dt, ...]``; the row
+       axis of the two-time correlation function.
    * - ``t2``
      - Second time axis; the column index of the two-time
        correlation function.
@@ -142,11 +141,10 @@ applies the configured frame range
 slicing into the array, so the returned ``c2_exp`` already reflects the
 analysis window — there is no separate cropping step downstream.
 
-For heterodyne / two-component datasets, the fit-side code accepts
-either ``c2`` or ``g2`` as the experimental correlation key, and either
-``phi`` or ``phi_angles`` for the angle list. The loader resolves
-these aliases before returning, so the five-key dictionary layout is
-identical for homodyne and heterodyne data.
+The loader returns the same keys (``c2_exp``, ``phi_angles_list``, ...) for
+homodyne and heterodyne data. For hand-built dictionaries, the heterodyne fit
+also accepts ``c2`` for the correlation and ``phi_angles`` or ``phi`` for the
+angles.
 
 Phi-angle filtering
 -------------------
@@ -165,16 +163,21 @@ before fitting:
 :mod:`xpcsjax.data.angle_filtering`
     Lower-level normalisation utilities (e.g. mapping angles into the
     canonical symmetric range, point-in-range queries). Used by the
-    higher-level phi-filtering layer and inside the optimisation
-    pipeline whenever ``phi_filtering.enabled`` is true and only a subset
-    of phi-angle bins drive the fit.
+    higher-level phi-filtering layer and by the CLI / GUI data step
+    when ``phi_filtering.enabled`` is true.
 
-Concretely, when the configuration enables a phi filter (both static templates
-ship one; see :doc:`/user_guide/analysis_modes`), the optimisation
-pipeline consults the configured angle ranges to subset the
-loaded data; you do not need to apply the filter by hand. The filter
-modules are exposed so that you can preview which angles will survive
-the cut.
+When the configuration enables a phi filter (both static templates ship one;
+see :doc:`/user_guide/analysis_modes`), the ``xpcsjax`` CLI and the GUI apply
+it. ``load_xpcs_data`` and ``fit_nlsq`` do not; in Python, apply it before
+fitting:
+
+.. code-block:: python
+
+   from xpcsjax import ConfigManager, load_xpcs_data
+   from xpcsjax.data import apply_angle_filtering_for_optimization
+
+   data = load_xpcs_data("xpcs_config.yaml")
+   data = apply_angle_filtering_for_optimization(data, ConfigManager("xpcs_config.yaml"))
 
 .. note::
 

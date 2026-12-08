@@ -33,11 +33,11 @@ xpcsjax owns
   stratified-LS vs hybrid-streaming vs out-of-core.
 * The five-layer anti-degeneracy controller
   (:mod:`xpcsjax.optimization.nlsq.anti_degeneracy_controller`).
-* CMA-ES escape, auto-triggered above a configurable failure threshold
+* CMA-ES escape, opt-in from the configuration
   (:mod:`xpcsjax.optimization.nlsq.cmaes_wrapper`).
 * Latin Hypercube Sampling (LHS) multistart
   (:mod:`xpcsjax.optimization.nlsq.multistart`).
-* Bounds plumbing and parameter transforms
+* Bounds plumbing and shear parameter transforms
   (:mod:`xpcsjax.optimization.nlsq.transforms`).
 * Angle-stratified chunking for large datasets.
 * Shear-weighting for laminar-flow analyses
@@ -47,7 +47,8 @@ xpcsjax owns
 
    Do not call ``nlsq.fit()`` (NLSQ's higher-level unified entry point)
    from within xpcsjax. xpcsjax routes memory and strategy itself.
-   ``CurveFit`` is the only NLSQ entry point we use.
+   xpcsjax calls NLSQ's solvers (``CurveFit``, ``LeastSquares``, the
+   streaming and CMA-ES optimizers) directly.
 
    The previous-generation ``WorkflowSelector`` was removed in NLSQ
    v0.6.0; if you see code calling it anywhere in xpcsjax, that is a
@@ -56,13 +57,11 @@ xpcsjax owns
 Strategy selection
 ------------------
 
-``select_nlsq_strategy`` is the first thing :func:`xpcsjax.optimization.nlsq.fit_nlsq` runs once
-the configuration is parsed. It inspects:
+``select_nlsq_strategy`` picks the memory tier from:
 
-* The shape and dtype of ``c2_exp``.
-* The number of phi-angle strata.
-* The active parameter count for the configured analysis mode.
-* The current process memory budget.
+* The number of data points.
+* The number of fitted parameters.
+* The memory budget.
 
 …and returns one of three strategy tags (the ``NLSQStrategy`` enum
 ``STANDARD`` / ``OUT_OF_CORE`` / ``HYBRID_STREAMING``):
@@ -74,26 +73,25 @@ the configuration is parsed. It inspects:
    * - Strategy
      - When it is selected
    * - in-memory (``STANDARD``)
-     - Datasets that fit comfortably in RAM with headroom for the
-       Jacobian. The default for typical static and isotropic fits.
-   * - hybrid-streaming (``HYBRID_STREAMING``)
-     - Very large datasets (typically 10M+ correlation entries). Data
-       arrays are captured in JIT closures; this is the case where the
-       package-level ``XLA_FLAGS`` ``constant_folding`` disable is load
-       bearing for compile times.
+     - Estimated peak Jacobian memory fits the budget.
    * - out-of-core (``OUT_OF_CORE``)
-     - Datasets too large for any in-memory strategy. The residual is
-       accumulated over disk-backed chunks.
+     - Peak Jacobian memory exceeds the budget; :math:`J^\top J` is
+       accumulated chunk by chunk.
+   * - hybrid-streaming (``HYBRID_STREAMING``)
+     - Even the int64 index array (8 bytes per point) exceeds the budget.
 
 Angle-stratified least squares (the per-angle averaged/constant
 reparameterisation solved over chunked strata) is a **separate** dispatch
 path that engages at :math:`\geq 1\text{M}` correlation points; it is not a
 value returned by :func:`~xpcsjax.optimization.nlsq.select_nlsq_strategy`.
 
-The selected strategy is recorded on the returned
-:class:`xpcsjax.optimization.nlsq.results.OptimizationResult` in ``streaming_diagnostics`` and
-``stratification_diagnostics``, so you can always see which path the
-fit took.
+``two_component`` has its own tiers: it uses hybrid streaming when
+``hybrid_streaming.enable`` is true and the data exceed the memory budget
+(CMA-ES and multistart take precedence).
+
+No single result field records the path on every route; read the log.
+``streaming_diagnostics`` and ``stratification_diagnostics`` can both be
+``None``.
 
 Bounds and parameter transforms
 -------------------------------
@@ -101,26 +99,20 @@ Bounds and parameter transforms
 Bounds are specified in YAML under ``parameter_space.bounds`` — a list of
 ``{name, min, max}`` entries, one per parameter, matching every shipped
 template. They are pulled by
-:meth:`xpcsjax.config.ConfigManager.get_parameter_bounds` and threaded into the
-optimiser through the xpcsjax parameter-transform layer.
+:meth:`xpcsjax.config.ConfigManager.get_parameter_bounds` and passed to the
+optimiser.
 
-The transform layer maps each bounded parameter through a smooth
-bijection onto an unconstrained real line, lets NLSQ's trust-region
-solver run on the unconstrained problem, and inverts the transform
-when materialising parameters. This is conceptually different from a
-naive clipping approach — gradients are well-defined at the bound
-edges and the Jacobian remains finite.
+The in-memory solves hand the bounds to NLSQ's bounded ``trf`` solver. No
+bounded-to-unconstrained transform is applied
+(:mod:`xpcsjax.optimization.nlsq.transforms` holds only the optional
+``laminar_flow`` shear transforms).
 
 Practical consequences:
 
 * Bounds are always honoured. There is no path through the optimiser
   that violates them.
-* If you set a bound very close to a fitted parameter, the
-  uncertainty estimate inherits the transform's curvature near the
-  bound. Wide, physically-motivated bounds are preferable to tight
-  ones.
-* For diffusion coefficients spanning many orders of magnitude, the
-  transform is the principal reason that ``JAX_ENABLE_X64=1`` is
+* Wide, physically-motivated bounds are preferable to tight ones.
+* Parameters span many orders of magnitude, so ``JAX_ENABLE_X64=1`` is
   mandatory at the package level.
 
 Each entry is merged into the parameter registry at load time. Naming a
@@ -138,21 +130,25 @@ warn-and-skip.)
 
    parameter_space:
      bounds:
-       - {name: D0,       min: 1.0e1,  max: 1.0e5}
+       - {name: D0,       min: 1.0e+1,  max: 1.0e+5}
        - {name: alpha,    min: -1.0,   max: 1.0}
-       - {name: D_offset, min: -1.0e3, max: 1.0e3}
+       - {name: D_offset, min: -1.0e+3, max: 1.0e+3}
 
 Convergence criteria
 --------------------
 
 Convergence is governed by:
 
-* ``optimization.nlsq.tolerance`` — relative residual change between
-  iterations.
-* ``optimization.nlsq.max_iterations`` — hard cap on iteration count.
+* ``laminar_flow`` and static modes: ``optimization.nlsq.tolerance``
+  (``ftol`` takes precedence on most routes; the sequential route reads only
+  ``tolerance``) and the evaluation limit
+  ``optimization.nlsq.max_iterations`` (out-of-core reads
+  ``optimization.max_iterations``).
+* ``two_component``: ``optimization.nlsq.ftol`` and the evaluation limit
+  ``optimization.nlsq.max_nfev``.
 * The internal trust-region step-size floor.
 
-A run terminates with one of four statuses, recorded on the result
+A run terminates with one of these statuses, recorded on the result
 as :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.convergence_status`:
 
 ``"converged"``
@@ -182,25 +178,27 @@ as :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.convergence_statu
     0.0 on a flagged single fit (see the ``nlsq_dropped_chunks`` entry in
     ``recovery_actions``).
 
+``"non_finite_gradient"``, ``"line_search_stalled"``
+    The out-of-core solver aborted.
+
+``"unknown"``
+    The route reported no status.
+
 What to do when convergence_status != 'converged'
 -------------------------------------------------
 
-1. Check :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions`. It is a structured trail of every
-   intervention the controller applied (parameter clipping, transform
-   adjustments, multistart, CMA-ES escape). If an intervention failed,
-   the entry records why.
-2. Inspect ``nlsq_diagnostics`` for the residual history. A
-   monotonically decreasing residual that ran out of iterations
-   usually means raising ``max_iterations``; a residual that plateaus
-   well above what your data quality justifies usually means the bound
-   on one of the parameters is too tight.
+1. Check :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions`, a list of
+   short tags, and the log.
+2. Re-run with a larger evaluation budget. If ``chi_squared`` falls, the
+   run was truncated; if it stays well above what your data quality
+   justifies, check whether a bound is too tight.
 3. Re-run with multistart enabled
-   (``optimization.nlsq.multi_start.n_starts: 8`` is a reasonable
-   default). The LHS multistart fights initial-condition sensitivity,
+   (``optimization.nlsq.multi_start.enable: true``; ``n_starts: 8`` is
+   reasonable). The LHS multistart fights initial-condition sensitivity,
    which is by far the most common cause of ``max_iter``.
-4. If multistart cannot rescue the fit, enable the CMA-ES escape. This
-   is auto-triggered above a configurable failure threshold, but you
-   can also force it via the configuration.
+4. If multistart cannot rescue the fit, enable the CMA-ES escape
+   (``optimization.nlsq.cmaes.enable: true``). Nothing triggers it
+   automatically.
 
 Multistart
 ----------
@@ -212,26 +210,28 @@ returns the best by reduced :math:`\chi^2`. The cost is linear in
 ``n_starts``; for any non-trivial XPCS analysis this is essentially
 always worth running.
 
-The multistart is per-fit, not per-stratum: in a heterodyne run with
-36 strata, multistart applies to the global averaged-scaling
-parameters, with each stratum still solved deterministically given
-those globals.
+The multistart is per-fit, not per-angle: in ``two_component``, each
+start sets new initial physics values and runs the whole joint
+multi-angle fit.
 
 CMA-ES escape
 -------------
 
-When NLSQ multistart fails repeatedly, xpcsjax falls back to a
-Covariance Matrix Adaptation Evolution Strategy
-(:mod:`xpcsjax.optimization.nlsq.cmaes_wrapper`). CMA-ES is a
+The CMA-ES escape (:mod:`xpcsjax.optimization.nlsq.cmaes_wrapper`) is
+opt-in and decided before the solve; a failed fit or multistart never
+triggers it. In ``laminar_flow`` and static modes, ``cmaes.auto_select``
+(default on) also skips it when the bounds' scale ratio is below
+``scale_threshold``. CMA-ES is a
 derivative-free global optimiser; it is slower than NLSQ by orders of
 magnitude but is robust against landscapes that defeat trust-region
 methods (very narrow valleys, near-degenerate parameter pairs, etc.).
 
-CMA-ES escape is recorded on the result as a ``recovery_action``
-entry. The downstream parameter and uncertainty estimates come from a
-final NLSQ polish step seeded by the CMA-ES point — so the returned
-covariance is still derived from a local Jacobian, not from the CMA-ES
-ensemble.
+A ``laminar_flow`` or static CMA-ES result is marked by
+``device_info["method"] == "cmaes"``. Its covariance comes from a local
+NLSQ solve (refinement or warm start), never from the CMA-ES ensemble, and
+is ``NaN`` when there is none. ``two_component`` tags
+``nlsq_diagnostics["global_escape"]``; a vector kept from the search has
+``NaN`` covariance.
 
 Anti-degeneracy controller
 --------------------------
@@ -252,26 +252,21 @@ by default. Its layers (gating declared in ``_LAYER_GATES``):
    direction; gated to ``laminar_flow`` **only**.
 
 Multistart re-launch and the CMA-ES escape are **separate** escape
-mechanisms (described above), not controller layers. The controller is
-conservative — it intervenes only when a degeneracy is detected, not
-preemptively. Interventions show up in ``recovery_actions``, so you can
-audit them after the fact.
+mechanisms (described above), not controller layers. Which layers ran is
+reported in ``nlsq_diagnostics``.
 
 What goes on the result
 -----------------------
 
-Every action taken by the routing, multistart, escape, and
-anti-degeneracy systems is reflected in
-:class:`xpcsjax.optimization.nlsq.results.OptimizationResult`:
+:class:`xpcsjax.optimization.nlsq.results.OptimizationResult` carries these;
+the diagnostic blocks can be ``None``:
 
-* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.streaming_diagnostics` — strategy router decisions and
-  hybrid-streaming chunk accounting.
-* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.stratification_diagnostics` — per-stratum chunk sizes,
-  per-angle scaling mode, dropped angles.
-* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics` — residual history, Jacobian conditioning,
-  trust-region size.
-* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions` — controller interventions, multistart
-  draws, CMA-ES escape provenance.
+* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.streaming_diagnostics` — streaming-route metadata.
+* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.stratification_diagnostics` — chunk statistics of
+  stratified routes.
+* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics` — per-angle mode, active-layer and
+  covariance flags.
+* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions` — short route and retry tags.
 
 Read these fields in concert when triaging a fit. See
 :doc:`/user_guide/interpreting_results`.

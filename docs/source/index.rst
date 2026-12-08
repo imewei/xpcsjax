@@ -106,8 +106,8 @@ The package exposes seven symbols, all lazy-loaded via a module-level
        quality flags.
    * - :func:`xpcsjax.viz.nlsq_plots.generate_nlsq_plots`
      - Generate diagnostic plots and serialize NPZ + JSON artifacts for every
-       φ angle after fitting. Supports homodyne and heterodyne (individual
-       per-angle mode). Optional Datashader fast path + parallel rendering.
+       φ angle after fitting. Supports homodyne and heterodyne (all
+       per-angle modes). Optional Datashader fast path + parallel rendering.
 
 See :doc:`api/public` for the full public surface and :doc:`api/index` for
 the per-submodule autodoc reference.

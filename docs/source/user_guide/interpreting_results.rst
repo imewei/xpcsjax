@@ -164,7 +164,11 @@ Which :math:`\sigma` each route divided by
 
 :math:`\chi^2` is only comparable between fits that divided by the same
 :math:`\sigma`. The routes do not. ``device_info["sigma_basis"]`` records what
-the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it:
+the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it.
+``two_component`` records no ``sigma_basis``; its ``sigma_source`` is always
+``"far_lag_estimate"`` (reduced :math:`\chi^2` is normalised by the far-lag
+variance of the data, or is SSR / degrees of freedom if that estimate is
+degenerate). The other labels are:
 
 ``"data"``
     The supplied :math:`\sigma`, point by point.
@@ -282,7 +286,7 @@ Typical tags are:
 * ``"retry_raised_<error_type>"`` — a retry raised, and an earlier fit with
   unknown covariance was kept.
 * ``"strategy_fallback_to_<strategy>"`` — the strategy router fell back
-  to another strategy mid-fit (e.g. ``strategy_fallback_to_out_of_core``).
+  to another strategy mid-fit (e.g. ``strategy_fallback_to_standard``).
 * ``"nlsq_dropped_chunks: <report>"`` — NLSQ's chunked solver (1,000,000 or
   more residual rows) left chunks out of the fit because they failed or had an
   unusable covariance. The result is ``"partial"`` (a single fit that is
@@ -482,45 +486,26 @@ What the numbers can and cannot mean
 The diagnostics dictionaries
 ----------------------------
 
-Three structured diagnostic blocks are attached to every result.
+Three optional diagnostic blocks; any of them can be ``None``. None holds a
+residual or trust-region history of the main solve.
 
 ``streaming_diagnostics``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Routing-time decisions:
-
-* Strategy tag chosen by ``select_nlsq_strategy``.
-* RAM budget at decision time vs. estimated working-set size.
-* Chunking layout for hybrid-streaming and out-of-core strategies.
-
-This block is the first place to look when you suspect the wrong
-strategy was selected (for example, an in-memory fit that is much
-slower than expected; or a hybrid-streaming fit on a small dataset).
+Set by streaming routes of ``laminar_flow`` and static fits.
 
 ``stratification_diagnostics``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Per-stratum bookkeeping:
-
-* Number of phi-angle strata.
-* Effective parameter dimension after per-angle reparameterisation.
-* Any phi angles dropped by the filter.
-
-For heterodyne fits this block is essentially mandatory reading.
+Set by stratified routes. Holds chunk statistics (``n_chunks``,
+``chunk_sizes``, ``chunk_balance``, ``angle_coverage``, timing, memory).
 
 ``nlsq_diagnostics``
 ~~~~~~~~~~~~~~~~~~~~
 
-Solver-level traces:
-
-* Residual norm history per iteration.
-* Trust-region size history.
-* Final Jacobian conditioning.
-* Termination reason as reported by the underlying NLSQ solver.
-
-A monotonically decreasing residual that ran out of iterations is a
-strong signal to raise ``max_iterations``. A residual that plateaus
-high is a strong signal to check bounds and/or the analysis mode.
+Flags and per-fit detail, such as ``per_angle_mode``,
+``hierarchical_active``, ``regularization_active``, ``shear_weighting`` and
+``covariance_is_placeholder``.
 
 Per-angle results in heterodyne fits
 ------------------------------------
@@ -529,8 +514,8 @@ For ``two_component`` and ``heterodyne`` modes, :func:`xpcsjax.fit_nlsq`
 still returns a **single** :class:`OptimizationResult` -- the joint fit
 across all phi-angles. The per-angle detail is recorded under
 ``result.nlsq_diagnostics`` (e.g. ``chi2_per_angle``, the per-angle
-scaling, and ``per_angle_mode``). Read the per-angle reduced
-:math:`\chi^2` with the helper in
+scaling, and ``per_angle_mode``). Read the per-angle sum of squared
+residuals with the helper in
 :mod:`xpcsjax.optimization.nlsq.heterodyne_views`:
 
 .. code-block:: python
@@ -540,7 +525,7 @@ scaling, and ``per_angle_mode``). Read the per-angle reduced
    result = xpcsjax.fit_nlsq(data, "heterodyne_config.yaml")
    chi2 = per_angle_chi2(result)          # one entry per phi stratum
    for phi, c in zip(data["phi_angles_list"], chi2):
-       print(f"  phi={phi:6.1f}  reduced_chi2={c:.3g}")
+       print(f"  phi={phi:6.1f}  ssr={c:.3g}")
 
 The headline parameters and uncertainties on ``result`` already describe
 the joint fit; ``per_angle_chi2`` is the diagnostic for spotting which
@@ -560,8 +545,8 @@ the Hessian-based covariance computation failed (or was non-PSD) and
 ``result.covariance`` / ``result.uncertainties`` were filled with ``NaN``
 rather than a fabricated number — treat the fit's point estimate as usable
 but its uncertainties as unavailable. When ``False`` or absent, the
-covariance is a real Gauss-Newton estimate (:math:`2\sigma^2 H^{-1}`, with a
-pseudo-inverse fallback on a singular Hessian).
+covariance is a real Gauss-Newton estimate (:math:`2 s^2 H^{-1}`); a
+singular or indefinite Hessian gives ``NaN``, never a pseudo-inverse.
 
 The same flag is emitted by the :math:`\geq 1\,\mathrm{M}`-point stratified-LS
 path when the ``execute_layers`` L2 hierarchical candidate was accepted: that
@@ -578,13 +563,10 @@ unidentified direction.
 Serialisation
 -------------
 
-The result object is a plain dataclass: every field is a JSON-friendly
-scalar, array, or nested ``dict`` of the same. The convenience
-``save`` helpers documented in the module docstring write the
-parameters, uncertainties, and diagnostics to a structured directory
-of JSON and NumPy ``.npy`` files suitable for downstream analysis and
-plotting. Avoid serialising with arbitrary-object formats; the JSON +
-``.npy`` layout is the supported on-disk contract.
+The result object is a plain dataclass. Save it with
+:func:`xpcsjax.service.persist.save_results`, which writes
+``nlsq_result.json`` (summary), ``nlsq_result.npz`` (arrays plus
+``metadata_json``), or both.
 
 What to read next
 -----------------

@@ -36,10 +36,12 @@ schema. A minimal homodyne config looks like:
      dt: 0.001                            # time step [s]
      start_frame: 1
      end_frame: 999
+     frame_step: 1                        # must be 1
+     time_unit: "seconds"                 # must be "seconds"
      scattering:
        wavevector_q: 0.0237               # [Å⁻¹]
      geometry:
-       stator_rotor_gap: 2.0e6            # [Å]
+       stator_rotor_gap: 2.0e+6            # [Å]
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
@@ -67,30 +69,23 @@ Step 2 — Load data
    >>> from xpcsjax import load_xpcs_data
    >>> data = load_xpcs_data("config.yaml")
    >>> sorted(data.keys())
-   ['c2_exp', 'phi_angles_list', 't1', 't2', 'wavevector_q_list']
+   ['_degraded', 'c2_exp', 'phi_angles_list', 't1', 't2', 'wavevector_q_list']
 
-The loader returns a dictionary with five canonical keys:
+The loader returns a dictionary with five data keys, plus ``_degraded``, which
+flags a load that fell back or failed validation:
 
 * ``wavevector_q_list`` — 1-D array of q-values (Å⁻¹).
 * ``phi_angles_list`` — 1-D array of detector φ angles (degrees).
 * ``t1``, ``t2`` — time arrays for the correlation matrices.
 * ``c2_exp`` — the experimental ``g2`` stack. Shape ``(n_phi, n_time, n_time)``
-  for a multi-angle dataset, ``(n_time, n_time)`` for a single angle.
+  also for a single angle.
 
-You can also pass a pre-built dict instead of a path:
-
-.. code-block:: python
-
-   data = load_xpcs_data({"data_file": "experiment.h5", "analysis_mode": "static_isotropic"})
-
-or pass the dict via the explicit keyword:
+You can also pass the configuration as a dict with the same sections as the
+YAML file, including every instrument setting:
 
 .. code-block:: python
 
    data = load_xpcs_data(config_dict=cfg_dict)
-
-These two-and-a-half-argument permutations match the actual loader signature
-in :func:`xpcsjax.data.xpcs_loader.load_xpcs_data`.
 
 Step 3 — Run the fit
 --------------------
@@ -111,8 +106,9 @@ Every mode returns a single
 * **Homodyne** (``static_isotropic``, ``static_anisotropic``, ``laminar_flow``):
   the fitted physics + per-angle scaling.
 * **Heterodyne** (``two_component``): the joint multi-angle fit, with per-angle
-  detail (``chi2_per_angle``, ``contrast_per_angle`` / ``offset_per_angle``)
-  recorded under ``result.nlsq_diagnostics``.
+  detail (``chi2_per_angle``) under ``result.nlsq_diagnostics``. Get the
+  per-angle contrast and offset from
+  :func:`~xpcsjax.optimization.nlsq.heterodyne_views.reconstruct_per_angle_scaling`.
 
 This is the verbatim dispatch contract in :func:`xpcsjax.optimization.nlsq.fit_nlsq`.
 
@@ -123,15 +119,15 @@ For the homodyne path:
 
 .. code-block:: python
 
-   >>> result.parameters             # np.ndarray, fitted parameters
-   array([1.02e-04, 0.97, 5.3e-06])
+   >>> result.parameters             # contrast, offset per angle, then physics
+   array([0.31, 1.0, 1.02e-04, 0.97, 5.3e-06])
    >>> result.uncertainties          # std-devs from covariance diagonal
-   array([1.1e-06, 0.03, 4.2e-07])
+   array([2.0e-03, 1.0e-03, 1.1e-06, 0.03, 4.2e-07])
    >>> result.chi_squared            # sum of squared residuals
    12345.6
    >>> result.reduced_chi_squared    # χ² / (n_data − n_params)
    1.02
-   >>> result.convergence_status     # 'converged' | 'max_iter' | 'failed'
+   >>> result.convergence_status     # 'converged' | 'max_iter' | 'failed' | 'partial'
    'converged'
    >>> result.iterations
    47

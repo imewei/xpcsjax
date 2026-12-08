@@ -25,8 +25,8 @@ exactly two calls:
    if result.success:
        for name, value, sigma in zip(
            ["D0", "alpha", "D_offset"],
-           result.parameters,
-           result.uncertainties,
+           result.parameters[-3:],   # physical parameters are last
+           result.uncertainties[-3:],
        ):
            print(f"{name:10s} = {value:.4e} ± {sigma:.2e}")
        print(f"reduced chi2 = {result.reduced_chi_squared:.3f}")
@@ -43,12 +43,15 @@ A minimum-viable YAML for a static isotropic fit looks like:
    analysis_mode: static_isotropic
 
    experimental_data:
+     data_folder_path: ./
      data_file_name: dataset.h5
 
    analyzer_parameters:
      dt: 0.05
      start_frame: 1
      end_frame: 2000
+     frame_step: 1
+     time_unit: seconds
      scattering:
        wavevector_q: 0.012
      geometry:
@@ -56,13 +59,13 @@ A minimum-viable YAML for a static isotropic fit looks like:
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
-     values: [1.0e3, 0.0, 0.0]
+     values: [1.0e+3, 0.0, 0.0]
 
    parameter_space:
      bounds:
-       - {name: D0,       min: 1.0e1,  max: 1.0e5}
+       - {name: D0,       min: 1.0e+1,  max: 1.0e+5}
        - {name: alpha,    min: -0.5,   max: 0.5}
-       - {name: D_offset, min: -1.0e3, max: 1.0e3}
+       - {name: D_offset, min: -1.0e+3, max: 1.0e+3}
 
    optimization:
      nlsq:
@@ -112,6 +115,7 @@ The model takes a single ``config`` ``dict``:
    model_config = {
        "analyzer_parameters": {
            "dt": 0.05, "start_frame": 1, "end_frame": 2000,
+           "frame_step": 1, "time_unit": "seconds",
            "scattering": {"wavevector_q": 0.012},
            "geometry":   {"stator_rotor_gap": 1.0e-3},
        },
@@ -204,7 +208,17 @@ A complete script
 
    model = HomodyneModel(cfg.config)
    phi = data["phi_angles_list"]
-   c2_model = np.asarray(model.compute_c2(result.parameters, phi))
+   # result.parameters = [contrast per angle, offset per angle, physics]
+   n_phi = len(phi)
+   c2_model = np.stack([
+       np.asarray(model.compute_c2_single_angle(
+           result.parameters[-3:],   # -7 for laminar_flow
+           phi=float(p),
+           contrast=float(result.parameters[i]),
+           offset=float(result.parameters[n_phi + i]),
+       ))
+       for i, p in enumerate(phi)
+   ])
 
    c2_exp = np.asarray(data["c2_exp"])
    fig, ax = plt.subplots(1, 2, figsize=(10, 4))
@@ -219,14 +233,13 @@ Performance notes
   modern CPU this typically completes in a few seconds for the
   three-parameter static models and somewhat longer for laminar flow.
   Subsequent calls reuse the cached compilation.
-* The contrast and offset arguments default to ``contrast=0.5`` and
-  ``offset=1.0``. They are not free parameters in homodyne mode — they
-  exist so that ``compute_c2`` can be re-used for plotting against the
-  experimental data which has already been Siegert-transformed.
+* The ``contrast`` and ``offset`` arguments default to 0.5 and 1.0. The fit
+  estimates them per angle; pass the fitted values from ``result.parameters``
+  to compare with data.
 * For static modes the ``laminar_flow``-specific shear weighting is
   ignored; do not interpret a small ``stator_rotor_gap`` value as
   affecting a static fit.
 
 Next: :doc:`/user_guide/heterodyne_workflow` covers the
-two-component pipeline, which has a different return type and a
+two-component pipeline, which returns the same result type but has a
 distinct configuration layout.

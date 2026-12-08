@@ -32,8 +32,8 @@ Architecture: the GUI never imports JAX
 ---------------------------------------
 
 The single most important property of the workbench is an **import-discipline
-invariant**: the GUI process imports only Qt and the JAX-free
-:mod:`xpcsjax.service.events` schema. It **never** imports JAX. Every fit runs
+invariant**: the GUI process imports Qt and only JAX-free xpcsjax modules
+(such as :mod:`xpcsjax.service.events`). It **never** imports JAX. Every fit runs
 in a separate, ``spawn``-launched worker process that lazily imports JAX and
 the :doc:`service layer </api/service>` *inside the child*.
 
@@ -48,8 +48,8 @@ the :doc:`service layer </api/service>` *inside the child*.
    Views update from controller signals
 
 This keeps the UI responsive (the multi-second JAX warm-up and the CPU-bound
-solve happen off the GUI thread), isolates a crashing or out-of-memory fit from
-the window, and lets the bounded-concurrency queue run several fits at once.
+solve happen off the GUI thread) and isolates a crashing or out-of-memory fit from
+the window. Further fits are queued and run one at a time.
 The worker streams structured progress events back to the parent, which bridges
 them onto Qt signals; see :class:`xpcsjax.service.events.FitEvent` and its
 subclasses for the wire schema.
@@ -98,14 +98,14 @@ streaming **Fitting Process** log dock report progress. Docks:
 **Comparison** / **Inspector** (tabbed together)
    Comparison renders a real side-by-side table for up to two selected runs,
    marking disagreeing rows with ``≠``. Inspector shows the fitted
-   parameters / uncertainties table, the diagnostics tree (top level
-   expanded only, by default), and the fit summary (reduced
-   :math:`\chi^2`, iteration count, strategy) for the run currently shown.
+   parameters / uncertainties table and the diagnostics tree (top level
+   expanded only, by default) for the run currently shown.
 
 **Central results area**
    A stacked view: the per-phi results grid (Exp/Fitted/Residual maps with a
-   shared color-bar legend per view, plus a "Jump to φ" navigator above 8
-   angles) when a viz bundle is available, otherwise a plain-text summary.
+   shared color-bar legend per view, a "Jump to φ" navigator, and a
+   render-time notice above 8 angles) when a viz bundle is available,
+   otherwise a plain-text summary.
    Built from the fit's own JAX-free artifact bundle, so viewing a result
    never imports JAX into the GUI process. See
    :doc:`/user_guide/interpreting_results` and :doc:`/advanced/anti_degeneracy`

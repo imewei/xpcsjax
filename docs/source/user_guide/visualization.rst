@@ -13,7 +13,7 @@ Quick start
    import xpcsjax
 
    model  = xpcsjax.HomodyneModel(config_dict)
-   data   = xpcsjax.load_xpcs_data(data_path)
+   data   = xpcsjax.load_xpcs_data(config_dict)
    result = xpcsjax.fit_nlsq(data, config_dict)
 
    xpcsjax.generate_nlsq_plots(
@@ -29,13 +29,15 @@ Output structure
 
 For each phi angle:
 
-- ``c2_heatmaps_phi_<deg>.png`` — 3-panel comparison
+- ``c2_heatmaps_phi_<idx>_<deg>deg.png`` — 3-panel comparison
   (Experimental | Fitted | Residuals)
-- ``residuals_phi_<deg>.png`` — 4-panel residual diagnostic
+- ``residuals_phi_<idx>_<deg>deg.png`` — 4-panel residual diagnostic
   (Residual Map | Distribution + Normal overlay | Diagonal trace |
   Residuals vs Fitted scatter)
-- ``simulated_data/simulated_c2_fitted_phi_<deg>deg.png`` — single-panel
+- ``simulated_data/simulated_c2_fitted_phi_<idx>_<deg>deg.png`` — single-panel
   fitted heatmap with annotated stats
+
+``<idx>`` is the three-digit angle index; ``<deg>`` has three decimals.
 
 Plus, under ``simulated_data/``:
 
@@ -65,10 +67,16 @@ Key                              Shape                              Dtype
 ``phi_angles``                   ``(n_phi,)``                       float64
 ``t1``, ``t2``                   ``(n_t1,)``, ``(n_t2,)``           float64
 ``q``                            scalar                             float64
-``params``                       ``(n_params,)``                    float64
+``params``                       ``(n_physics,)``                   float64
 ``contrast``, ``offset``         scalar                             float64
+``contrast_per_angle``           ``(n_phi,)``                       float64
+``offset_per_angle``             ``(n_phi,)``                       float64
 ``reduced_chi_squared``          scalar                             float64
 ================================ ================================== ================
+
+``params`` holds the physics parameters only; the scalar ``contrast`` and
+``offset`` are across-angle means, and the per-angle arrays are the values used
+for each ``c2_fitted`` row (written when available).
 
 String metadata (parameter names, analysis mode) lives in the JSON sidecar.
 

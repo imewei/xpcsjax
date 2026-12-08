@@ -10,7 +10,7 @@ parameters are shared across angles while per-angle scaling is fit jointly.
 Like homodyne, :func:`~xpcsjax.optimization.nlsq.fit_nlsq` returns a **single**
 :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`; the joint
 multi-:math:`\phi` fit packs its per-angle detail (``chi2_per_angle``,
-``parameter_names``, ``contrast_per_angle`` / ``offset_per_angle``) into
+``parameter_names`` and mode-specific scaling keys) into
 :attr:`result.nlsq_diagnostics <xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics>`.
 
 .. note::
@@ -47,6 +47,8 @@ shear exponent ``beta`` and flow angle ``phi0``.
       dt: 0.05
       start_frame: 1
       end_frame: 801
+      frame_step: 1
+      time_unit: seconds
       scattering:
         wavevector_q: 0.0072
 
@@ -54,9 +56,9 @@ shear exponent ``beta`` and flow angle ``phi0``.
       # 14 physics parameters only — per-angle contrast/offset are
       # configured separately below, not appended to this list.
       values:
-        [1.0e4, 0.0, 0.0,
-         1.0e4, 0.0, 0.0,
-         1.0e3, 1.0, 0.0,
+        [1.0e+4, 0.0, 0.0,
+         1.0e+4, 0.0, 0.0,
+         1.0e+3, 1.0, 0.0,
          0.5, 0.0, 0.0, 0.0,
          0.0]
       parameter_names:
@@ -76,15 +78,15 @@ shear exponent ``beta`` and flow angle ``phi0``.
       bounds:
         - {name: contrast,          min: 0.0,     max: 1.0}
         - {name: offset,            min: 0.5,     max: 1.5}
-        - {name: D0_ref,            min: 1.0,     max: 1.0e6}
+        - {name: D0_ref,            min: 1.0,     max: 1.0e+6}
         - {name: alpha_ref,         min: -2.0,    max: 2.0}
-        - {name: D_offset_ref,      min: 0.0,     max: 1.0e4}
-        - {name: D0_sample,         min: 1.0,     max: 1.0e6}
+        - {name: D_offset_ref,      min: 0.0,     max: 1.0e+4}
+        - {name: D0_sample,         min: 1.0,     max: 1.0e+6}
         - {name: alpha_sample,      min: -2.0,    max: 2.0}
-        - {name: D_offset_sample,   min: 0.0,     max: 1.0e4}
-        - {name: v0,                min: 0.0,     max: 1.0e5}
+        - {name: D_offset_sample,   min: 0.0,     max: 1.0e+4}
+        - {name: v0,                min: 0.0,     max: 1.0e+5}
         - {name: v_beta,            min: 0.0,     max: 2.0}
-        - {name: v_offset,          min: -1.0e3,  max: 1.0e3}
+        - {name: v_offset,          min: -1.0e+3,  max: 1.0e+3}
         - {name: f0,                min: 0.0,     max: 1.0}
         - {name: f1,                min: -1.0,    max: 1.0}
         - {name: f2,                min: -1.0,    max: 1.0}
@@ -137,7 +139,10 @@ recovers the per-angle ``contrast`` / ``offset``.
 
     import numpy as np
 
-    from xpcsjax.optimization.nlsq.heterodyne_views import per_angle_chi2
+    from xpcsjax.optimization.nlsq.heterodyne_views import (
+        per_angle_chi2,
+        reconstruct_per_angle_scaling,
+    )
 
     phi = np.asarray(data["phi_angles_list"])
     chi2 = per_angle_chi2(result)  # one entry per angle
@@ -145,14 +150,14 @@ recovers the per-angle ``contrast`` / ``offset``.
     for angle_deg, c in zip(phi, chi2, strict=True):
         print(f"phi={float(angle_deg):7.2f}  chi2_red={float(c): .4e}")
 
-    diag = result.nlsq_diagnostics or {}
-    print("physics params:", diag.get("parameter_names"))
-    print("contrast/angle:", diag.get("contrast_per_angle"))
-    print("offset/angle:  ", diag.get("offset_per_angle"))
+    scaling = reconstruct_per_angle_scaling(result, phi, "auto", {"n_physics": 14})
+    print("physics params:", result.parameters[-14:])
+    print("contrast/angle:", scaling["contrast"])
+    print("offset/angle:  ", scaling["offset"])
 
-The 14 shared physics parameters are the same across all angles and are read
-straight off ``result.parameters`` (named in ``diag["parameter_names"]``); only
-the per-angle ``contrast`` / ``offset`` scaling varies with angle.
+The 14 physics parameters are shared across angles and are
+``result.parameters[-14:]``; get the per-angle ``contrast`` / ``offset`` from
+``reconstruct_per_angle_scaling``.
 
 Per-angle reparameterisation in the multi-angle setting
 -------------------------------------------------------
@@ -165,14 +170,14 @@ resolved from ``per_angle_mode`` by
 :func:`~xpcsjax.optimization.nlsq.per_angle_mode.resolve_per_angle_mode`)
 collapses the per-angle scaling onto a small, shared set of parameters
 (``constant`` / ``averaged`` / ``individual``), which absorbs that anisotropy
-cleanly. Controller activity is recorded on ``result.recovery_actions``.
+cleanly. Controller activity is recorded in ``result.nlsq_diagnostics``.
 
 Next steps
 ----------
 
 - :doc:`multistart_robust_fit` — combine multi-angle heterodyne with
   multi-start sampling for robustness.
-- :doc:`/advanced/cma_es_escape` — CMA-ES is on by default for
-  heterodyne fits; this page explains why.
+- :doc:`/advanced/cma_es_escape` — the CMA-ES global search this example
+  enables (it is off by default).
 - :doc:`/advanced/anti_degeneracy` — controller layers and their
   cost.

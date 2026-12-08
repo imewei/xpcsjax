@@ -14,6 +14,11 @@ multiple starts via Latin Hypercube Sampling (LHS) and returns a
 :class:`~xpcsjax.optimization.nlsq.multistart.MultiStartResult`
 aggregating every start, with the winning run on its ``best`` field.
 
+``fit_nlsq_multistart`` is for the homodyne modes; on ``two_component`` it
+currently raises ``ValueError``. For ``two_component``, set
+``optimization.nlsq.multi_start.enable: true`` and call
+:func:`~xpcsjax.optimization.nlsq.fit_nlsq`.
+
 When to use multistart
 ----------------------
 
@@ -27,33 +32,38 @@ When to use multistart
 
 If only one of the listed conditions holds, a single
 :func:`~xpcsjax.optimization.nlsq.fit_nlsq` call followed by inspection of
-``recovery_actions`` is usually sufficient. The CMA-ES escape (see
-:doc:`/advanced/cma_es_escape`) will also engage automatically when
-the trust-region solve plateaus above a threshold, so an explicit
-multistart is *not* the only line of defence.
+``quality_flag`` and ``nlsq_diagnostics`` is usually sufficient. CMA-ES (see
+:doc:`/advanced/cma_es_escape`) is the other global search; it must be enabled
+in the configuration.
 
 Calling fit_nlsq_multistart
 ---------------------------
 
 The multistart entry point lives one level deeper than the public
-:func:`~xpcsjax.optimization.nlsq.fit_nlsq` wrapper:
+:func:`~xpcsjax.optimization.nlsq.fit_nlsq` wrapper. The script below uses the
+config from :doc:`laminar_flow`; first add
+``multi_start: {enable: true, n_starts: 28}`` under its ``optimization.nlsq``
+block. Keep the ``__main__`` guard: the parallel workers re-import the script.
 
 .. code-block:: python
 
     from pathlib import Path
 
     from xpcsjax import ConfigManager, load_xpcs_data
+    from xpcsjax.data import apply_angle_filtering_for_optimization
     from xpcsjax.optimization.nlsq import fit_nlsq_multistart
 
-    config_path = Path("config_laminar_flow.yaml")
+    if __name__ == "__main__":
+        config_path = Path("config_laminar_flow.yaml")
 
-    data = load_xpcs_data(str(config_path))
-    cm = ConfigManager(str(config_path))
-    cm.load_config()
+        data = load_xpcs_data(str(config_path))
+        cm = ConfigManager(str(config_path))
+        cm.load_config()
+        data = apply_angle_filtering_for_optimization(data, cm)
 
-    ms_result = fit_nlsq_multistart(data, cm)
-    best = ms_result.best                         # winning SingleStartResult
-    result = ms_result.to_optimization_result()   # winner as an OptimizationResult
+        ms_result = fit_nlsq_multistart(data, cm)
+        best = ms_result.best                         # winning SingleStartResult
+        result = ms_result.to_optimization_result()   # winner as an OptimizationResult
 
 ``fit_nlsq_multistart(data, config)`` takes the same data/config pair as
 :func:`~xpcsjax.optimization.nlsq.fit_nlsq`. The number of LHS samples is
@@ -75,15 +85,11 @@ sampler:
 
 1. Builds a Latin Hypercube over the unit cube ``[0, 1]^d`` for ``d``
    active parameters and ``n_starts`` rows.
-2. Maps each column ``i`` to ``[lo_i, hi_i]`` (linear by default; log
-   for parameters whose bounds span more than three decades, e.g.
-   ``D0``).
-3. Optionally seeds the first row with the user-supplied initial
-   guess so that single-start behaviour is recovered as ``n_starts``
-   shrinks to one.
+2. Maps each column ``i`` linearly to ``[lo_i, hi_i]``.
 
-Each row becomes one independent fit; the wrapper reuses the same
-NLSQ ``CurveFit`` JIT cache so per-start compile cost is amortised.
+By default a screening pass drops about half of the samples
+(``use_screening``, ``screen_keep_fraction: 0.5``); the configured initial
+values are always added. Each remaining start is an independent fit.
 
 .. note::
 
@@ -100,11 +106,9 @@ Inspecting per-start outcomes
 
 The :class:`~xpcsjax.optimization.nlsq.multistart.MultiStartResult` keeps
 every start, not just the winner. Iterate ``all_results`` to audit the
-basin structure:
+basin structure (continuing inside the ``__main__`` block above):
 
 .. code-block:: python
-
-    ms_result = fit_nlsq_multistart(data, cm)
 
     for i, r in enumerate(ms_result.all_results):
         marker = "*" if r is ms_result.best else " "
@@ -137,23 +141,18 @@ flattens beyond ``8 * d``.
 Interaction with CMA-ES escape
 ------------------------------
 
-Inside any given start, if the trust-region solve plateaus, the
-CMA-ES escape (:class:`~xpcsjax.optimization.nlsq.cmaes_wrapper.CMAESWrapper`)
-can still fire — multistart and CMA-ES are independent layers. In
-practice:
+CMA-ES (:class:`~xpcsjax.optimization.nlsq.cmaes_wrapper.CMAESWrapper`) is off
+by default in every mode. Enable it with
+``optimization.nlsq.cmaes.enable: true``. It is selected before the solve, never
+triggered by a plateau, and takes priority over multistart in
+:func:`~xpcsjax.optimization.nlsq.fit_nlsq`; individual starts do not run it.
 
-- For homodyne fits, CMA-ES escape defaults to off; multistart is the
-  primary defence against bad initial guesses.
-- For heterodyne fits, CMA-ES escape defaults to on; combining it
-  with multistart is conservative but rarely necessary.
-
-See :doc:`/advanced/cma_es_escape` for the trigger condition and the
-``CMAESWrapperConfig`` knobs.
+See :doc:`/advanced/cma_es_escape` for the ``CMAESWrapperConfig`` knobs.
 
 Next steps
 ----------
 
-- :doc:`/advanced/cma_es_escape` — independent global-search layer.
+- :doc:`/advanced/cma_es_escape` — the other global search.
 - :doc:`/advanced/anti_degeneracy` — what fires inside each start.
 - :doc:`/advanced/memory_routing` — how multistart shares the memory
   router with single-start fits.

@@ -29,6 +29,8 @@ A minimal homodyne configuration, following the shape of the shipped
      dt: 0.05
      start_frame: 1
      end_frame: 1000
+     frame_step: 1            # must be 1
+     time_unit: "seconds"     # must be "seconds"
      scattering:
        wavevector_q: 0.01
      geometry:
@@ -36,13 +38,13 @@ A minimal homodyne configuration, following the shape of the shipped
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
-     values: [1.0e3, 0.0, 0.0]    # mode-dependent length
+     values: [1.0e+3, 0.0, 0.0]    # mode-dependent length
 
    parameter_space:
      bounds:
-       - {name: D0, min: 1.0e1, max: 1.0e5}
+       - {name: D0, min: 1.0e+1, max: 1.0e+5}
        - {name: alpha, min: -1.0, max: 1.0}
-       - {name: D_offset, min: -1.0e3, max: 1.0e3}
+       - {name: D_offset, min: -1.0e+3, max: 1.0e+3}
 
    optimization:
      nlsq:
@@ -76,10 +78,11 @@ Top-level keys
     Physical constants and analysis-window settings, as flat fields —
     ``dt``, ``start_frame``, ``end_frame``, ``frame_step``, ``time_unit``
     — not nested under a ``temporal`` sub-block.
-    ``scattering.wavevector_q`` is the canonical :math:`q` used
-    when the data does not carry per-angle q values. ``geometry``
-    holds setup-specific quantities such as the stator–rotor gap for
-    laminar-flow analyses.
+    ``scattering.wavevector_q`` is the :math:`q` of the analysis, and
+    ``geometry.stator_rotor_gap`` is the gap for laminar-flow analyses.
+    Instrument settings have no defaults: the five time and frame fields and
+    ``scattering.wavevector_q`` are required, and ``laminar_flow`` also
+    requires the gap.
 
 ``initial_parameters``
     ``parameter_names`` and ``values``: the optimiser's starting points, one
@@ -178,8 +181,8 @@ Public methods
     is the dimension of the optimisation problem.
 
 :meth:`xpcsjax.config.ConfigManager.get_initial_parameters`
-    Returns the initial-value vector aligned with
-    :meth:`xpcsjax.config.ConfigManager.get_active_parameters`.
+    Returns a ``dict[str, float]`` mapping parameter names to starting values.
+    Index it by name, not by position.
 
 Direct attribute access
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -228,7 +231,7 @@ rest at their registry defaults:
    parameter_space:
      bounds:
        - {name: v_beta, min: -2.0, max: 2.0}        # widen past the default
-       - {name: D0_ref, min: 0.0,  max: 1.0e6}
+       - {name: D0_ref, min: 0.0,  max: 1.0e+6}
        - {name: phi0_het, min: -10.0, max: 10.0, vary: true}
 
 This is the supported way to **opt a parameter out of its conservative
@@ -266,7 +269,7 @@ stratified-LS:
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
-     values: [1.0e3, 0.0, 0.0]        # one per name, or null
+     values: [1.0e+3, 0.0, 0.0]        # one per name, or null
      active_parameters: [D0, alpha]   # optional: whitelist which vary
      fixed_parameters:                # optional: freeze at a constant
        D_offset: 10.0
@@ -371,7 +374,7 @@ value from that same evaluation, so the tied pair behaves as one free
 variable with real joint-optimizer coupling — not two independently-fitted
 values mirrored after the fact.
 
-Validation, at config-load time:
+Validation, at fit time:
 
 * Both ``child`` and ``parent`` must name one of the 14 physics parameters
   (public template names, e.g. ``v_beta`` / ``phi0_het`` — the same aliases
@@ -415,8 +418,9 @@ How :func:`xpcsjax.optimization.nlsq.fit_nlsq` consumes the configuration
    coerced to a :class:`xpcsjax.config.ConfigManager`.
 2. A pre-built :class:`xpcsjax.config.ConfigManager` instance.
 
-A bare ``dict`` is **not** accepted — it is not coerced and, lacking a
-``.config`` attribute, would not route by ``analysis_mode``.
+A bare ``dict`` is **not** supported. It does not raise, but it is not routed by
+``analysis_mode``: a ``two_component`` ``dict`` is fitted with the homodyne
+model.
 
 Internally the function extracts ``analysis_mode`` first and dispatches
 to either the homodyne or the heterodyne entry point. The selected
@@ -439,18 +443,10 @@ does not own any solver state.
 Validation behaviour
 --------------------
 
-:meth:`xpcsjax.config.ConfigManager.load_config` validates:
-
-* Presence of the mandatory top-level keys.
-* Consistency between ``analysis_mode`` and the lengths of
-  ``initial_parameters.values`` and ``parameter_space.bounds``.
-* Numeric plausibility of bounds (``lower < upper``, finite values).
-* Physical plausibility of analyzer parameters (e.g. positive ``dt``,
-  ``start_frame < end_frame``).
-
-Validation failures raise concrete exceptions with messages that name
-the offending key path. Treat them as errors, not warnings —
-proceeding past a validation failure is not supported.
+:meth:`xpcsjax.config.ConfigManager.load_config` only warns (for example about
+unknown top-level keys or an unknown ``analysis_mode``). Instrument settings,
+bounds and parameter names are checked when the data loader, model or fit uses
+them.
 
 What to read next
 -----------------
