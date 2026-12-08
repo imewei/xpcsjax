@@ -41,8 +41,28 @@ the quantity entering the Siegert relation is
 
    \int_{t_1}^{t_2} J(t')\,dt',
 
-evaluated by cumulative trapezoidal integration on the experimental time
-grid. The :math:`D_0 = 2 D_\mathrm{SE}` convention is detailed in
+evaluated by cumulative trapezoidal integration on the time grid. The
+kernel assumes a uniform grid of spacing :math:`\Delta t` (the configured
+``dt``) and uses the grid *index* for the step, not the stored time stamps:
+
+.. math::
+   :label: hm_trapezoid
+
+   \int_{t_i}^{t_j} J(t')\,dt'
+   \;\approx\;
+   \Delta t\,\Bigl|\sum_{k=i}^{j-1} \tfrac{1}{2}\bigl(\tilde J_k + \tilde J_{k+1}\bigr)\Bigr|,
+   \qquad
+   \tilde J_k = \max\!\bigl(D_0\,\max(t_k, \epsilon)^\alpha + D_\mathrm{offset},\; 10^{-10}\bigr),
+
+with :math:`\epsilon = \max(\Delta t/2,\, 10^{-8})`. The clamp at
+:math:`\epsilon` keeps :math:`t^\alpha` finite at :math:`t = 0` for
+:math:`\alpha < 0`. The floor at :math:`10^{-10}` means a negative
+:math:`D_0 t^\alpha + D_\mathrm{offset}` contributes (almost) nothing rather
+than a growing :math:`c_2`. The absolute value is evaluated as
+:math:`\sqrt{x^2 + 10^{-12}}` off the diagonal, and as exactly zero on it. If
+the stored times are not spaced by ``dt``, the integral is that of the
+index-spaced grid, not of the real sampling. The
+:math:`D_0 = 2 D_\mathrm{SE}` convention is detailed in
 :doc:`transport_coefficient`.
 
 **Siegert kernel.** From :eq:`cf_siegert`,
@@ -156,10 +176,12 @@ The phase factor cancels under :math:`|\cdot|^2`, leaving
    \;=\;
    \mathrm{sinc}^2\!\left(\tfrac{q h \cos\phi\,\Gamma(t_1, t_2)}{2\pi}\right).
 
-.. note::
-
-   xpcsjax follows the NumPy convention
-   :math:`\mathrm{sinc}(x) = \sin(\pi x)/(\pi x)`, so :math:`\mathrm{sinc}(0) = 1`.
+In :eq:`hm_sinc2` and :eq:`hm_c2_laminar`, :math:`\mathrm{sinc}` is the
+normalised function :math:`\mathrm{sinc}(x) = \sin(\pi x)/(\pi x)`, so
+:math:`\mathrm{sinc}(0) = 1` and
+:math:`\mathrm{sinc}^2\!\bigl(y/(2\pi)\bigr) = \bigl[\sin(y/2)/(y/2)\bigr]^2`
+with :math:`y = q h \cos\phi\,\Gamma`. The implemented kernel does not use
+this function; see :ref:`hm_as_implemented`.
 
 Full laminar-flow kernel
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -193,6 +215,47 @@ where:
    different mean velocities, use the heterodyne kernel in
    :doc:`heterodyne_model`.
 
+.. _hm_as_implemented:
+
+What the kernel computes
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Equation :eq:`hm_c2_laminar` is the result of the derivation above. The
+JAX kernel (``compute_g2_scaled`` in :mod:`xpcsjax.core.jax_backend` and in
+:mod:`xpcsjax.core.physics_nlsq`, also used by
+:meth:`xpcsjax.core.HomodyneModel.compute_c2`) evaluates a different
+expression:
+
+.. math::
+   :label: hm_c2_laminar_impl
+
+   c_2^\mathrm{kernel}(\phi, t_1, t_2)
+   \;=\; c_\mathrm{offset}(\phi)
+   \;+\; \beta(\phi)\,
+       \exp\!\left(-q^2\!\int_{t_1}^{t_2} J(t')\,dt'\right)
+       \left[\frac{\sin\Phi}{\Phi}\right]^{4},
+   \qquad
+   \Phi \;=\; \frac{q h \cos(\phi_0 - \phi)\,\Gamma(t_1, t_2)}{2\pi}.
+
+The code builds :math:`g_1 = e^{-\frac{q^2}{2}\int J}\,[\sin\Phi/\Phi]^2`
+(``safe_sinc`` is the *unnormalised* :math:`\sin x / x`) and returns
+:math:`c_\mathrm{offset} + \beta\, g_1^2`. Two things differ from
+:eq:`hm_c2_laminar`:
+
+* the argument: :math:`\sin\Phi/\Phi` with :math:`\Phi = y/(2\pi)`, where
+  the derivation gives :math:`\sin(y/2)/(y/2) = \sin(\pi\Phi)/(\pi\Phi)`;
+* the power: 4 instead of 2.
+
+The two agree only where :math:`\Phi = 0` (no shear, or
+:math:`\cos(\phi - \phi_0) = 0`). The diffusion factor matches
+:eq:`hm_c2_laminar` exactly. A fitted :math:`\dot{\gamma}_0` therefore
+depends on which expression is used. For small :math:`\Phi`,
+:math:`[\sin\Phi/\Phi]^4 \approx 1 - \tfrac{2}{3}\Phi^2` and
+:math:`\mathrm{sinc}^2(\Phi) \approx 1 - \tfrac{\pi^2}{3}\Phi^2`, so the
+kernel's shear amplitude corresponds to the derivation's with
+:math:`\Gamma` scaled by :math:`\sqrt{2}/\pi \approx 0.45`. The
+discrepancy is an open issue in the code; this page does not resolve it.
+
 Shear-rate parameterisation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -208,9 +271,13 @@ xpcsjax parameterises the shear rate as a power law with offset,
 where :math:`\dot{\gamma}_0` is the prefactor, :math:`\beta_\gamma` is the
 time exponent (distinct from the speckle contrast :math:`\beta` --- context
 disambiguates), and :math:`\dot{\gamma}_\mathrm{offset}` is a constant
-background. The accumulated strain :math:`\Gamma(t_1, t_2)` is computed by
-cumulative trapezoidal integration on the experimental time grid, matching
-the :math:`\int_{t_1}^{t_2} J(t')\,dt'` integration convention above.
+background. The accumulated strain :math:`\Gamma(t_1, t_2)` is computed
+exactly as in :eq:`hm_trapezoid`. The same :math:`\epsilon` clamp on
+:math:`t` and the same :math:`10^{-10}` floor apply to
+:math:`\dot{\gamma}(t)`, so the kernel never uses a negative shear rate.
+Because :math:`\Gamma` is taken in absolute value and enters only through
+:math:`\cos(\phi - \phi_0)\,\Gamma` inside an even function, the kernel is
+unchanged by :math:`\phi \to \phi + \pi`.
 
 Angular dependence
 ~~~~~~~~~~~~~~~~~~
@@ -219,10 +286,12 @@ The :math:`\cos(\phi - \phi_0)` factor makes the laminar-flow kernel
 strongly angle-dependent:
 
 * :math:`\phi = \phi_0 \pm \pi/2` (scattering vector perpendicular to flow):
-  :math:`\cos = 0`, the sinc\ :sup:`2` term equals one and only the diffusive
+  :math:`\cos = 0`, the shear factor equals one (in both
+  :eq:`hm_c2_laminar` and :eq:`hm_c2_laminar_impl`) and only the diffusive
   decay contributes.
 * :math:`\phi = \phi_0` or :math:`\phi = \phi_0 + \pi` (parallel/anti-parallel
-  to flow): :math:`|\cos| = 1`, the sinc\ :sup:`2` modulation is maximal.
+  to flow): :math:`|\cos| = 1`, the shear modulation is maximal. The two
+  directions give identical :math:`c_2`.
 * Intermediate angles: mixed contribution.
 
 This anisotropy is the lever that allows xpcsjax to extract
@@ -243,7 +312,10 @@ Parameter sets per mode
    * - ``static_isotropic`` /
        ``static_anisotropic`` (3 params)
      - :math:`D_0`
-     - Diffusion prefactor (\ :math:`\text{\AA}^2 / \mathrm{s}` units).
+     - Diffusion prefactor. Units are :math:`\text{\AA}^2\,\mathrm{s}^{-(1+\alpha)}`,
+       so that :math:`J` is in :math:`\text{\AA}^2/\mathrm{s}`. The
+       registry's label :math:`\text{\AA}^2/\mathrm{s}` holds only at
+       :math:`\alpha = 0`. Registry bounds :math:`[10^2, 10^5]`.
    * -
      - :math:`\alpha`
      - Anomalous exponent (:math:`\alpha = 0` Brownian, :math:`< 0`
@@ -274,7 +346,10 @@ Parameter sets per mode
      - Constant diffusion background.
    * -
      - :math:`\dot{\gamma}_0`
-     - Shear-rate prefactor (\ :math:`\mathrm{s}^{-1}`).
+     - Shear-rate prefactor. Units are :math:`\mathrm{s}^{-(1+\beta_\gamma)}`;
+       the registry's :math:`\mathrm{s}^{-1}` holds at
+       :math:`\beta_\gamma = 0`. Registry bounds
+       :math:`[10^{-6}, 0.5]`.
    * -
      - :math:`\beta_\gamma`
      - Shear-rate time exponent.
@@ -301,6 +376,7 @@ The class :class:`xpcsjax.core.HomodyneModel` exposes the kernel through
    config = {
        "analyzer_parameters": {
            "dt": 0.05, "start_frame": 1, "end_frame": 1000,
+           "frame_step": 1, "time_unit": "seconds",
            "scattering": {"wavevector_q": q},
            "geometry": {"stator_rotor_gap": h_gap},
        },
@@ -356,13 +432,20 @@ Why the laminar-flow fit is hard
 --------------------------------
 
 The combination of (i) a power-law diffusion factor that contributes
-isotropically across :math:`\phi` and (ii) a sinc\ :sup:`2` shear factor
-whose gradient depends on :math:`\cos(\phi - \phi_0)` and changes sign over
-:math:`[0, 2\pi)` creates a parameter absorption degeneracy when per-angle
-scaling parameters are free. Treating each
-:math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` as an independent free
-parameter gives the optimiser :math:`2 N_\phi + 7` degrees of freedom, and
-the shear gradient cancels when summed over angles.
+isotropically across :math:`\phi` and (ii) a shear factor whose sensitivity
+to :math:`\dot{\gamma}_0` vanishes at :math:`\phi = \phi_0 \pm \pi/2` (and
+scales as :math:`\cos^2(\phi - \phi_0)` while the shear argument is small)
+creates a parameter absorption
+degeneracy when per-angle scaling parameters are free. Treating each
+:math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` as a separate free
+parameter gives the optimiser :math:`2 N_\phi + 7` degrees of freedom. The
+angle-dependent shear signal can then be partly absorbed into per-angle
+contrasts and offsets. The shear factor is even in
+:math:`\cos(\phi - \phi_0)`, so
+:math:`\partial c_2 / \partial \dot{\gamma}_0` has the same value at
+:math:`\phi` and :math:`\phi + \pi`. Opposite flow directions therefore do
+not cancel each other's gradient. The weakness is the small sensitivity
+near :math:`\phi_0 \pm \pi/2`, plus the absorption.
 
 The five-layer defence in :mod:`xpcsjax.optimization.nlsq.anti_degeneracy_controller`
 exists for exactly this reason; see :doc:`anti_degeneracy`.

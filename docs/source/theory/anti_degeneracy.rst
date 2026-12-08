@@ -8,12 +8,13 @@ simultaneously across :math:`N_\phi` azimuthal angles is mathematically
 ill-conditioned without additional structure. The per-angle scaling
 parameters :math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` are degenerate
 with the physical parameters --- principally :math:`D_0` and
-:math:`\dot{\gamma}_0` --- and the shear gradient cancels when summed over
-angles, producing a flat optimisation landscape that collapses
+:math:`\dot{\gamma}_0` --- and the shear signal, which is weak at angles
+near :math:`\phi_0 \pm \pi/2`, is easily absorbed by the per-angle
+scaling. The result is a nearly flat optimisation landscape that can collapse
 :math:`\dot{\gamma}_0` to a non-physical value. The xpcsjax
 :mod:`xpcsjax.optimization.nlsq.anti_degeneracy_controller` orchestrates a
-**five-layer defence** that breaks the degeneracy, addresses the gradient
-cancellation, and monitors the optimisation in real time.
+**five-layer defence** that breaks the degeneracy, strengthens the shear
+signal, and monitors the optimisation in real time.
 
 This page explains the degeneracy mechanism, walks through each of the five
 layers, and points to the implementing module. The implementation closely
@@ -35,15 +36,26 @@ At a single angle :math:`\phi_k` the laminar-flow kernel
        \exp\!\left(-q^2\!\int_{t_1}^{t_2} J(t')\,dt'\right)
        \mathrm{sinc}^2\!\left(\tfrac{q h \cos(\phi - \phi_0)\,\Gamma(t_1, t_2)}{2\pi}\right).
 
-If :math:`\beta(\phi_k)` and :math:`c_\mathrm{offset}(\phi_k)` are treated as
-independent free parameters per angle, the optimisation landscape has a
-**flat direction**:
+(This is the derived form. The kernel evaluates
+:eq:`hm_c2_laminar_impl` instead; the shear factor differs, but the
+argument below does not depend on it.)
 
-   Increasing :math:`D_0 \to D_0 + \delta` and simultaneously rescaling
-   :math:`\beta(\phi_k) \to \beta(\phi_k)\, e^{q^2 \delta\, t_\mathrm{ref}}`
-   produces identical :math:`c_2` values across all angles. The physical
-   parameters are **not identifiable** from the per-angle contrasts without
-   a constraint.
+If :math:`\beta(\phi_k)` and :math:`c_\mathrm{offset}(\phi_k)` are treated as
+separate free parameters per angle, the optimisation landscape has a
+**nearly flat direction**:
+
+   Write :math:`I_\alpha(t_1, t_2) = \int_{t_1}^{t_2} t'^\alpha\,dt'`.
+   Changing :math:`D_0 \to D_0 + \delta` multiplies the decay by
+   :math:`e^{-q^2 \delta\, I_\alpha(t_1, t_2)}`. Rescaling
+   :math:`\beta(\phi_k) \to \beta(\phi_k)\, e^{q^2 \delta\, I_\mathrm{ref}}`
+   cancels this exactly only where
+   :math:`I_\alpha(t_1, t_2) = I_\mathrm{ref}`. Elsewhere it leaves a residual
+   of relative order :math:`q^2 \delta\,|I_\alpha - I_\mathrm{ref}|` in the
+   decaying term, which is small in absolute terms wherever the decay factor
+   itself is small. The direction is
+   therefore not exactly flat, but it is poorly conditioned. The physical
+   parameters are only weakly identifiable from the per-angle contrasts
+   without a constraint.
 
 This degeneracy is generic whenever:
 
@@ -54,29 +66,43 @@ This degeneracy is generic whenever:
 3. The diffusion contribution and the contrast contribution share the same
    functional form.
 
-The gradient cancellation problem
----------------------------------
+The weak shear gradient
+-----------------------
 
-The shear term in :math:`c_2` introduces an angle-dependent piece whose
-gradient with respect to :math:`\dot{\gamma}_0` is proportional to
-:math:`\cos(\phi - \phi_0)`. Summed over angles that span :math:`[0, 2\pi)`,
-positive and negative contributions partially cancel:
+Earlier versions of this page described a sign cancellation of the shear
+gradient between opposite angles. There is none. The shear factor depends on
+:math:`\phi` only through :math:`s = \cos(\phi - \phi_0)\,\Gamma`, inside
+an even function (:math:`\mathrm{sinc}^2` in the derivation,
+:math:`[\sin\Phi/\Phi]^4` in the kernel). By the chain rule,
 
-.. code-block:: text
+.. math::
 
-   Example for 8 equally spaced angles, phi_0 = 0:
+   \frac{\partial c_2}{\partial \dot{\gamma}_0}
+   \;\propto\; F'(s)\,\cos(\phi - \phi_0)\,
+               \frac{\partial \Gamma}{\partial \dot{\gamma}_0}
 
-       phi = 0   :  cos = +1.00 ----+
-       phi = 45  :  cos = +0.71     | partially cancel when summed
-       phi = 90  :  cos =  0.00     |
-       phi = 135 :  cos = -0.71     |
-       phi = 180 :  cos = -1.00 ----+
-       ...
+for that even function :math:`F`. Here :math:`F'` is odd, so the product
+is even in :math:`\cos(\phi - \phi_0)`. The model gradient
+therefore has the **same sign and value** at :math:`\phi` and
+:math:`\phi + \pi`. It is zero at :math:`\phi = \phi_0 \pm \pi/2`. While
+the shear argument is small it scales as :math:`\cos^2(\phi - \phi_0)`.
+Once the argument exceeds about 1, it is no longer monotone in
+:math:`|\cos(\phi - \phi_0)|` and can peak away from :math:`\phi_0`.
+Contributions from opposite flow directions do not cancel.
 
-The net gradient on :math:`\dot{\gamma}_0` is weak, and the optimiser
-finds it easier to absorb the angle dependence into per-angle
-:math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` than to drive
-:math:`\dot{\gamma}_0` toward its true value. The result is parameter
+Two mechanisms still make the net signal on :math:`\dot{\gamma}_0` weak:
+
+* Many angles sit where :math:`|\cos(\phi - \phi_0)|` is small and carry
+  little shear information.
+* The gradient of the loss is
+  :math:`-2\sum w_{kij}\, r_{kij}\,
+  \partial c_2^{kij} / \partial \dot{\gamma}_0`. Its residual factors
+  :math:`r_{kij}` change sign across the data, and a free
+  :math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` pair per angle can
+  absorb much of the angle dependence.
+
+The optimiser then finds it easier to adjust the per-angle scaling than to
+drive :math:`\dot{\gamma}_0` toward its true value. The result is parameter
 collapse: :math:`\dot{\gamma}_0` floats to its lower bound.
 
 The five-layer defence
@@ -157,7 +183,8 @@ Layer 2 -- Hierarchical two-stage optimisation
 **Module:** :mod:`xpcsjax.optimization.nlsq.hierarchical`.
 **Class:** :class:`~xpcsjax.optimization.nlsq.hierarchical.HierarchicalOptimizer`.
 
-This layer breaks gradient cancellation by alternating between two
+This layer stops the scaling block from absorbing the physical signal by
+alternating between two
 optimisation stages that operate on disjoint parameter blocks.
 
 **Stage 1 --- physical parameters only.** Per-angle scaling parameters are
@@ -240,11 +267,12 @@ Layer 5 -- Shear-sensitivity weighting
 **Module:** :mod:`xpcsjax.optimization.nlsq.shear_weighting`.
 **Class:** :class:`~xpcsjax.optimization.nlsq.shear_weighting.ShearSensitivityWeighting`.
 
-The fifth layer addresses gradient cancellation directly by weighting
-residuals according to their sensitivity to the shear parameter. The
-shear-term gradient at angle :math:`\phi` scales with
-:math:`|\cos(\phi - \phi_0)|`, so the weight assigned to angle :math:`\phi`
-is
+The fifth layer weights residuals according to their sensitivity to the
+shear parameter. The shear-term gradient at angle :math:`\phi` vanishes at
+:math:`\cos(\phi - \phi_0) = 0` and, for a small shear argument, grows with
+:math:`|\cos(\phi - \phi_0)|` (see above). The weight assigned to angle
+:math:`\phi` uses :math:`|\cos|` as a heuristic proxy for that
+sensitivity:
 
 .. math::
    :label: ad_weight
@@ -261,17 +289,19 @@ loss scale.
 The effect is to amplify residuals at shear-sensitive angles
 (\ :math:`\phi \approx \phi_0` or :math:`\phi \approx \phi_0 + \pi`) and
 attenuate residuals at shear-insensitive angles
-(\ :math:`\phi \approx \phi_0 \pm \pi/2`). The asymmetric weighting breaks
-the gradient cancellation symmetry and produces a net signal on
+(\ :math:`\phi \approx \phi_0 \pm \pi/2`). The weight is symmetric under
+:math:`\phi \to \phi + \pi`. It does not flip any gradient sign; it raises
+the share of the loss carried by the angles that constrain
 :math:`\dot{\gamma}_0`.
 
 .. note::
 
    Layer 5 is **gated to** ``laminar_flow`` **only**. The
    :math:`|\cos(\phi - \phi_0)|` weighting is derived from the laminar shear
-   gradient :math:`\partial g_1 / \partial \dot{\gamma}_0 \propto
-   \cos(\phi - \phi_0)`, so it is meaningful only where a shear rate appears
-   in the kernel:
+   gradient :math:`\partial g_1 / \partial \dot{\gamma}_0`, which carries a
+   factor :math:`\cos(\phi - \phi_0)` times an odd function of
+   :math:`\cos(\phi - \phi_0)\,\Gamma`. It is meaningful only where a shear
+   rate appears in the kernel:
 
    * ``static_isotropic`` / ``static_anisotropic`` --- no flow direction and
      no shear-sensitivity peak, so L5 is gated off (the static degeneracy is

@@ -145,7 +145,7 @@ L2: Hierarchical optimization
   and gated to ``individual`` mode (i.e. ``not use_constant``
   — exactly mirroring laminar_flow's streaming gate). ``averaged`` and
   ``constant`` modes skip L2 because they have at most 2 per-angle DoF, so
-  gradient-cancellation degeneracy cannot arise.
+  the per-angle scaling cannot absorb angle-dependent physics.
 
   The STREAMING path builds its parameter vector directly as
   ``[contrast, offset, physics]`` (per-angle-scaling-first) -- this is
@@ -221,7 +221,9 @@ L4: Gradient collapse monitor
 
 L5: Shear-sensitivity weighting (laminar_flow ONLY)
   L5 up-weights data near the flow direction phi0 to exploit *laminar_flow's*
-  shear-sensitivity peak (``d g1_shear / d gamma_dot ~ cos(phi0 - phi)``). It is
+  shear-sensitivity peak (``d g1_shear / d gamma_dot`` is zero at
+  ``cos(phi0 - phi) = 0`` and, for small shear, grows with
+  ``|cos(phi0 - phi)|``). It is
   tied to laminar_flow's shear-rate (``gamma_dot``) kernel and is active for
   ``laminar_flow`` only — the static modes have no flow term, so L5 is gated
   off for them too (see ``_LAYER_GATES`` in ``anti_degeneracy_controller.py``).
@@ -229,9 +231,10 @@ L5: Shear-sensitivity weighting (laminar_flow ONLY)
   The heterodyne two-component model has its OWN velocity/flow term
   (``v0``, ``v_offset``, ``phi0_het``), but it is **structurally different** from
   laminar_flow's shear rate, so laminar_flow's shear-sensitivity weighting does
-  not transfer: the relative weight of the two components already varies with
-  phi in an informative way, so an additional ``cos(phi0 - phi)`` weight has no
-  physics motivation. xpcsjax heterodyne therefore omits L5; see
+  not transfer. The component fractions do not depend on phi; the velocity
+  enters only through the cross-term phase ``q cos(phi + phi0_het) * integral(v)``,
+  which already varies with phi. An additional ``cos(phi0 - phi)`` weight
+  therefore has no physics motivation. xpcsjax heterodyne therefore omits L5; see
   ``result.nlsq_diagnostics['shear_weighting'] == 'not_applicable_heterodyne'``
   for the explicit marker.
 

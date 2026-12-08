@@ -22,7 +22,8 @@ For a sample of :math:`N` scattering centres at positions
        \exp\!\left(i\,\mathbf{q}\cdot\mathbf{r}_j(t)\right),
 
 where :math:`f_j` is the form factor of particle :math:`j` and the magnitude
-of the momentum transfer is :math:`q = 4\pi \sin(\theta)/\lambda`.
+of the momentum transfer is :math:`q = 4\pi \sin(\theta)/\lambda`, with
+:math:`2\theta` the scattering angle.
 
 The scattered electric field is
 
@@ -71,8 +72,13 @@ theorem --- :math:`c_1` depends only on the **transport coefficient**
    \exp\!\left(i\,q\!\int_{t_1}^{t_2}\langle v(t')\rangle\,dt'\right).
 
 The first factor is a generalised Debye--Waller decay; the second is a phase
-shift from the mean drift. This factorisation is exact for Gaussian
-displacement statistics. We split
+shift from the mean drift. For Gaussian displacements
+:math:`\Delta x = x(t_2) - x(t_1)` (projected on :math:`\mathbf{q}`),
+:math:`\langle e^{i q \Delta x}\rangle = e^{i q \langle\Delta x\rangle}
+e^{-q^2 \mathrm{Var}[\Delta x]/2}` exactly. Writing
+:math:`\mathrm{Var}[\Delta x]` as :math:`\int_{t_1}^{t_2} J\,dt'` uses the
+uncorrelated-increment condition stated under
+:eq:`tc_diffusion_integral`. We split
 
 .. math::
    :label: cf_factorisation
@@ -120,8 +126,13 @@ is accumulated as a function of the absolute times :math:`t_1` and
 
 .. note::
 
-   :math:`c_2` is dimensionless and satisfies :math:`c_2 \geq 1` for classical
-   intensity fluctuations (Cauchy--Schwarz). For ergodic decorrelating
+   :math:`c_2` is dimensionless. Classical intensities obey
+   :math:`\langle I^2\rangle \geq \langle I\rangle^2`, so
+   :math:`c_2(t, t) \geq 1` on the diagonal. Off the diagonal,
+   :math:`c_2 \geq 1` does not follow in general (intensities at different
+   times can be anticorrelated). It does hold whenever the Siegert relation
+   :eq:`cf_siegert` applies, since then :math:`c_2 - 1 = \beta |c_1|^2 \geq 0`.
+   For ergodic decorrelating
    dynamics, :math:`c_2(t_1, t_2) \to 1` as :math:`|t_2 - t_1| \to \infty`.
    This is a statement about the *true* physical :math:`c_2`; xpcsjax's
    *fitted* forward model :math:`\mathrm{offset} + \mathrm{contrast}\times
@@ -170,24 +181,28 @@ that xpcsjax fits in ``two_component`` mode (:doc:`heterodyne_model`).
 .. note::
 
    In xpcsjax, :math:`\int_{t_1}^{t_2} J(t')\,dt'` is evaluated
-   numerically by cumulative trapezoidal integration on the experimental time
-   grid --- no closed-form antiderivative is ever substituted. A closed form
-   (:math:`D_0 \tau^{\alpha+1}/(\alpha+1)`) does exist for :math:`\alpha \neq
-   -1`, but it is evaluated at the *nominal* grid spacing rather than the
-   true (possibly irregular) sampling, and it drops the constant
-   :math:`D_\mathrm{offset}` term entirely -- both introduce error relative
-   to trapezoidal integration on the real time grid, which is why xpcsjax
-   never substitutes it. See :doc:`transport_coefficient` for the
-   integration convention and the :math:`D_0 = 2 D_\mathrm{SE}` factor.
+   numerically by cumulative trapezoidal integration on a grid assumed
+   uniform with the configured spacing ``dt`` (:eq:`hm_trapezoid`); no
+   closed-form antiderivative is substituted. For
+   :math:`J = D_0 t^\alpha + D_\mathrm{offset} \geq 0` and
+   :math:`\alpha \neq -1` the exact integral is
+   :math:`D_0 (t_2^{\alpha+1} - t_1^{\alpha+1})/(\alpha+1) +
+   D_\mathrm{offset}(t_2 - t_1)`. It depends on :math:`t_1` and :math:`t_2`
+   separately, not only on :math:`\tau`, unless :math:`\alpha = 0`. The
+   trapezoidal sum approximates it with an :math:`O(\Delta t^2)` error where
+   :math:`J` is smooth and :math:`t_1 > 0`. Near :math:`t = 0` with
+   :math:`\alpha < 0` the rate is lower. See
+   :doc:`transport_coefficient` for the integration convention and the
+   :math:`D_0 = 2 D_\mathrm{SE}` factor.
 
 Wiener--Khinchin and the equilibrium projection
 -----------------------------------------------
 
-For a wide-sense stationary process, the Wiener--Khinchin theorem relates the
-autocorrelation function to the power spectral density:
-the second-moment statistics of :math:`I(\mathbf{q}, t)` are completely
-specified by the lag-only correlation. Equivalently, the two-time matrix
-collapses onto a single curve in :math:`\tau = t_2 - t_1`:
+For a wide-sense stationary process, the second-moment statistics of
+:math:`I(\mathbf{q}, t)` depend only on the lag, so the two-time matrix
+collapses onto a single curve in :math:`\tau = t_2 - t_1`. (The
+Wiener--Khinchin theorem then relates that lag-only autocorrelation to the
+power spectral density.) The collapsed curve is
 
 .. math::
    :label: cf_g2_equilibrium
@@ -223,8 +238,9 @@ times:
 
 This matrix is symmetric (:math:`c_2^{ij} = c_2^{ji}`) and has
 :math:`c_2^{ii} = 1 + \beta` on the diagonal (zero lag). The equilibrium
-projection :math:`g_2(\tau)` corresponds to the mean along the anti-diagonal
-at lag :math:`\tau = (j - i)\,\Delta t`.
+projection :math:`g_2(\tau)` corresponds to the mean along the
+:math:`m`-th off-diagonal (the entries with :math:`j - i = m`, parallel to
+the main diagonal), at lag :math:`\tau = m\,\Delta t`.
 
 The xpcsjax data loader :func:`xpcsjax.data.xpcs_loader.load_xpcs_data` returns the array
 ``c2_exp`` of shape ``(n_phi, n_time, n_time)`` together with the two
