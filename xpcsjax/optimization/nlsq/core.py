@@ -1136,11 +1136,11 @@ def _load_initial_params_from_config(
         return None, None
 
     config_dict = config.config
-    if "initial_parameters" not in config_dict:
+    init_params = config_dict.get("initial_parameters")
+    if not init_params:
         return None, None
 
-    init_params = config_dict["initial_parameters"]
-    if "parameter_names" not in init_params or "values" not in init_params:
+    if init_params.get("parameter_names") is None or "values" not in init_params:
         logger.warning(
             "Initial parameters in config missing 'parameter_names' or 'values'",
         )
@@ -1148,6 +1148,16 @@ def _load_initial_params_from_config(
 
     names = init_params["parameter_names"]
     values = init_params["values"]
+
+    # The templates ship ``values: null``: start from the built-in physics values.
+    if values is None:
+        defaults = _get_default_initial_params(analysis_mode)
+        names = _get_physical_param_names(analysis_mode)
+        values = [defaults[name] for name in names]
+        logger.info(
+            "initial_parameters.values is null; starting from %s",
+            dict(zip(names, values, strict=True)),
+        )
 
     if len(names) != len(values):
         logger.warning(

@@ -130,3 +130,56 @@ def test_nlsq_config_from_dict_reads_both_diagnostics_spellings(diagnostics, exp
     assert cfg.enable_diagnostics is expected
     # The serialized form round-trips.
     assert NLSQConfig.from_dict(cfg.to_dict()).enable_diagnostics is expected
+
+
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic", "static_isotropic"])
+def test_shipped_template_with_null_values_gives_a_full_start(mode):
+    from pathlib import Path
+
+    import xpcsjax
+    from xpcsjax.optimization.nlsq.core import (
+        _get_param_names,
+        _load_initial_params_from_config,
+    )
+
+    template = Path(xpcsjax.__file__).parent / "config" / "templates" / f"xpcsjax_{mode}.yaml"
+    config = ConfigManager(str(template))
+    assert config.config["initial_parameters"]["values"] is None
+
+    params, _ = _load_initial_params_from_config(config, mode, None)
+
+    assert sorted(params) == sorted(_get_param_names(mode))
+
+
+def test_null_values_still_apply_per_angle_scaling():
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.core import _load_initial_params_from_config
+
+    scaling = {"contrast": [0.2, 0.3], "offset": [0.9, 1.0]}
+    initial = {"parameter_names": ["D0"], "values": None, "per_angle_scaling": scaling}
+    cfg = SimpleNamespace(config={"initial_parameters": initial})
+
+    _, per_angle = _load_initial_params_from_config(cfg, "static_isotropic", None)
+
+    assert per_angle == scaling
+
+
+@pytest.mark.parametrize("section", [None, {"parameter_names": None, "values": [1.0]}])
+def test_null_initial_parameters_fall_back(section):
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.core import _load_initial_params_from_config
+
+    cfg = SimpleNamespace(config={"initial_parameters": section})
+
+    assert _load_initial_params_from_config(cfg, "static_isotropic", None) == (None, None)
+
+
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic"])
+def test_fit_runs_with_null_initial_values(mode):
+    config = ConfigManager(config_override=_config(mode, extra_initial={"values": None}))
+
+    result = fit_nlsq_jax(_synthetic_data(mode), config)
+
+    assert np.all(np.isfinite(np.asarray(result.parameters)))
