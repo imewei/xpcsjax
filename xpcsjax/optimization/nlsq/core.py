@@ -50,7 +50,7 @@ from typing import Any, TypeVar
 import numpy as np
 
 from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, InstrumentSettingsError
-from xpcsjax.config.types import coerce_finite_float, dict_section
+from xpcsjax.config.types import PARAMETER_NAME_MAPPING, coerce_finite_float, dict_section
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
@@ -443,15 +443,16 @@ def fit_nlsq_jax(
         initial_params = initial_params_temp
         per_angle_scaling_initial = per_angle_scaling_initial_temp
         if initial_params is None:
-            # Fallback to defaults (estimate contrast/offset from data if available)
             initial_params = _get_default_initial_params(analysis_mode)
-            if data is not None:
-                contrast_est, offset_est = _estimate_contrast_offset_from_data(data)
-                initial_params["contrast"] = contrast_est
-                initial_params["offset"] = offset_est
+            scaling_unset = True
             logger.info("Using default initial parameters")
         else:
+            scaling_unset = bool(config.config["initial_parameters"].get("_scaling_unset"))
             logger.info("Using initial parameters from configuration")
+        if scaling_unset and data is not None:
+            contrast_est, offset_est = _estimate_contrast_offset_from_data(data)
+            initial_params["contrast"] = contrast_est
+            initial_params["offset"] = offset_est
     else:
         # Make a copy so we don't mutate caller-provided dict
         initial_params = initial_params.copy()
@@ -1116,7 +1117,7 @@ def _load_initial_params_from_config(
     """Load initial parameters from configuration file.
 
     Handles parameter name mapping between config format and code format.
-    Estimates contrast/offset from experimental data if not provided in config.
+    Missing physical parameters, contrast and offset get built-in values.
 
     Parameters
     ----------
@@ -1131,6 +1132,12 @@ def _load_initial_params_from_config(
     -------
     dict or None
         Dictionary of initial parameters, or None if not found in config
+
+    Raises
+    ------
+    ValueError
+        If a value is not finite, or an unknown name leaves a physical
+        parameter without a value.
     """
     if not hasattr(config, "config") or not config.config:
         return None, None
@@ -1158,32 +1165,26 @@ def _load_initial_params_from_config(
         )
         return None, None
 
-    # Map config parameter names to code parameter names
-    NAME_MAP = {
-        "gamma_dot_0": "gamma_dot_t0",
-        "gamma_dot_offset": "gamma_dot_t_offset",
-        "phi_0": "phi0",
-        "D0": "D0",
-        "alpha": "alpha",
-        "D_offset": "D_offset",
-        "beta": "beta",
-    }
-
     # Build parameter dictionary with name mapping
     params = {}
     for name, value in zip(names, values, strict=False):
-        mapped_name = NAME_MAP.get(name, name)
+        mapped_name = PARAMETER_NAME_MAPPING.get(name, name)
         params[mapped_name] = coerce_finite_float(
             value, context=f"initial_parameters.values[{name}]"
         )
 
     # The fit needs every physical parameter, fitted or held, to have a start.
     defaults = _get_default_initial_params(analysis_mode)
-    missing = {
-        name: defaults[name]
-        for name in _get_physical_param_names(analysis_mode)
-        if name not in params
-    }
+    physical = _get_physical_param_names(analysis_mode)
+    missing = {name: defaults[name] for name in physical if name not in params}
+    unknown = [
+        n for n in params if n not in physical and not str(n).startswith(("contrast", "offset"))
+    ]
+    if missing and unknown:
+        raise ValueError(
+            f"initial_parameters.parameter_names has unknown name(s) {unknown} while "
+            f"{list(missing)} have no value. Check for a typo."
+        )
     if missing:
         params.update(missing)
         logger.info("No initial value for %s; using the built-in ones", missing)
@@ -1208,6 +1209,11 @@ def _load_initial_params_from_config(
             params["offset"] = offset_default
             logger.info(f"Using default offset={offset_default:.3f} (typical homodyne XPCS)")
 
+    scaling_unset = bool(init_params.get("_scaling_unset"))  # written by --initial-*
+    if scaling_unset:
+        # The same start as with no block; fit_nlsq_jax then estimates both from the data.
+        params.update(contrast=defaults["contrast"], offset=defaults["offset"])
+
     # Validate parameter count matches analysis mode
     expected_count = 5 if "static" in analysis_mode.lower() else 9
     if len(params) != expected_count:
@@ -1218,7 +1224,8 @@ def _load_initial_params_from_config(
         # Don't return None - let validation/clipping handle it
 
     per_angle_scaling: dict[str, list[float]] | None = None
-    per_angle_cfg = init_params.get("per_angle_scaling")
+    # A block without names or values was never read, per-angle scaling included.
+    per_angle_cfg = None if scaling_unset else init_params.get("per_angle_scaling")
     if isinstance(per_angle_cfg, dict):
         contrast_vals = per_angle_cfg.get("contrast")
         offset_vals = per_angle_cfg.get("offset")

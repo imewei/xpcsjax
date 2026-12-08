@@ -82,8 +82,9 @@ Top-level keys
     laminar-flow analyses.
 
 ``initial_parameters``
-    A ``values`` list of starting points for the optimiser; the length
-    must match the active parameter count for the configured mode.
+    ``parameter_names`` and ``values``: the optimiser's starting points, one
+    number per name. ``values: null`` takes the built-in starting values, and
+    ``values`` without ``parameter_names`` are ignored.
 
 ``parameter_space``
     Its ``bounds`` list gives one entry per parameter, each an object
@@ -264,7 +265,8 @@ stratified-LS:
 .. code-block:: yaml
 
    initial_parameters:
-     values: [1.0e3, 0.0, 0.0, ...]   # still required for every parameter
+     parameter_names: [D0, alpha, D_offset]
+     values: [1.0e3, 0.0, 0.0]        # one per name, or null
      active_parameters: [D0, alpha]   # optional: whitelist which vary
      fixed_parameters:                # optional: freeze at a constant
        D_offset: 10.0

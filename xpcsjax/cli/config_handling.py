@@ -23,8 +23,14 @@ from typing import Any
 
 import yaml as _yaml
 
-from xpcsjax.config.heterodyne_parameter_space import HeterodyneParameterSpace, _canonical
+from xpcsjax.config.heterodyne_parameter_space import (
+    _REGISTRY_ALIAS,
+    HeterodyneParameterSpace,
+    _canonical,
+)
 from xpcsjax.config.manager import ConfigManager
+from xpcsjax.config.parameter_manager import ParameterManager
+from xpcsjax.config.types import PARAMETER_NAME_MAPPING
 from xpcsjax.service.config import load_config as _service_load_config
 from xpcsjax.utils.logging import get_logger
 from xpcsjax.utils.path_validation import PathValidationError, _has_traversal_component
@@ -180,7 +186,7 @@ def apply_cli_overrides(
 ) -> None:
     """Apply CLI ``--initial-*`` parameter overrides.
 
-    Precedence is CLI args > YAML > parameter-registry defaults.
+    Precedence is CLI args > YAML > the fit's built-in starting values.
 
     Parameters
     ----------
@@ -204,10 +210,9 @@ def apply_cli_overrides(
 
 # --- CLI flag attr -> canonical parameter name -----------------------
 #
-# Covers the union of all four modes. Names are intersected against the
-# active parameter set for the resolved mode before being written, so a
-# flag that doesn't apply to the active mode is safely ignored rather
-# than written into the void or onto a colliding name.
+# Covers the union of all four modes. A flag is applied only when its name is
+# a fitted parameter of the configuration; otherwise it is ignored with a
+# warning rather than written into the void or onto a colliding name.
 #
 # Per-mode canonical names (parameter_registry._MODE_PARAMS):
 #   static_*    : D0, alpha, D_offset
@@ -257,7 +262,19 @@ def _starts_without_overrides(config_manager: ConfigManager) -> dict[str, float]
     )
 
     configured, _ = _load_initial_params_from_config(config_manager, mode)
-    return {**_get_default_initial_params(mode), **(configured or {})}
+    return configured or _get_default_initial_params(mode)
+
+
+def _fitted_parameters(config_manager: ConfigManager) -> set[str]:
+    """Return the names of the parameters the fit will optimize, spelled as the flags are."""
+    config = config_manager.config or {}
+    mode = config_manager.analysis_mode
+    if mode == "two_component":
+        space = HeterodyneParameterSpace.from_config(config)
+        return {_REGISTRY_ALIAS.get(name, name) for name in space.varying_names}
+    manager = ParameterManager(config, mode)
+    bounds = manager.get_parameter_bounds(manager.get_optimizable_parameters())
+    return {str(b["name"]) for b in bounds if b["min"] != b["max"]}
 
 
 def _drop_values_read_later(config: dict[str, Any], names: set[str]) -> None:
@@ -290,10 +307,11 @@ def _apply_parameter_overrides(
 
     Notes
     -----
-    ``initial_parameters.parameter_names`` is also the fitted set when
-    ``active_parameters`` is unset, so the list is never shortened. Every name
-    without a flag gets the value the fit would have started from without it.
-    Overrides whose name is not in the active set for the mode are ignored.
+    A flag for a parameter that is not fitted is ignored with a warning. Every
+    name without a flag gets the value the fit would have started from without
+    it. In the homodyne modes ``initial_parameters.parameter_names`` is also the
+    fitted set when ``active_parameters`` is unset, so a list is shortened only
+    when it has no values and names outside the mode.
     """
     config = config_manager.config
     if config is None:  # pragma: no cover
@@ -314,44 +332,50 @@ def _apply_parameter_overrides(
         active_names = list(config_manager.get_active_parameters())
         config_manager.get_initial_parameters()  # rejects a malformed block
         starts = _starts_without_overrides(config_manager)
+        fitted = _fitted_parameters(config_manager)
     except Exception as e:
         raise ValueError(f"cannot apply --initial-* overrides: {e}") from e
 
     applied: dict[str, float] = {}
     for name, val in overrides.items():
-        if name in active_names:
+        if name in fitted:
             applied[name] = val
         else:
-            logger.debug(
-                "CLI override --initial %s not in the active set for this mode; ignored",
-                name,
+            logger.warning(
+                "CLI override for %s ignored: it is not fitted in this configuration", name
             )
     if not applied:
-        logger.warning(
-            "No CLI --initial-* overrides matched the active parameter set (%s); none applied",
-            ", ".join(active_names),
-        )
         return
+
+    mode = config_manager.analysis_mode
+
+    def key(name: str) -> str:
+        # Only two_component reads v_beta/phi0_het as aliases of beta/phi0.
+        if mode == "two_component":
+            return _canonical(name)
+        return PARAMETER_NAME_MAPPING.get(name, name)
 
     ip = config.get("initial_parameters") or {}
     names = list(ip.get("parameter_names") or active_names)
     # Values without names are ignored by the fit, so they are ignored here too.
     configured = ip.get("values") if ip.get("parameter_names") else None
     if configured is not None:
-        current = {_canonical(n): v for n, v in zip(names, configured, strict=True)}
-        starts = {**starts, **current}
-    elif any(_canonical(n) not in starts for n in names):
+        starts.update({key(n): v for n, v in zip(names, configured, strict=True)})
+    elif any(key(n) not in starts for n in names):
         names = list(active_names)  # the list belongs to another mode
     # A name listed only in active_parameters may be missing from the list.
-    listed = {_canonical(n) for n in names}
-    names += [n for n in applied if _canonical(n) not in listed]
-    starts.update({_canonical(n): v for n, v in applied.items()})
+    listed = {key(n) for n in names}
+    names += [n for n in applied if key(n) not in listed]
+    starts.update({key(n): v for n, v in applied.items()})
 
+    if mode != "two_component" and (ip.get("parameter_names") is None or "values" not in ip):
+        # The file gives no start, so the fit estimates scaling from the data: keep that.
+        ip["_scaling_unset"] = True
     ip["parameter_names"] = names
-    ip["values"] = [float(starts[_canonical(n)]) for n in names]
+    ip["values"] = [float(starts[key(n)]) for n in names]
     config["initial_parameters"] = ip
-    if config_manager.analysis_mode == "two_component":
-        _drop_values_read_later(config, {_canonical(n) for n in applied})
+    if mode == "two_component":
+        _drop_values_read_later(config, {key(n) for n in applied})
 
     for name, val in applied.items():
         logger.info("CLI override: initial %s = %.6g", name, val)

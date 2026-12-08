@@ -176,11 +176,9 @@ Parameter inventory matrix
      - 14 + 2
      - two diffusion families + coupling + per-angle scaling
 
-The authoritative active-parameter ordering for any given mode is the
-``list[str]`` returned by
-:meth:`xpcsjax.config.ConfigManager.get_active_parameters`. Use it to align
-the ``values`` array in ``initial_parameters`` and the bounds list in
-``parameter_space.bounds``.
+The ``values`` array in ``initial_parameters`` follows the order of its
+``parameter_names``, and each ``parameter_space.bounds`` entry is matched by
+its ``name``.
 
 To vary only a subset of a mode's parameters, or freeze one at a constant
 without dropping it from the model, see

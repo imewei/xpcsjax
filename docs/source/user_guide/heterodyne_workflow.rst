@@ -78,11 +78,9 @@ The fourteen-count covers everything except the per-angle scaling,
 which is handled separately by the per-angle reparameterisation layer.
 
 The authoritative ordering for the fourteen physics parameters lives
-in the parameter registry under :mod:`xpcsjax.config.parameter_registry`
-and is accessible through
-:meth:`xpcsjax.config.ConfigManager.get_active_parameters`. Always derive your
-``initial_parameters.values`` length from that list rather than
-hard-coding ``14`` or ``16``.
+in the parameter registry under :mod:`xpcsjax.config.parameter_registry`.
+``initial_parameters.values`` has one entry per name in
+``initial_parameters.parameter_names``.
 
 ``fixed_parameters`` and ``active_parameters`` (see
 :ref:`fixed_active_parameters`) work the same way here to freeze one of
@@ -307,8 +305,8 @@ diffusion coefficient:
    analysis_mode: two_component
 
    initial_parameters:
-     values: [...]  # D0_ref's own entry is still required but is
-                     # overwritten by the tie at load time
+     parameter_names: [D0_ref, D0_sample]
+     values: [1.0e4, 1.0e4]  # D0_ref's entry is overwritten by the tie
      tied_parameters:
        D0_ref: D0_sample
 
