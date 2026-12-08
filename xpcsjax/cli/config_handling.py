@@ -23,6 +23,7 @@ from typing import Any
 
 import yaml as _yaml
 
+from xpcsjax.config.heterodyne_parameter_space import HeterodyneParameterSpace, _canonical
 from xpcsjax.config.manager import ConfigManager
 from xpcsjax.service.config import load_config as _service_load_config
 from xpcsjax.utils.logging import get_logger
@@ -244,6 +245,35 @@ _CLI_PARAM_MAP: dict[str, str] = {
 }
 
 
+def _starts_without_overrides(config_manager: ConfigManager) -> dict[str, float]:
+    """Return the start value the fit would use for each parameter."""
+    mode = config_manager.analysis_mode
+    if mode == "two_component":
+        return dict(HeterodyneParameterSpace.from_config(config_manager.config or {}).values)
+
+    from xpcsjax.optimization.nlsq.core import (
+        _get_default_initial_params,
+        _load_initial_params_from_config,
+    )
+
+    configured, _ = _load_initial_params_from_config(config_manager, mode)
+    return {**_get_default_initial_params(mode), **(configured or {})}
+
+
+def _drop_values_read_later(config: dict[str, Any], names: set[str]) -> None:
+    """Drop two_component ``value`` entries that would override the flat list."""
+    entries = [
+        (entry.get("name"), entry)
+        for entry in (config.get("parameter_space") or {}).get("bounds") or []
+        if isinstance(entry, dict)
+    ]
+    for group in (config.get("parameters") or {}).values():
+        entries += (group or {}).items()
+    for name, entry in entries:
+        if isinstance(entry, dict) and _canonical(str(name)) in names:
+            entry.pop("value", None)
+
+
 def _apply_parameter_overrides(
     config_manager: ConfigManager,
     args: argparse.Namespace,
@@ -260,17 +290,10 @@ def _apply_parameter_overrides(
 
     Notes
     -----
-    ``ConfigManager.get_initial_parameters()`` reads from
-    ``config["initial_parameters"]["values"]`` -- a list positionally aligned
-    with ``config["initial_parameters"]["parameter_names"]``. (It does *not*
-    read ``config["parameters"]["initial_values"]``; writing there silently
-    discarded every override.)
-
-    Strategy: resolve the active parameter order, materialize the current
-    initial values (filling registry mid-point defaults for nulls), apply the
-    CLI overrides whose canonical name is in the active set, then write the
-    canonical ``parameter_names`` + ``values`` lists back. Overrides whose name
-    is not in the active set for the resolved mode are ignored.
+    ``initial_parameters.parameter_names`` is also the fitted set when
+    ``active_parameters`` is unset, so the list is never shortened. Every name
+    without a flag gets the value the fit would have started from without it.
+    Overrides whose name is not in the active set for the mode are ignored.
     """
     config = config_manager.config
     if config is None:  # pragma: no cover
@@ -285,40 +308,18 @@ def _apply_parameter_overrides(
     if not overrides:
         return
 
-    # Resolve the active parameter order and current (resolved) values. An
-    # explicit CLI --initial-* value that cannot be honoured must abort the
-    # run, not silently fall back to the YAML/registry defaults the user was
-    # trying to override.
+    # An explicit CLI --initial-* value that cannot be honoured must abort the
+    # run, not silently fall back to the values the user was trying to override.
     try:
         active_names = list(config_manager.get_active_parameters())
-        current: dict[str, float] = dict(config_manager.get_initial_parameters())
+        config_manager.get_initial_parameters()  # rejects a malformed block
+        starts = _starts_without_overrides(config_manager)
     except Exception as e:
         raise ValueError(f"cannot apply --initial-* overrides: {e}") from e
-
-    # get_initial_parameters() only back-fills registry midpoint defaults when
-    # config["initial_parameters"]["values"] is entirely null; a partial,
-    # explicit values list returns just that subset. Without back-filling
-    # here, any active_names entry missing from `current` would silently drop
-    # out of the rewritten initial_parameters block below instead of getting
-    # a midpoint default -- losing previously-present parameters with no log.
-    missing = [name for name in active_names if name not in current]
-    if missing:
-        midpoints = config_manager._calculate_midpoint_defaults()
-        for name in missing:
-            if name in midpoints:
-                current[name] = midpoints[name]
-        still_missing = [name for name in missing if name not in current]
-        if still_missing:
-            logger.warning(
-                "initial_parameters.values is missing %s with no registry default "
-                "available; these will be dropped from the rewritten config",
-                still_missing,
-            )
 
     applied: dict[str, float] = {}
     for name, val in overrides.items():
         if name in active_names:
-            current[name] = val
             applied[name] = val
         else:
             logger.debug(
@@ -332,16 +333,25 @@ def _apply_parameter_overrides(
         )
         return
 
-    # Write the canonical initial_parameters block that
-    # get_initial_parameters() reads back.
-    values = [float(current[name]) for name in active_names if name in current]
-    names_written = [name for name in active_names if name in current]
-    ip = config.setdefault("initial_parameters", {})
-    if not isinstance(ip, dict):  # pragma: no cover — defensive
-        ip = {}
-        config["initial_parameters"] = ip
-    ip["parameter_names"] = names_written
-    ip["values"] = values
+    ip = config.get("initial_parameters") or {}
+    names = list(ip.get("parameter_names") or active_names)
+    # Values without names are ignored by the fit, so they are ignored here too.
+    configured = ip.get("values") if ip.get("parameter_names") else None
+    if configured is not None:
+        current = {_canonical(n): v for n, v in zip(names, configured, strict=True)}
+        starts = {**starts, **current}
+    elif any(_canonical(n) not in starts for n in names):
+        names = list(active_names)  # the list belongs to another mode
+    # A name listed only in active_parameters may be missing from the list.
+    listed = {_canonical(n) for n in names}
+    names += [n for n in applied if _canonical(n) not in listed]
+    starts.update({_canonical(n): v for n, v in applied.items()})
+
+    ip["parameter_names"] = names
+    ip["values"] = [float(starts[_canonical(n)]) for n in names]
+    config["initial_parameters"] = ip
+    if config_manager.analysis_mode == "two_component":
+        _drop_values_read_later(config, {_canonical(n) for n in applied})
 
     for name, val in applied.items():
         logger.info("CLI override: initial %s = %.6g", name, val)

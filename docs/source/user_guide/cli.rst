@@ -93,6 +93,8 @@ Key fit flags:
    Per-parameter initial-value overrides (e.g. ``--initial-D0``,
    ``--initial-alpha``, ``--initial-gamma-dot-t0`` for laminar flow, the
    ``--initial-v0`` / ``--initial-f0..f3`` family for ``two_component``).
+   A flag changes only its own start value; it has no effect on a parameter
+   that is not fitted.
 
 Execution control:
 
