@@ -27,7 +27,6 @@ A representative seven-parameter config:
       data_folder_path: ./data/
       data_file_name: example_c2.npz
       phi_angles_path: ./data/
-      phi_angles_file: phi_angles.txt
 
     analyzer_parameters:
       dt: 0.1
@@ -53,14 +52,13 @@ A representative seven-parameter config:
         - {name: gamma_dot_t_offset,  min: 0.0,    max: 1.0}
         - {name: phi0,                min: -90.0,  max: 90.0}
 
-    optimization:
-      angle_filtering:
-        enabled: true
-        target_ranges:
-          - {min_angle: -10.0, max_angle: 10.0}
-          - {min_angle: 170.0, max_angle: 190.0}
-        fallback_to_all_angles: true
+    phi_filtering:
+      enabled: true
+      target_ranges:
+        - {min_angle: -10.0, max_angle: 10.0}
+        - {min_angle: 170.0, max_angle: 190.0}
 
+    optimization:
       nlsq:
         anti_degeneracy:
           enable: true
@@ -72,10 +70,9 @@ A representative seven-parameter config:
 
 .. note::
 
-   ``angle_filtering`` keeps only the angles where the shear modulation
-   is large enough to constrain the four shear parameters. With
-   ``fallback_to_all_angles: true`` xpcsjax will still attempt a fit on
-   the full angular range if no target angles are matched.
+   ``phi_filtering`` keeps only the angles where the shear modulation
+   is large enough to constrain the four shear parameters. If no angle
+   falls in a target range, xpcsjax fits the full angular range.
 
 Running the fit
 ---------------

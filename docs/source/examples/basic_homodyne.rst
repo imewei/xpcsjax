@@ -26,17 +26,10 @@ this:
     # config_static_isotropic.yaml
     analysis_mode: static_isotropic
 
-    analysis_settings:
-      model_description:
-        type: "static_isotropic"
-        parameters: ["D0", "alpha", "D_offset"]
-        per_angle_scaling: false
-
     experimental_data:
       data_folder_path: ./data/
       data_file_name: example_c2.npz
       phi_angles_path: ./data/
-      phi_angles_file: phi_angles.txt
 
     analyzer_parameters:
       dt: 0.1
@@ -57,9 +50,8 @@ this:
         - {name: alpha,     min: -2.0,   max: 2.0}
         - {name: D_offset,  min: 0.0,    max: 1.0e4}
 
-    optimization:
-      angle_filtering:
-        enabled: false
+    phi_filtering:
+      enabled: false
 
 .. note::
 

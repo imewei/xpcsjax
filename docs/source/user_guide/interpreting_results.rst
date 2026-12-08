@@ -554,7 +554,7 @@ check this key before treating a tied child's uncertainty as informative on
 its own.
 
 For a heterodyne fit that routes through the hybrid-streaming L2
-(``individual`` / Fourier per-angle-mode) branch, check
+(``individual`` per-angle-mode) branch, check
 ``result.nlsq_diagnostics.get("covariance_is_placeholder")``. When ``True``,
 the Hessian-based covariance computation failed (or was non-PSD) and
 ``result.covariance`` / ``result.uncertainties`` were filled with ``NaN``

@@ -69,8 +69,7 @@ Layer 3 — Adaptive regularisation
   ``target_contribution / target_cv^2``.
 - **When it activates.** When ``regularization`` is enabled and there
   is a per-angle scaling tail to constrain. Configured via
-  ``regularization.{mode, lambda, target_cv, target_contribution,
-  max_cv}``.
+  ``regularization.{mode, lambda, target_cv, target_contribution}``.
 - **What it costs.** A small per-iteration penalty term; negligible.
 
 Layer 4 — Gradient collapse monitor
@@ -158,7 +157,6 @@ The relevant YAML block:
           gradient_monitoring:
             enable: true
             ratio_threshold: 0.01
-            response: hierarchical
           shear_weighting:
             enable: true
 

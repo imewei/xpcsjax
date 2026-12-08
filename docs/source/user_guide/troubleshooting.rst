@@ -198,8 +198,8 @@ config-load time. Each message above corresponds to a distinct mistake:
   silently narrowed (or emptied) the intended free set instead of raising,
   which produced a confusing "all-zeros"/flat fit (see above) with no
   error at all.
-* ``fixed_parameters`` names a scaling parameter — this key is
-  physical-parameter-only by design.
+* ``fixed_parameters`` names a scaling parameter in ``laminar_flow`` or a
+  static mode — the key is physical-parameter-only there by design.
 * ``fixed_parameters``, ``active_parameters`` and equal bounds combine to
   leave zero free physical parameters. In ``two_component`` this is an error
   only with ``per_angle_mode: constant``; the other modes still fit the
