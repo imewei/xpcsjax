@@ -112,11 +112,12 @@ fit under ``output_dir/simulated_data/``:
 
    * ``fit`` — ``parameters`` (values / uncertainties / names, plus
      ``unidentifiable_uncertainties`` when some of those uncertainties are not
-     identifiable on their own), ``contrast``, ``offset``,
-     ``reduced_chi_squared``, ``convergence_status``, ``iterations``,
-     ``execution_time``.
-   * ``physics`` — ``q_value_angstrom_inv``, ``stator_rotor_gap_angstrom``,
-     ``dt``, ``analysis_mode``.
+     identifiable on their own), ``contrast``, ``offset`` (across-angle
+     means), ``scalar_scaling_is_summary``, ``contrast_per_angle`` /
+     ``offset_per_angle`` (when available), ``reduced_chi_squared``,
+     ``convergence_status``, ``iterations``, ``execution_time``.
+   * ``physics`` — ``q_value_angstrom_inv``, ``stator_rotor_gap_angstrom``
+     (``laminar_flow`` only), ``dt``, ``analysis_mode``.
    * ``data`` — ``n_phi``, ``n_t1``, ``n_t2``, ``phi_angles_deg``.
 
 Both files use atomic rename (write to a ``.tmp`` sibling, then

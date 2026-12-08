@@ -238,7 +238,9 @@ optional dependencies were importable at package import time:
 
 * ``NLSQ_CURVEFIT_AVAILABLE`` — ``True`` when the NLSQ ``CurveFit`` JIT
   cache is present.
-* ``NLSQ_AVAILABLE`` — alias for ``NLSQ_CURVEFIT_AVAILABLE``.
+* ``NLSQ_AVAILABLE`` — ``True`` when ``NLSQWrapper`` imports and JAX is
+  available (re-exported from :mod:`xpcsjax.optimization.nlsq.core`; not an
+  alias of ``NLSQ_CURVEFIT_AVAILABLE``).
 * ``JAX_AVAILABLE`` — ``True`` when JAX imports cleanly.
 * ``NLSQ_GLOBAL_OPT_AVAILABLE`` — ``True`` when the NLSQ global-optimisation
   module is present.

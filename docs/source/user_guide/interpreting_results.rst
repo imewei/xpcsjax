@@ -24,7 +24,10 @@ The result dataclass
      - Meaning
    * - ``parameters``
      - 1-D array
-     - Fitted values for the active parameters, in registry order.
+     - Fitted vector, scaling first. ``laminar_flow`` / static: per-angle
+       contrasts, per-angle offsets, then the physics parameters (see
+       `Parameter ordering`_). ``two_component``: names in
+       ``nlsq_diagnostics["parameter_names"]``.
    * - ``uncertainties``
      - 1-D array
      - 1-:math:`\sigma` standard errors aligned with ``parameters``.
@@ -41,13 +44,16 @@ The result dataclass
        residuals and :math:`p` the active parameter count.
    * - ``convergence_status``
      - str
-     - One of ``"converged"``, ``"max_iter"``, ``"failed"``, ``"partial"``.
+     - One of ``"converged"``, ``"max_iter"``, ``"failed"``, ``"partial"``,
+       ``"non_finite_gradient"``, ``"line_search_stalled"`` (out-of-core loop
+       aborts), ``"unknown"``.
    * - ``iterations``
      - int
      - Number of trust-region iterations consumed.
    * - ``execution_time``
      - float
-     - Wall-clock seconds for the fit (excluding compile).
+     - Wall-clock seconds for the fit. The timer runs around the solve, so a
+       first call includes JIT compilation.
    * - ``device_info``
      - dict
      - JAX device record (CPU only in v0.1).
@@ -59,22 +65,26 @@ The result dataclass
      - str
      - One of ``"good"``, ``"marginal"``, ``"poor"``, ``"unknown"``. See triage below.
    * - ``streaming_diagnostics``
-     - dict
-     - Strategy router decisions, hybrid-streaming chunking, memory
-       accounting.
+     - dict or ``None``
+     - Streaming-route metadata; ``None`` elsewhere. See
+       `The diagnostics dictionaries`_.
    * - ``stratification_diagnostics``
-     - dict
-     - Per-stratum chunk sizes, per-angle reparameterisation mode,
-       dropped angles.
+     - ``StratificationDiagnostics`` or ``None``
+     - Chunk statistics of a stratified route; ``None`` elsewhere.
    * - ``nlsq_diagnostics``
-     - dict
-     - Residual history, Jacobian conditioning, trust-region size.
+     - dict or ``None``
+     - Per-angle mode, anti-degeneracy layer flags, covariance flags and, for
+       ``two_component``, per-angle detail.
    * - ``sigma_is_default``
      - bool
      - ``True`` if uncertainties were computed from a default
        :math:`\sigma`; ``False`` if data-driven.
+   * - ``n_physics``
+     - int or ``None``
+     - Length of the trailing physics block of ``parameters`` when the route
+       records it (heterodyne routes); ``None`` otherwise.
 
-Two convenience properties are exposed:
+Convenience properties:
 
 :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.success`
     ``True`` iff ``convergence_status == "converged"``. It does not
@@ -87,26 +97,39 @@ Two convenience properties are exposed:
 Parameter ordering
 ------------------
 
-The order of entries in ``parameters``, ``uncertainties``, and the
-rows/columns of ``covariance`` is the order returned by
-:meth:`xpcsjax.config.ConfigManager.get_active_parameters`. Do not hard-code the
-ordering — always derive it from the configuration:
+``parameters``, ``uncertainties`` and the rows/columns of ``covariance`` share
+one order, and it starts with the per-angle scaling, not the physics.
+
+For ``laminar_flow`` and the static modes the vector is
+``[contrast_0 … contrast_{n-1}, offset_0 … offset_{n-1}, <physics>]`` with
+:math:`n` the number of fitted angles, whatever the per-angle mode (an
+``averaged`` fit repeats its one contrast/offset pair across the :math:`n`
+slots). The physics tail holds every physics parameter of the mode in registry
+order, fixed ones included, regardless of the order or subset
+``active_parameters`` lists. Do not zip the vector with
+:meth:`~xpcsjax.config.ConfigManager.get_active_parameters`; name it from the
+registry:
 
 .. code-block:: python
 
-   from xpcsjax import ConfigManager
-   cfg = ConfigManager("config.yaml")
-   cfg.load_config()
+   from xpcsjax.config.parameter_registry import AnalysisMode, get_param_names
 
-   names = cfg.get_active_parameters()
+   physics = get_param_names(AnalysisMode("laminar_flow"))
+   n = (len(result.parameters) - len(physics)) // 2
+   names = ([f"contrast_{i}" for i in range(n)]
+            + [f"offset_{i}" for i in range(n)] + physics)
    for name, value, sigma in zip(names, result.parameters, result.uncertainties):
-       print(f"{name:>12s} = {value:.4e} ± {sigma:.2e}")
+       print(f"{name:>20s} = {value:.4e} ± {sigma:.2e}")
 
-For ``static`` and ``static_isotropic`` modes, the order is
-``["D0", "alpha", "D_offset"]``. For ``laminar_flow`` it extends to
-seven entries. For ``two_component`` / ``heterodyne`` it is the
-fourteen physics parameters returned by the registry, with per-angle
-scaling handled separately by the per-angle reparameterisation layer.
+The physics names are ``["D0", "alpha", "D_offset"]`` for
+``static_isotropic`` and ``static_anisotropic`` and seven entries for
+``laminar_flow``. :func:`xpcsjax.service.persist.save_results` applies the same
+rule when it labels the saved parameters.
+
+For ``two_component`` the layout depends on the per-angle mode; read the names
+from ``result.nlsq_diagnostics["parameter_names"]``, and use
+``result.physics_parameters`` / ``result.scaling_parameters`` when
+``result.n_physics`` is set.
 
 If the config used :ref:`fixed_active_parameters` (``fixed_parameters`` /
 ``active_parameters``), or equal bounds, to freeze one or more physical
@@ -164,7 +187,8 @@ Which :math:`\sigma` each route divided by
 
 :math:`\chi^2` is only comparable between fits that divided by the same
 :math:`\sigma`. The routes do not. ``device_info["sigma_basis"]`` records what
-the route divided by, and ``sigma_source`` in ``nlsq_result.json`` repeats it.
+the route divided by, and ``sigma_source`` (in the ``fit_quality`` block that
+CLI and GUI fits attach, so also in their ``nlsq_result.json``) repeats it.
 ``two_component`` records no ``sigma_basis``; its ``sigma_source`` is always
 ``"far_lag_estimate"`` (reduced :math:`\chi^2` is normalised by the far-lag
 variance of the data, or is SSR / degrees of freedom if that estimate is
@@ -538,20 +562,23 @@ and its uncertainty are copies of the parent's, not independent estimates —
 check this key before treating a tied child's uncertainty as informative on
 its own.
 
-For a heterodyne fit that routes through the hybrid-streaming L2
-(``individual`` per-angle-mode) branch, check
+For a heterodyne fit that routes through hybrid streaming, check
 ``result.nlsq_diagnostics.get("covariance_is_placeholder")``. When ``True``,
-the Hessian-based covariance computation failed (or was non-PSD) and
 ``result.covariance`` / ``result.uncertainties`` were filled with ``NaN``
 rather than a fabricated number — treat the fit's point estimate as usable
-but its uncertainties as unavailable. When ``False`` or absent, the
-covariance is a real Gauss-Newton estimate (:math:`2 s^2 H^{-1}`); a
-singular or indefinite Hessian gives ``NaN``, never a pseudo-inverse.
+but its uncertainties as unavailable. On the L2 (``individual``
+per-angle-mode) branch the covariance is a Gauss-Newton estimate
+(:math:`2 s^2 H^{-1}`) and a singular or indefinite Hessian gives ``NaN``, never
+a pseudo-inverse. On the other branches the streaming solver's covariance is
+kept only if every entry is finite and every variance positive; a missing or
+rank-deficient covariance, a fit masked down to no data degrees of freedom, or
+a fit that carries a data :math:`\sigma` (withheld until the streaming
+covariance gets a rank check) gives ``NaN`` and sets the flag.
 
 The same flag is emitted by the :math:`\geq 1\,\mathrm{M}`-point stratified-LS
-path when the ``execute_layers`` L2 hierarchical candidate was accepted: that
-branch recomputes a Gauss-Newton covariance (:math:`s^2 (J^\top J)^{-1}`) from
-the data-only Jacobian at the L2 solution. The same recompute runs when the
+path when the ``execute_layers`` L2 or L3 candidate was accepted: that branch
+recomputes a Gauss-Newton covariance (:math:`s^2 (J^\top J)^{-1}`) from the
+data-only Jacobian at the accepted solution. The same recompute runs when the
 solver returns no usable covariance. It reports NaN when :math:`J^\top J` is
 singular or non-positive on the diagonal, or when the dense Jacobian would
 exceed the memory budget. The one exception is a Jacobian whose only

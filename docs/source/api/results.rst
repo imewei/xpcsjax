@@ -14,8 +14,8 @@ OptimizationResult
 
 
 
-The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
-``OptimizationResult``. Fields:
+:func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
+``OptimizationResult`` for every analysis mode. Fields:
 
 .. list-table::
    :header-rows: 1
@@ -76,13 +76,20 @@ The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
    * - ``sigma_is_default``
      - ``bool``
      - ``True`` when the residual weights fell back to the default σ.
+   * - ``n_physics``
+     - ``int | None``
+     - Length of the trailing physics block when the route records it
+       (heterodyne routes); ``None`` otherwise.
 
-Two convenience properties are exposed:
+Convenience properties:
 
 .. code-block:: python
 
-   result.success    # bool — True if convergence_status == 'converged'
-   result.message    # str  — human-readable status summary
+   result.success             # bool — True if convergence_status == 'converged'
+   result.message             # str  — human-readable status summary
+   result.physics_parameters  # trailing physics block (needs n_physics)
+   result.scaling_parameters  # leading scaling block (needs n_physics)
+   result.global_escape       # nlsq_diagnostics['global_escape'] or None
 
 Fallback markers
 ----------------

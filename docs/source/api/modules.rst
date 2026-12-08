@@ -3,19 +3,22 @@
 All modules
 ===========
 
-This page registers every xpcsjax submodule as a :mod: target so that
-internal cross-references resolve in the rendered documentation. It is
-intentionally light: each ``py:module`` entry is members-suppressed because
-the user-visible API surface is covered by the dedicated pages under
-:doc:`index`. A submodule is omitted here **only** when a dedicated page
-uses an ``automodule`` directive for it (``automodule`` registers the
-``py:module`` target itself; bare ``autoclass``/``autofunction`` directives
-do not) — currently the ``xpcsjax.cli`` submodules, ``xpcsjax.runtime``,
-and the ``xpcsjax.device``/``xpcsjax.io``/``xpcsjax.utils`` packages
-themselves. Their own submodules that are documented via ``autoclass``/
-``autofunction`` only (``device.cpu``, ``io.json_utils``,
-``io.nlsq_writers``, ``utils.logging``, ``utils.path_validation``) still
-need their ``py:module`` entry below.
+This page registers xpcsjax submodules as :mod: targets so that internal
+cross-references resolve in the rendered documentation. It is intentionally
+light: each ``py:module`` entry is members-suppressed because the
+user-visible API surface is covered by the dedicated pages under
+:doc:`index`. It is not exhaustive: :mod:`xpcsjax.gui` and a number of
+internal helper modules are not registered anywhere.
+
+A module that a dedicated page documents with an ``automodule`` directive is
+left out here, because ``automodule`` registers the ``py:module`` target
+itself (bare ``autoclass``/``autofunction`` directives do not) — currently
+the documented ``xpcsjax.cli`` and ``xpcsjax.service`` submodules,
+``xpcsjax.runtime``, and the ``xpcsjax.device``/``xpcsjax.io``/
+``xpcsjax.utils`` packages themselves. Their submodules that are not
+``automodule``-d (``device.cpu``, ``io.json_utils``, ``io.nlsq_writers``,
+``utils.logging``, ``utils.path_validation``) still need their
+``py:module`` entry below.
 
 .. py:module:: xpcsjax
 

@@ -30,7 +30,8 @@ xpcsjax owns
 ~~~~~~~~~~~~
 
 * Strategy selection (``select_nlsq_strategy``): in-memory vs
-  stratified-LS vs hybrid-streaming vs out-of-core.
+  out-of-core vs hybrid-streaming, plus the separate stratified-LS route
+  (see `Strategy selection`_).
 * The five-layer anti-degeneracy controller
   (:mod:`xpcsjax.optimization.nlsq.anti_degeneracy_controller`).
 * CMA-ES escape, opt-in from the configuration
@@ -80,10 +81,10 @@ Strategy selection
    * - hybrid-streaming (``HYBRID_STREAMING``)
      - Even the int64 index array (8 bytes per point) exceeds the budget.
 
-Angle-stratified least squares (the per-angle averaged/constant
-reparameterisation solved over chunked strata) is a **separate** dispatch
-path that engages at :math:`\geq 1\text{M}` correlation points; it is not a
-value returned by :func:`~xpcsjax.optimization.nlsq.select_nlsq_strategy`.
+Angle-stratified least squares (a least-squares solve over angle-stratified
+chunks, used with per-angle scaling in any per-angle mode) is a **separate**
+dispatch path that engages at :math:`\geq 1\text{M}` correlation points; it is
+not a value returned by :func:`~xpcsjax.optimization.nlsq.select_nlsq_strategy`.
 
 ``two_component`` has its own tiers: it uses hybrid streaming when
 ``hybrid_streaming.enable`` is true and the data exceed the memory budget
