@@ -15,11 +15,13 @@ _TEMPLATES = sorted((Path(xpcsjax.__file__).parent / "config" / "templates").glo
 
 @pytest.mark.parametrize("template", _TEMPLATES, ids=lambda p: p.stem)
 def test_optional_top_level_blocks_are_known_sections(template, caplog):
-    optional = re.findall(r"^# ([a-z0-9_]+):", template.read_text(), flags=re.MULTILINE)
+    optional = re.findall(
+        r"^# ([a-z0-9_]+):", template.read_text(encoding="utf-8"), flags=re.MULTILINE
+    )
     # line 1 is the "# xpcsjax: <mode>" header
     optional = [name for name in optional if name != "xpcsjax"]
     assert "preprocessing" in optional
-    config = yaml.safe_load(template.read_text())
+    config = yaml.safe_load(template.read_text(encoding="utf-8"))
     for name in optional:
         config.setdefault(name, {})
 
