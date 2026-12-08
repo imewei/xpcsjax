@@ -183,3 +183,73 @@ def test_fit_runs_with_null_initial_values(mode):
     result = fit_nlsq_jax(_synthetic_data(mode), config)
 
     assert np.all(np.isfinite(np.asarray(result.parameters)))
+
+
+@pytest.mark.parametrize(
+    "initial",
+    [
+        {"active_parameters": ["D0"]},
+        {"parameter_names": ["D0"], "values": [1000.0]},
+    ],
+)
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic"])
+def test_fit_runs_when_some_parameters_have_no_value(mode, initial):
+    import argparse
+
+    from xpcsjax.cli.config_handling import apply_cli_overrides
+    from xpcsjax.optimization.nlsq.core import _get_default_initial_params
+
+    config = ConfigManager(config_override=_config(mode, extra_initial={"values": None, **initial}))
+    apply_cli_overrides(config, argparse.Namespace(initial_D0=1000.0))
+
+    result = fit_nlsq_jax(_synthetic_data(mode), config)
+
+    parameters = np.asarray(result.parameters)
+    assert np.all(np.isfinite(parameters))
+    # alpha is not fitted in either case, so it stays at its built-in start.
+    assert _get_default_initial_params(mode)["alpha"] in parameters
+
+
+@pytest.mark.parametrize(
+    "block", [None, {"parameter_names": ["D0", "alpha", "D_offset"]}], ids=["no-block", "no-values"]
+)
+def test_flag_leaves_the_scaling_start_alone(monkeypatch, block):
+    import argparse
+    import copy
+
+    from xpcsjax.cli.config_handling import apply_cli_overrides
+    from xpcsjax.optimization.nlsq import core
+
+    mode = "static_isotropic"
+    config = _config(mode)
+    del config["initial_parameters"]
+    if block is not None:
+        config["initial_parameters"] = dict(
+            block, per_angle_scaling={"contrast": [0.1], "offset": [1.0]}
+        )
+    data = _synthetic_data(mode)
+
+    class _StopError(Exception):
+        pass
+
+    starts: list = []
+    real = core._params_to_array
+
+    def spy(params, analysis_mode):
+        x0 = np.asarray(real(params, analysis_mode)).tolist()
+        starts.append(dict(zip(core._get_param_names(analysis_mode), x0, strict=True)))
+        raise _StopError
+
+    monkeypatch.setattr(core, "_params_to_array", spy)
+    for flags in ({}, {"initial_D0": 1234.0}):
+        manager = ConfigManager(config_override=copy.deepcopy(config))
+        apply_cli_overrides(manager, argparse.Namespace(**flags))
+        with pytest.raises(_StopError):
+            fit_nlsq_jax(data, manager)
+
+    assert starts[1] == pytest.approx({**starts[0], "D0": 1234.0})
+    # The loader alone (CMA-ES path) also matches its own unflagged fallback.
+    loaded, per_angle = core._load_initial_params_from_config(manager, mode, data)
+    defaults = core._get_default_initial_params(mode)
+    assert (loaded["contrast"], loaded["offset"]) == (defaults["contrast"], defaults["offset"])
+    assert per_angle is None

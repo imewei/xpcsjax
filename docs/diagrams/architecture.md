@@ -47,11 +47,11 @@ graph TB
         ADC["AntiDegeneracyController (L1-L5)"]
         ADAPT["NLSQ adapters (CurveFit, trust-region)"]
         SRJ["StratifiedResidualFunctionJIT (engine route)"]
-        FIT --> FMP
-        FMP --> SEL
-        SEL --> ADC
-        ADC --> ADAPT
-        ADC --> SRJ
+        FIT -->|"two_component"| FMP
+        FIT --> SEL
+        SEL --> ADAPT
+        FIT --> SRJ
+        ADC -.->|"CMA-ES and stratified-LS only"| ADAPT
     end
 
     subgraph svc["service (headless orchestration seam)"]
@@ -114,13 +114,14 @@ graph TB
   bounds and physical constraints; both `ConfigManager` and the NLSQ bounds
   builder read from it via `ParameterManager`.
 - **The engine owns strategy; the upstream NLSQ library owns the solve.**
-  xpcsjax routes memory (`select_nlsq_strategy`) and runs the anti-degeneracy
-  controller; NLSQ's `CurveFit` performs the trust-region least-squares solve.
+  xpcsjax routes memory (`select_nlsq_strategy`) and builds the anti-degeneracy
+  controller on the CMA-ES and stratified-LS paths; the NLSQ library performs the
+  trust-region least-squares solve.
 - **`OptimizationResult`** is the cross-cutting bridge node (182 edges) consumed
   by visualization and the GUI workbench.
 - **`service`** is the headless, argparse/Qt-free orchestration seam shared by
-  the CLI and the GUI worker subprocess — both front ends call into
-  `service.fit` / `service.data` / `service.config` / `service.plots` rather
-  than the optimization/data/config/viz layers directly. `MainWindow` never
+  the CLI and the GUI worker subprocess — both front ends load data and config
+  and run fits through `service`; the CLI also imports `config`, `optimization`
+  and `viz` directly. `MainWindow` never
   touches JAX; it talks to `gui.ipc.worker` (a separate subprocess) over IPC,
   and the worker is the one that calls into `service`.

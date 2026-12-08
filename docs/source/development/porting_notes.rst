@@ -131,13 +131,12 @@ unimplemented input; they are not dead code, so keep them.
 Single optimisation pathway
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There is exactly one optimisation entry point in xpcsjax:
-:func:`xpcsjax.optimization.nlsq.fit_nlsq`. Underneath it,
-:func:`xpcsjax.optimization.nlsq.core.fit_nlsq_jax` and
-:func:`xpcsjax.optimization.nlsq.core.fit_nlsq_multistart` are the two
-internal variants; the strategy router
-(:func:`xpcsjax.optimization.nlsq.select_nlsq_strategy`) picks the
-right one based on memory budget.
+There is one public entry point,
+:func:`xpcsjax.optimization.nlsq.fit_nlsq`. Homodyne modes go to
+:func:`xpcsjax.optimization.nlsq.core.fit_nlsq_jax`, which uses CMA-ES
+or :func:`xpcsjax.optimization.nlsq.core.fit_nlsq_multistart` when the
+config enables them; ``two_component`` has its own dispatcher. Memory
+routing selects the solve strategy, not the entry function.
 
 There is no second optimiser pathway to "fall back to". If a port
 needs a new optimiser-level feature, it goes into the NLSQ engine; do
@@ -173,7 +172,8 @@ follow this order:
       make verify
 
    This catches lint and smoke regressions, and runs the synthetic
-   parity tests under :file:`tests/parity/`.
+   parity tests under :file:`tests/parity/`. The strict golden value
+   comparisons need ``make test-full-local``.
 
 4. **Update documentation.**
 

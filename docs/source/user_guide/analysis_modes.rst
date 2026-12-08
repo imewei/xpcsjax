@@ -105,8 +105,8 @@ Laminar flow (7 parameters)
 
 The homodyne model under steady laminar shear. Seven active
 parameters: the three diffusion terms inherited from the static modes
-plus four shear-related quantities (shear rate, geometry, sensitivity
-weights). The geometry block in the configuration becomes load-bearing
+plus four shear terms (``gamma_dot_t0``, ``beta``, ``gamma_dot_t_offset``,
+``phi0``). The geometry block in the configuration becomes load-bearing
 in this mode — ``analyzer_parameters.geometry.stator_rotor_gap``
 participates directly in the model kernel.
 
@@ -134,15 +134,17 @@ The fourteen physics parameters cover:
 
 * Two diffusive components, each with its own ``D0``, ``alpha``, and
   ``D_offset`` (six parameters).
-* Their relative amplitudes / mixing fractions.
-* Cross-component coupling and the reference-beam-induced terms.
-* Per-angle scaling parameters that, after per-angle reparameterisation,
-  collapse into a small, shared set of parameters for multi-angle fits.
+* The relative velocity (``v0``, ``v_beta``, ``v_offset``).
+* The sample fraction (``f0`` to ``f3``).
+* The flow angle (``phi0_het``).
+
+``contrast`` and ``offset`` are not among the fourteen; per-angle
+reparameterisation handles them.
 
 Each phi-angle stratum is fit jointly. :func:`xpcsjax.optimization.nlsq.fit_nlsq`
 in this mode returns a single
 :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`; the per-angle
-detail (``chi2_per_angle``, ``contrast_per_angle`` / ``offset_per_angle``) is
+detail (``chi2_per_angle`` and the scaling, under mode-specific keys) is
 recorded under ``result.nlsq_diagnostics``, in the same order as the angle list
 in the input data dictionary.
 
@@ -171,16 +173,14 @@ Parameter inventory matrix
      - same family; default ``phi_filtering.target_ranges`` keeps wider ranges
    * - ``laminar_flow``
      - 7
-     - diffusion family + 4 shear / geometry terms
+     - diffusion family + 4 shear terms
    * - ``two_component``
      - 14 + 2
-     - two diffusion families + coupling + per-angle scaling
+     - two diffusion families, velocity, fraction, flow angle; plus contrast / offset
 
-The authoritative active-parameter ordering for any given mode is the
-``list[str]`` returned by
-:meth:`xpcsjax.config.ConfigManager.get_active_parameters`. Use it to align
-the ``values`` array in ``initial_parameters`` and the bounds list in
-``parameter_space.bounds``.
+The ``values`` array in ``initial_parameters`` follows the order of its
+``parameter_names``, and each ``parameter_space.bounds`` entry is matched by
+its ``name``.
 
 To vary only a subset of a mode's parameters, or freeze one at a constant
 without dropping it from the model, see

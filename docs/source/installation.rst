@@ -173,7 +173,8 @@ Optional GPU build (v0.2+)
 --------------------------
 
 v0.1 ships CPU-only. To preview GPU paths in a v0.2 development build, set
-``NLSQ_SKIP_GPU_CHECK=0`` *before* importing xpcsjax and follow the JAX CUDA
+``NLSQ_SKIP_GPU_CHECK=0`` and ``JAX_PLATFORMS`` (xpcsjax defaults it to ``cpu``)
+*before* importing xpcsjax and follow the JAX CUDA
 install instructions at https://docs.jax.dev/en/latest/installation.html.
 Note that the v0.1 anti-degeneracy controller and CMA-ES escape path are
 not yet validated on GPU; expect regressions in the characterisation gate.

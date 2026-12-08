@@ -32,21 +32,23 @@ A representative seven-parameter config:
       dt: 0.1
       start_frame: 1
       end_frame: 401
+      frame_step: 1
+      time_unit: seconds
       scattering:
         wavevector_q: 0.0054
       geometry:
-        stator_rotor_gap: 2.0e6
+        stator_rotor_gap: 2.0e+6
 
     initial_parameters:
-      values: [1.0e3, -1.5, 1.0e2, 1.0e-3, 0.0, 0.0, 0.0]
+      values: [1.0e+3, -1.5, 1.0e+2, 1.0e-3, 0.0, 0.0, 0.0]
       parameter_names:
         [D0, alpha, D_offset, gamma_dot_t0, beta, gamma_dot_t_offset, phi0]
 
     parameter_space:
       bounds:
-        - {name: D0,                  min: 1.0,    max: 1.0e6}
+        - {name: D0,                  min: 1.0,    max: 1.0e+6}
         - {name: alpha,               min: -2.0,   max: 2.0}
-        - {name: D_offset,            min: 0.0,    max: 1.0e4}
+        - {name: D_offset,            min: 0.0,    max: 1.0e+4}
         - {name: gamma_dot_t0,        min: 0.0,    max: 1.0}
         - {name: beta,                min: -2.0,   max: 2.0}
         - {name: gamma_dot_t_offset,  min: 0.0,    max: 1.0}
@@ -64,7 +66,7 @@ A representative seven-parameter config:
           enable: true
           per_angle_mode: auto
           hierarchical:
-            enable: true          # REQUIRED — shear_weighting has no effect without L2
+            enable: true          # optional here
           shear_weighting:
             enable: true
 
@@ -85,12 +87,15 @@ the YAML to decide which parameters are active.
     from pathlib import Path
 
     from xpcsjax import ConfigManager, fit_nlsq, load_xpcs_data
+    from xpcsjax.data import apply_angle_filtering_for_optimization
 
     config_path = Path("config_laminar_flow.yaml")
 
     data = load_xpcs_data(str(config_path))
     cm = ConfigManager(str(config_path))
     cm.load_config()
+    # The CLI applies phi_filtering itself; in Python, apply it explicitly.
+    data = apply_angle_filtering_for_optimization(data, cm)
 
     print(cm.get_active_parameters())
     # ['D0', 'alpha', 'D_offset', 'gamma_dot_t0', 'beta',
@@ -101,15 +106,15 @@ the YAML to decide which parameters are active.
 Reading the shear parameters
 ----------------------------
 
-Because the parameter order is fixed by the YAML, slicing
-``result.parameters`` against ``get_active_parameters()`` is the
-clearest way to report results:
+``result.parameters`` holds the per-angle contrast and offset first and the
+physical parameters last:
 
 .. code-block:: python
 
     names = cm.get_active_parameters()
+    n = len(names)
     for name, value, sigma in zip(
-        names, result.parameters, result.uncertainties, strict=True
+        names, result.parameters[-n:], result.uncertainties[-n:], strict=True
     ):
         print(f"{name:>22}: {float(value): .6e} ± {float(sigma): .2e}")
 
@@ -126,15 +131,15 @@ A representative output (illustrative, not from any real dataset):
                      phi0:  1.234e+01 ± 9.50e-02
 
 The relatively large uncertainty on ``gamma_dot_t_offset`` is typical:
-in many datasets it is degenerate with ``gamma_dot_t0`` and the
-controller has down-weighted it.
+in many datasets it is degenerate with ``gamma_dot_t0``.
 
 What the anti-degeneracy controller is doing
 --------------------------------------------
 
-In ``laminar_flow`` mode the engine activates the full five-layer
-controller documented at :doc:`/advanced/anti_degeneracy`. The two
-layers that matter most here are:
+Which layers of the controller (:doc:`/advanced/anti_degeneracy`) run depends
+on the execution path. A small in-memory fit like this one runs no L2, L3 or L5
+(shear weighting also needs more than three angles). The two layers most
+specific to this mode are:
 
 - :class:`~xpcsjax.optimization.nlsq.per_angle_mode.PerAngleScalingPlan`
   (Layer 1) collapses the per-angle scaling space onto a small, shared set
@@ -152,16 +157,15 @@ layers that matter most here are:
 Audit trail
 ~~~~~~~~~~~
 
-The actions taken by the controller in this run are listed on
-``result.recovery_actions``:
+Anti-degeneracy activity is reported in ``result.nlsq_diagnostics``;
+``result.recovery_actions`` lists solver retries and route notes.
 
 .. code-block:: python
 
-    for action in result.recovery_actions:
-        print(action)
-
-If CMA-ES was triggered (see :doc:`/advanced/cma_es_escape`), it will
-appear as an entry here.
+    diag = result.nlsq_diagnostics or {}
+    for key in ("hierarchical_active", "regularization_active", "shear_weighting"):
+        print(key, diag.get(key))
+    print(result.recovery_actions)
 
 Next steps
 ----------

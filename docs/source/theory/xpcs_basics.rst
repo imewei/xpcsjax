@@ -23,7 +23,8 @@ position density in Fourier space is
        \exp\!\left(i\,\mathbf{q}\cdot\mathbf{r}_j(t)\right),
 
 where :math:`f_j` is the form factor of particle :math:`j` and the momentum
-transfer is :math:`|\mathbf{q}| = q = 4\pi \sin(\theta)/\lambda`. The
+transfer is :math:`|\mathbf{q}| = q = 4\pi \sin(\theta)/\lambda`, with
+:math:`2\theta` the scattering angle. The
 scattered electric field is :math:`E(\mathbf{q}, t) \propto \rho(\mathbf{q}, t)`
 and the detected intensity is
 
@@ -133,7 +134,8 @@ matrix indexed by discrete frame times:
 This matrix is symmetric (:math:`c_2^{ij} = c_2^{ji}`) and has
 :math:`c_2^{ii} = 1 + \beta` on the diagonal (zero lag). The standard
 equilibrium lag-only correlation is recovered by averaging along each
-anti-diagonal at lag :math:`\tau = (j - i)\,\Delta t`.
+off-diagonal :math:`j - i = m` (parallel to the main diagonal), at lag
+:math:`\tau = m\,\Delta t`.
 
 .. warning::
 
@@ -161,8 +163,10 @@ where for Brownian diffusion :math:`\Gamma = D q^2`. This is the standard
 single-exponential model familiar from dynamic light scattering. xpcsjax can
 fit equilibrium data either with the dedicated static modes
 (``static_isotropic``, ``static_anisotropic`` -- bare ``"static"`` is not a
-valid ``analysis_mode`` value) or, equivalently, through the laminar-flow
-kernel with zero shear rate; see :doc:`homodyne_model`.
+valid ``analysis_mode`` value). The laminar-flow kernel reduces to the
+static kernel only approximately: it floors :math:`\dot{\gamma}(t)` at
+:math:`10^{-10}\,\mathrm{s}^{-1}`, and :math:`\dot{\gamma}_0` has a
+registry lower bound of :math:`10^{-6}`. See :doc:`homodyne_model`.
 
 Analysis modes implemented in xpcsjax
 -------------------------------------
@@ -185,8 +189,9 @@ xpcsjax exposes the following analysis modes through
      - Equilibrium sample; template keeps wider phi ranges.
    * - ``laminar_flow``
      - HomodyneModel
-     - Sheared suspension; adds the sinc\ :sup:`2` modulation from gap
-       integration.
+     - Sheared suspension; adds a shear modulation from gap integration
+       (derived as sinc\ :sup:`2`; for the form the kernel evaluates, see
+       :ref:`hm_as_implemented`).
    * - ``two_component``
      - HeterodyneModel
      - Mixed-population sample (e.g. flowing band + non-flowing band); 14
@@ -222,6 +227,7 @@ against ``c2_exp``. For homodyne the forward call is:
    config = {
        "analyzer_parameters": {
            "dt": 0.05, "start_frame": 1, "end_frame": 1000,
+           "frame_step": 1, "time_unit": "seconds",
            "scattering": {"wavevector_q": q},
            "geometry": {"stator_rotor_gap": h_gap},
        },

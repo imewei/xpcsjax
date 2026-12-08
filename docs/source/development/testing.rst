@@ -19,7 +19,7 @@ several top-level ``test_*.py`` modules) are:
 .. code-block:: text
 
    tests/
-   |- benchmarks/         # opt-in performance regression suite
+   |- benchmarks/         # performance regression suite
    |- characterization/   # residual-level synthetic parity checks
    |- core/               # physics models (homodyne + heterodyne)
    |- heterodyne/         # heterodyne end-to-end fits
@@ -58,9 +58,9 @@ Each shard owns a specific class of guarantee:
     handling).
 
 ``tests/benchmarks/``
-    Wall-clock regression suite. **Opt-in** via the
-    ``XPCSJAX_RUN_BENCHMARKS=1`` environment variable; not part of the
-    default test runs. See :ref:`testing-benchmarks` below.
+    Wall-clock regression suite. Collected by ordinary test runs;
+    timings are compared only by ``make perf-compare``. See
+    :ref:`testing-benchmarks` below.
 
 ``tests/test_lazy_imports.py``
     Top-level smoke check that the public API in
@@ -139,15 +139,16 @@ checkpoint.
 
 ``make test-smoke``
     Runs the full ``tests/`` tree in parallel under ``-x`` (fail
-    fast) and ``-q`` (quiet output), with the heavy/flaky nodes listed
-    in the Makefile's ``HEAVY_NODES`` deselected (currently a CMA-ES
-    escape test and a GUI worker-handle test). Equivalent to:
+    fast) and ``-q`` (quiet output), with the four heavy/flaky nodes
+    listed in the Makefile's ``HEAVY_NODES`` deselected. Equivalent to:
 
     .. code-block:: shell
 
        uv run pytest tests -n auto -v --tb=short -x -q \
          --deselect "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
-         --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit"
+         --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
+         --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+         --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
 
     Run ``make test-smoke`` directly rather than copying this by hand —
     the Makefile's ``HEAVY_NODES``/``PARALLEL_DESELECT`` variables are the
@@ -157,7 +158,7 @@ checkpoint.
 ``make verify``
     The pre-push gate. Runs three steps in order:
 
-    1. ``ruff check`` on ``xpcsjax/`` and ``tests/`` — hard fail.
+    1. ``ruff check .`` — hard fail.
     2. ``mypy xpcsjax/`` in **advisory** mode — output truncated to
        the summary line; does not block the gate.
     3. ``make test-smoke`` — hard fail.
@@ -261,8 +262,8 @@ asserts that xpcsjax reproduces it.
 Performance regression suite
 ----------------------------
 
-The benchmark suite is opt-in. Set ``XPCSJAX_RUN_BENCHMARKS=1`` to
-enable it. The Makefile provides two convenience targets:
+Baseline comparison is opt-in. The Makefile provides two convenience
+targets:
 
 .. code-block:: shell
 

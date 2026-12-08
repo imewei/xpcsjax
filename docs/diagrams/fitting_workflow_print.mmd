@@ -1,0 +1,25 @@
+%% Single-column (3.375 in) version of fitting_workflow.md; keep the two in step.
+%% mmdc -i fitting_workflow_print.mmd -o wide.pdf
+%% gs -o fitting_workflow.pdf -sDEVICE=pdfwrite -dFIXEDMEDIA -dPDFFitPage \
+%%    -dDEVICEWIDTHPOINTS=243 -dDEVICEHEIGHTPOINTS=<243 * page height / width> wide.pdf
+%% pdftoppm -r 300 -png -singlefile fitting_workflow.pdf fitting_workflow
+%%{init: {"flowchart": {"wrappingWidth": 330, "rankSpacing": 22, "nodeSpacing": 16, "padding": 6}}}%%
+graph TB
+    START(["Raw C2 data + mode config"]) --> LOAD["load_xpcs_data"]
+    LOAD --> CFG["ConfigManager"]
+    CFG --> FIT["fit_nlsq"]
+    FIT --> HOM["<b>static_*, laminar_flow</b><br/>fit_nlsq_jax<br/>first that applies:<br/>1. CMA-ES<br/>2. LHS multistart<br/>3. NLSQWrapper"]
+    FIT --> HET["<b>two_component</b><br/>_fit_nlsq_heterodyne<br/>first that applies:<br/>1. joint escape<br/>2. LHS multistart<br/>3. hybrid streaming<br/>4. stratified LS<br/>5. engine route"]
+    HOM --> OR["OptimizationResult"]
+    HET --> OR
+    OR --> VIZ["generate_nlsq_plots / GUI"]
+    VIZ ~~~ AD["<b>Anti-degeneracy layers</b><br/>(which run depends on the path)<br/>L1 per-angle reparameterization<br/>L2 hierarchical (individual only)<br/>L3 adaptive CV regularization<br/>L4 gradient monitor (diagnostic)<br/>L5 shear weighting (laminar_flow only)"]
+
+    classDef io fill:#d3f9d8,stroke:#2f9e44,color:#13501f;
+    classDef path fill:#ffe8cc,stroke:#d9480f,color:#5c2208;
+    classDef layer fill:#f3d9fa,stroke:#862e9c,color:#3d1349;
+    classDef solve fill:#c5f6fa,stroke:#0c8599,color:#063d45;
+    class START,LOAD,CFG,OR,VIZ io;
+    class HOM,HET path;
+    class AD layer;
+    class FIT solve;

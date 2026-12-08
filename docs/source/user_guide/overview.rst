@@ -4,7 +4,7 @@ Overview
 .. currentmodule:: xpcsjax
 
 
-xpcsjax is a JAX-native, NLSQ-only fitter for X-ray Photon Correlation
+xpcsjax is a JAX-native non-linear least-squares (NLSQ) fitter for X-ray Photon Correlation
 Spectroscopy (XPCS) two-time correlation data. Version 0.1 unifies the
 homodyne and heterodyne non-linear least-squares pipelines previously
 distributed across the upstream ``homodyne`` and ``heterodyne`` packages
@@ -39,12 +39,12 @@ analysis is a composition of two calls:
 The full layout is documented in :doc:`/user_guide/data_loading`.
 
 :func:`xpcsjax.optimization.nlsq.fit_nlsq` consumes that ``dict`` plus a configuration
-reference (a path, a :class:`xpcsjax.config.ConfigManager` instance, or a
-loaded ``dict``) and returns a single
+reference (a path or a :class:`xpcsjax.config.ConfigManager` instance; a bare
+``dict`` is not supported, see :doc:`/user_guide/configuration`) and returns a single
 :class:`xpcsjax.optimization.nlsq.results.OptimizationResult` for **every**
 analysis mode. For the heterodyne / two-component modes the joint multi-angle
-fit additionally records its per-angle detail (``chi2_per_angle``,
-``contrast_per_angle`` / ``offset_per_angle``) under ``nlsq_diagnostics``.
+fit additionally records its per-angle detail (``chi2_per_angle`` and the
+scaling, under mode-specific keys) in ``nlsq_diagnostics``.
 
 The result exposes the fitted parameters, uncertainties,
 covariance, reduced :math:`\chi^2`, and a diagnostics trail. See
@@ -124,8 +124,6 @@ The following are in scope for v0.1:
 The following are explicitly out of scope for v0.1:
 
 * GPU acceleration. Planned for v0.2+.
-* Any form of probabilistic inference, posterior sampling, variational
-  approximation, or Monte Carlo workflow.
 * Multi-dataset joint fitting beyond per-angle stratification within a
   single dataset.
 

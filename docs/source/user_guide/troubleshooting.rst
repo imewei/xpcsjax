@@ -37,8 +37,9 @@ Use the project Makefile target rather than ad-hoc installs:
 
    $ make dev
 
-which expands to ``uv pip install -e ".[dev]"`` and respects
-``uv.lock``. If you are integrating xpcsjax into another project,
+which expands to ``uv pip install -e ".[dev]"``. This resolves from
+``pyproject.toml``; use ``uv sync --extra dev`` for the locked versions.
+If you are integrating xpcsjax into another project,
 ensure ``nlsq>=0.8.1`` is in your environment and that ``jax`` is
 installable for your platform.
 
@@ -87,8 +88,8 @@ Symptom
 ~~~~~~~
 
 After a fit, one or more entries in :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.parameters`
-is NaN, even though :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.convergence_status` is reported as
-``"converged"``.
+is NaN. Such a result cannot be ``"converged"``: constructing one raises
+``ValueError``.
 
 Cause
 ~~~~~
@@ -98,18 +99,14 @@ This can happen when:
 * The initial point landed in a region where the Jacobian has a NaN
   row that was not caught by the anti-degeneracy controller's first
   layer.
-* The bounds were so wide that the parameter transform produced an
-  overflow in the unconstrained coordinate.
 * The input ``c2_exp`` contains NaN entries that were not detected
   during loading.
 
 Fix
 ~~~
 
-1. Inspect :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions` for entries at
-   stage ``"anti_degeneracy"``. If the controller saw the NaN and
-   replaced rows, it will say so; if not, the problem entered after
-   the controller's hygiene pass.
+1. Check :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics` and the log for
+   warnings.
 2. Re-run ``xpcsjax.data.validate_xpcs_data`` against the loaded
    data dictionary to confirm there are no NaNs in ``c2_exp``.
 3. Tighten the bounds. Diffusion coefficients spanning more than
@@ -143,15 +140,16 @@ Fix
   .. code-block:: python
 
      names = cfg.get_active_parameters()
-     bounds = cfg.get_parameter_bounds()      # list[dict], one per parameter
+     bounds = {b["name"]: b for b in cfg.get_parameter_bounds()}  # also contrast/offset
      init = cfg.get_initial_parameters()      # dict[str, float], keyed by name
-     for n, b in zip(names, bounds):
-         x0 = init[n]
+     for n in names:
+         b, x0 = bounds[n], init[n]
          print(f"{n:>12s} init={x0:.3e}  bounds=[{b['min']:.3e}, {b['max']:.3e}]")
 
 * Widen the bounds on the offending parameters.
 * If the bounds genuinely should be tight, force a multistart with
-  ``optimization.nlsq.multi_start.n_starts: 8``. If even multistart
+  ``optimization.nlsq.multi_start.enable: true`` and ``n_starts: 8``
+  (an enabled CMA-ES search takes precedence). If even multistart
   cannot move the parameters, the data is not sensitive to them — a
   scientifically interesting result on its own.
 
@@ -164,10 +162,17 @@ Symptom
 .. code-block:: text
 
    ValueError: fixed_parameters names unrecognized parameter(s) ['D0_typoo']
-   -- not in this mode's physical parameters [...]. Check for a typo.
+   -- not in this mode's physical parameters [...] nor a recognized
+   scaling name. Check for a typo.
 
    ValueError: active_parameters names unrecognized parameter(s) [...]
    -- not in this mode's physical parameters [...]. Check for a typo.
+
+   # two_component words the two typo errors differently:
+   ValueError: initial_parameters.fixed_parameters: unknown parameter
+   'D0_typoo'. Valid names: [...]
+   ValueError: initial_parameters.active_parameters: unknown parameter(s)
+   [...]. Valid names: [...]
 
    ValueError: fixed_parameters names scaling parameter(s) ['contrast'],
    which is not supported for this analysis mode -- fixed_parameters
@@ -210,11 +215,10 @@ config-load time. Each message above corresponds to a distinct mistake:
 Fix
 ~~~
 
-1. Check the spelling against
-   :meth:`xpcsjax.config.ConfigManager.get_active_parameters` for the
-   configured mode.
-2. To hold contrast/offset at a fixed value, use ``per_angle_scaling``
-   initial values instead of ``fixed_parameters``.
+1. Check the spelling against the physical parameter names in
+   ``parameter_space.bounds`` of the mode template.
+2. In ``laminar_flow`` and static modes, hold contrast or offset by giving
+   it equal ``min`` and ``max`` in ``parameter_space.bounds``.
 3. Free at least one physical parameter.
 4. Make the ``fixed_parameters`` value equal to the bounds, or widen the
    bounds.
@@ -240,17 +244,17 @@ Cause
 Fix
 ~~~
 
-1. Raise ``optimization.nlsq.max_iterations``. For very large
-   heterodyne fits, 3000–5000 iterations is not unreasonable.
-2. Inspect :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics` for the
-   residual history. If it is monotonically decreasing, the run was
-   simply truncated and more iterations will likely fix it. If it has
-   plateaued, more iterations will not help.
+1. Raise the evaluation budget: ``optimization.nlsq.max_iterations`` in
+   ``laminar_flow`` and static modes (the out-of-core route reads
+   ``optimization.max_iterations``), ``optimization.nlsq.max_nfev`` in
+   ``two_component``.
+2. Compare ``chi_squared`` before and after raising the budget. If it
+   falls, the run was truncated; if not, more iterations will not help.
 3. Enable multistart. The LHS resampler is the most effective tool
    against initial-condition sensitivity.
-4. If multistart fails, the CMA-ES escape will auto-trigger above the
-   configured failure threshold; check the ``recovery_actions`` trail
-   to confirm it ran.
+4. If multistart fails, enable CMA-ES
+   (``optimization.nlsq.cmaes.enable: true``). It is decided before the
+   solve; a failed fit never triggers it.
 
 ``convergence_status == "failed"``
 ----------------------------------
@@ -266,15 +270,13 @@ Cause
 
 This is rare and usually indicates a configuration or data error
 upstream of the solver. The anti-degeneracy controller typically
-catches the issue before the solver throws, but extreme cases — for
-example, bounds that contain only non-finite parameter transforms —
-fall through.
+catches the issue before the solver throws, but extreme cases fall
+through.
 
 Fix
 ~~~
 
-1. Read :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions` end to end. Every
-   intervention is logged with its outcome.
+1. Read :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions` and the log.
 2. Validate the input data:
 
    .. code-block:: python
@@ -334,7 +336,7 @@ environment differs from what xpcsjax sets.
 Cause
 ~~~~~
 
-xpcsjax sets three environment variables at package import time, but
+xpcsjax sets several environment variables at package import time, but
 only with ``os.environ.setdefault`` (or merging) — never with
 unconditional overwrite. If your shell or wrapper script already
 exported a conflicting value, xpcsjax does not overwrite it.
@@ -343,12 +345,15 @@ The package-level settings are:
 
 * ``JAX_ENABLE_X64=1`` — mandatory; parameters span 6+ orders of
   magnitude.
-* ``XLA_FLAGS`` — adds ``--xla_disable_hlo_passes=constant_folding`` plus
+* ``XLA_FLAGS`` — adds ``--xla_disable_hlo_passes=constant_folding``,
+  ``--xla_cpu_multi_thread_eigen=true`` and
   ``--xla_force_host_platform_device_count=<N>`` to any existing value.
   ``N`` is concurrency-aware: ``4`` for a lone process, ``1`` when more
   than one fit runs concurrently (detected via ``XPCSJAX_FIT_CONCURRENCY``
   / ``PYTEST_XDIST_WORKER_COUNT``).
 * ``NLSQ_SKIP_GPU_CHECK=1`` — v0.1 is CPU-only.
+* ``JAX_PLATFORMS=cpu``, ``XLA_PYTHON_CLIENT_PREALLOCATE=false``,
+  ``XLA_PYTHON_CLIENT_ALLOCATOR=platform``.
 
 Fix
 ~~~

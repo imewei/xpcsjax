@@ -1098,9 +1098,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/core.py": {
-    "mtime": 1796699820.9917822,
-    "seen": 1796702277.8841093,
-    "ast_hash": "600ba0c7301ae2a7e33a650ae8c31d84",
+    "mtime": 1796735363.681658,
+    "seen": 1796735401.4535367,
+    "ast_hash": "9dd709479bf18a9c08965cb36d169ad7",
     "semantic_hash": ""
   },
   "xpcsjax/optimization/nlsq/adaptive_regularization.py": {
@@ -1482,9 +1482,9 @@
     "semantic_hash": ""
   },
   "xpcsjax/cli/config_handling.py": {
-    "mtime": 1796582803.7826102,
-    "seen": 1796621345.1830735,
-    "ast_hash": "3172df98962e3909a721cdbd76893371",
+    "mtime": 1796735345.2747066,
+    "seen": 1796735401.4530923,
+    "ast_hash": "f595696a15922507933b1b3924225a3d",
     "semantic_hash": ""
   },
   "xpcsjax/cli/commands.py": {
@@ -1788,9 +1788,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/heterodyne_workflow.rst": {
-    "mtime": 1796700174.180632,
-    "seen": 1796702277.8842835,
-    "ast_hash": "2bfcf6190d34d1af30eada19aab6ff83",
+    "mtime": 1796735031.9163036,
+    "seen": 1796735046.5019352,
+    "ast_hash": "219a28289e8fb500d49341284f9266a0",
     "semantic_hash": ""
   },
   "docs/source/user_guide/interpreting_results.rst": {
@@ -1800,9 +1800,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/cli.rst": {
-    "mtime": 1796179894.1924746,
-    "seen": 1796621345.183701,
-    "ast_hash": "8f39f07111f827407b07d03d9e9ca90e",
+    "mtime": 1796735031.9073036,
+    "seen": 1796735046.5019321,
+    "ast_hash": "05de53dcc5f7b6afd5ee8547e08487a4",
     "semantic_hash": ""
   },
   "docs/source/user_guide/overview.rst": {
@@ -1830,9 +1830,9 @@
     "semantic_hash": ""
   },
   "docs/source/user_guide/analysis_modes.rst": {
-    "mtime": 1796426282.1707654,
-    "seen": 1796621345.1836987,
-    "ast_hash": "18fcd309d39aa0da4c6b7706330d6993",
+    "mtime": 1796735031.9163036,
+    "seen": 1796735046.501931,
+    "ast_hash": "a23cd62715cf688add7fbc501c99dcf3",
     "semantic_hash": ""
   },
   "docs/source/user_guide/index.rst": {
@@ -1842,9 +1842,9 @@
     "semantic_hash": "c50815a5b7ab55e0640545bfcf1fd17d"
   },
   "docs/source/user_guide/configuration.rst": {
-    "mtime": 1796700174.180632,
-    "seen": 1796702277.884281,
-    "ast_hash": "55cf5751a37cf9aebeecdc92c2bbf3e4",
+    "mtime": 1796735031.9153037,
+    "seen": 1796735046.5019329,
+    "ast_hash": "ee207811f8da4cf6463164ad7a5cbe11",
     "semantic_hash": ""
   },
   "docs/source/api/core.rst": {
@@ -2004,26 +2004,26 @@
     "semantic_hash": "bceb022c79a295defdd4bb3920563b43"
   },
   "xpcsjax/config/templates/xpcsjax_static_isotropic.yaml": {
-    "mtime": 1796700111.3464947,
-    "seen": 1796702277.884015,
+    "mtime": 1796712733.7365594,
+    "seen": 1796712756.976735,
     "ast_hash": "35e6b4d03934e21484e2d6e6e709bf2e",
     "semantic_hash": ""
   },
   "xpcsjax/config/templates/xpcsjax_laminar_flow.yaml": {
-    "mtime": 1796699820.9917822,
-    "seen": 1796702277.8840134,
+    "mtime": 1796712733.7365594,
+    "seen": 1796712756.9767323,
     "ast_hash": "40286b078d03903187c13a594083794a",
     "semantic_hash": ""
   },
   "xpcsjax/config/templates/xpcsjax_two_component.yaml": {
-    "mtime": 1796700223.998738,
-    "seen": 1796702277.884016,
+    "mtime": 1796712733.7365594,
+    "seen": 1796712756.976737,
     "ast_hash": "e58a5bfcb558e31f1c601c769da9d741",
     "semantic_hash": ""
   },
   "xpcsjax/config/templates/xpcsjax_static_anisotropic.yaml": {
-    "mtime": 1796700111.3464947,
-    "seen": 1796702277.8840144,
+    "mtime": 1796712733.7365594,
+    "seen": 1796712756.9767337,
     "ast_hash": "45a0c6f5e92836f50951651cd0ea01f0",
     "semantic_hash": ""
   },
@@ -4314,9 +4314,9 @@
     "semantic_hash": ""
   },
   "tests/optimization/test_null_nlsq_sections.py": {
-    "mtime": 1796699820.9917822,
-    "seen": 1796702277.8838263,
-    "ast_hash": "cb17f884985a6f41038d25145aba5ecf",
+    "mtime": 1796735386.2535996,
+    "seen": 1796735401.4525285,
+    "ast_hash": "bfaef62db200a478683f6d93f57adbe5",
     "semantic_hash": ""
   },
   "tests/optimization/test_sequential_close_angles.py": {
@@ -4842,9 +4842,15 @@
     "semantic_hash": ""
   },
   "tests/config/test_template_optional_blocks.py": {
-    "mtime": 1796699854.797873,
-    "seen": 1796702277.883526,
-    "ast_hash": "9cc64eaee98e34b2154d787894c1c7b9",
+    "mtime": 1796702445.606644,
+    "seen": 1796712756.97594,
+    "ast_hash": "9004d64639a3f2a200c747df1c4f4280",
+    "semantic_hash": ""
+  },
+  "tests/cli/test_initial_overrides.py": {
+    "mtime": 1796735327.0597556,
+    "seen": 1796735401.451403,
+    "ast_hash": "ea4dd90a5e8269473feafc982881640d",
     "semantic_hash": ""
   }
 }

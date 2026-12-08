@@ -85,9 +85,11 @@ fundamental theorem of calculus, :math:`\mathrm{Var}[x(t_2)] -
 with :math:`\mathrm{Var}[x(t_2) - x(t_1)]` shown above additionally
 requires :math:`\mathrm{Cov}[x(t_1),\, x(t_2) - x(t_1)] = 0`, i.e. that the
 increment past :math:`t_1` is uncorrelated with the state at :math:`t_1`
-(a Markovian / independent-increment property). This holds for the
-Wiener and generalised-anomalous-diffusion processes xpcsjax targets, but
-is not a universal property of every non-stationary process; it is *not*
+(a Markovian / independent-increment property). This holds for
+processes of the form :math:`dx = \sqrt{J(t)}\,dW` (with :math:`x(0)`
+uncorrelated with the noise), which is the model behind the xpcsjax
+kernels. It fails, for example, for fractional Brownian motion and for the
+Ornstein--Uhlenbeck processes in the table below. It is *not*
 assumed anywhere in the numerical implementation, which only ever
 evaluates the direct integral :math:`\int_{t_1}^{t_2} J(t')\,dt'`, never
 a displacement-variance surrogate. This identification confirms that
@@ -121,33 +123,46 @@ where
 
 :math:`\int_{t_1}^{t_2} J(t')\,dt'` entering :math:`c_1` (and therefore
 :math:`c_2` through the Siegert relation) is computed by cumulative
-trapezoidal integration on the experimental time grid:
+trapezoidal integration on a grid assumed uniform with the configured
+spacing :math:`\Delta t` (``dt``):
 
 .. math::
    :label: tc_integral_xpcsjax
 
    \int_{t_1}^{t_2} J(t')\, dt'
    \;\approx\;
-   \sum_{k=i}^{j-1} \tfrac{1}{2}\bigl(J(t_k) + J(t_{k+1})\bigr)\,(t_{k+1} - t_k),
-   \qquad t_i = t_1,\ t_j = t_2,
+   \Delta t \sum_{k=i}^{j-1} \tfrac{1}{2}\bigl(\tilde J_k + \tilde J_{k+1}\bigr),
+   \qquad t_i = t_1,\ t_j = t_2.
 
-This is the discrete trapezoidal rule evaluated on the experimental time
-grid.
+The grid index sets the step. If the stored times are not spaced by
+``dt``, the result is the integral over the index-spaced grid. The values
+:math:`\tilde J_k` are
+:math:`J(t_k)` with the floors given in :eq:`hm_trapezoid` (homodyne:
+:math:`t` clamped to :math:`\max(\Delta t/2, 10^{-8})`, :math:`J` floored
+at :math:`10^{-10}`) and in :doc:`heterodyne_model` (heterodyne:
+:math:`t^\alpha := 0` at :math:`t = 0`, :math:`J` floored at 0). The
+parameter :math:`D_\mathrm{offset}` may be negative, but the kernels never
+integrate a negative :math:`J`.
 
-The trapezoidal kernel and the precomputed geometric factors
-:math:`q^2 \Delta t / 2` and :math:`q L \Delta t / (2\pi)` are exposed by
-:mod:`xpcsjax.core.physics_factors`. The same numerical kernel is reused by
-both :class:`xpcsjax.core.HomodyneModel` and
-:class:`xpcsjax.core.HeterodyneModel`.
+The homodyne geometric factors :math:`q^2 \Delta t / 2` and
+:math:`q L \Delta t / (2\pi)` are precomputed by
+:mod:`xpcsjax.core.physics_factors`. The trapezoidal sum is implemented
+twice: in :mod:`xpcsjax.core.physics_utils` (homodyne; ``dt`` applied
+outside) and in :mod:`xpcsjax.core.heterodyne_physics_utils` (heterodyne;
+``dt`` folded in). On the same grid the two compute the same rule.
 
 .. important::
 
-   The closed-form antiderivative
-   :math:`\int_0^\tau D_0 t'^\alpha\, dt' = D_0 \tau^{\alpha+1}/(\alpha+1)`
-   exists only for :math:`\alpha \neq -1` and produces noticeable error
-   relative to trapezoidal integration on the actual time grid when
-   :math:`D_\mathrm{offset}` is non-zero or the grid is irregular. xpcsjax
-   never substitutes the closed form, even when the parameters happen to be
+   For :math:`\alpha \neq -1` and :math:`J \geq 0` on
+   :math:`[t_1, t_2]`, the integral has the exact closed form
+   :math:`D_0 (t_2^{\alpha+1} - t_1^{\alpha+1})/(\alpha+1) +
+   D_\mathrm{offset}(t_2 - t_1)`. For :math:`t_1 > 0` and smooth
+   :math:`J`, the trapezoidal sum is an :math:`O(\Delta t^2)` approximation
+   to it. Near :math:`t = 0` with :math:`\alpha < 0` the convergence is
+   slower, and the result there depends on the clamp of :math:`t`. For
+   :math:`\alpha \leq -1` the integral from 0, and with it the MSD of
+   :eq:`tc_msd`, diverges. xpcsjax nevertheless always
+   evaluates the trapezoidal sum, even when the parameters are
    time-independent.
 
 The D_0 = 2 D_SE convention
@@ -219,12 +234,22 @@ Stokes--Einstein diffusion coefficient (xpcsjax uses :math:`D_0 = 2 D`).
      - :math:`2 D`
      - :math:`D` = constant
    * - Anomalous diffusion
-     - :math:`2 D_0\, t^{\alpha}`
+     - :math:`2 D\, t^{\alpha}` (:math:`D` a generalised coefficient,
+       :math:`\text{length}^2\,\mathrm{time}^{-(1+\alpha)}`; xpcsjax
+       :math:`D_0 = 2D`)
      - :math:`\alpha \in [-2, 2]` (registry bounds)
-   * - Ornstein--Uhlenbeck
+   * - Ornstein--Uhlenbeck velocity (Langevin with inertia,
+       :math:`v(0) = 0`)
      - :math:`2 D\!\left(1 - e^{-\gamma t}\right)^{2}`
-     - Confinement radius
-       :math:`\sqrt{D/\gamma}` [UhlenbeckOrnstein1930]_
+     - :math:`J \approx 2D\gamma^2 t^2` (so :math:`\mathrm{Var}[x] \propto t^3`)
+       for :math:`t \ll 1/\gamma`; free diffusion
+       :math:`J \to 2D` for :math:`t \gg 1/\gamma`
+       [UhlenbeckOrnstein1930]_
+   * - Ornstein--Uhlenbeck position (overdamped harmonic trap,
+       :math:`x(0) = 0`)
+     - :math:`2 D\, e^{-2\gamma t}`
+     - Confined: :math:`\mathrm{Var}[x] \to D/\gamma`, radius
+       :math:`\sqrt{D/\gamma}`; here :math:`\gamma` is the relaxation rate
    * - Brownian oscillator (underdamped)
      - :math:`2 D (\gamma^2 / \omega_s^2) e^{-\gamma t} \sin^2(\omega_s t)`
      - :math:`\omega_s^2 = \omega_0^2 - \gamma^2/4 > 0`
@@ -234,7 +259,16 @@ Stokes--Einstein diffusion coefficient (xpcsjax uses :math:`D_0 = 2 D`).
 
 Here :math:`\gamma` is the friction coefficient and :math:`\omega_0` is the
 trap frequency, with :math:`\omega_s = \sqrt{\omega_0^2 - \gamma^2/4}` and
-:math:`\gamma_s = \sqrt{\gamma^2 - 4\omega_0^2}`.
+:math:`\gamma_s = \sqrt{\gamma^2 - 4\omega_0^2}`. The inertial rows (OU
+velocity and both oscillators) assume :math:`\ddot x = -\gamma\dot x -
+\omega_0^2 x + \gamma\sqrt{2D}\,\xi(t)` with :math:`x(0) = \dot x(0) = 0`,
+where :math:`\xi` is unit white noise, so :math:`D` is the free-particle
+diffusion coefficient; :math:`J = 2\,\mathrm{Cov}[x, \dot x]` follows from
+the covariance equation
+:math:`\dot\Sigma = A\Sigma + \Sigma A^\mathsf{T} + BB^\mathsf{T}`. The
+position-OU row assumes
+:math:`dx = -\gamma x\,dt + \sqrt{2D}\,dW`, for which
+:math:`\mathrm{Var}[x] = (D/\gamma)(1 - e^{-2\gamma t})`.
 
 Why J(t) drives the residual
 ------------------------------------
@@ -254,9 +288,12 @@ integral :eq:`tc_diffusion_integral`. The NLSQ residual at each
    - \beta(\phi_k)\, e^{-q^2\int_{t_i}^{t_j} J(t';\,\theta)\,dt'}
      \, M(\phi_k, t_i, t_j;\, \theta),
 
-where :math:`M` is the mode-specific shear modulation (sinc\ :sup:`2` in
-laminar flow, identity in static modes, oscillatory cosine cross term in
-``two_component``). The Jacobian of the residual with respect to
+where :math:`M` is the mode-specific modulation: the shear factor
+:math:`[\sin\Phi/\Phi]^4` of :eq:`hm_c2_laminar_impl` in laminar flow
+(derived as a sinc\ :sup:`2`, see :ref:`hm_as_implemented`), and identity
+in static modes. In ``two_component`` the form is not a single exponential
+times :math:`M`. The kernel is :eq:`het_c2_two_comp`, which has two
+transport integrals and an oscillatory cosine cross term. The Jacobian of the residual with respect to
 :math:`(D_0, \alpha, D_\mathrm{offset})` propagates entirely through the
 cumulative trapezoidal integral; the upstream NLSQ library handles this
 through forward-mode automatic differentiation of the JAX-traced forward
@@ -272,11 +309,12 @@ Three consequences follow:
    data live close to the diagonal.
 2. With :math:`\alpha < 0`, the integrand diverges at :math:`t = 0`.
    :func:`xpcsjax.core.physics_utils.calculate_diffusion_coefficient`
-   defends against this directly -- it clamps any time value at or below a
-   small epsilon (half the inferred grid spacing, floored at
-   :math:`10^{-8}`) up to that epsilon before evaluating :math:`t^\alpha`
-   -- so a zero or near-zero first frame does not itself produce
-   ``inf``/``NaN``. In practice the data loader also starts the time grid
+   defends against this directly -- it clamps any time value at or below
+   :math:`\epsilon = \max(\Delta t/2, 10^{-8})`, with :math:`\Delta t` the
+   configured ``dt`` (never inferred from the time array), up to
+   :math:`\epsilon` before evaluating :math:`t^\alpha`. A zero or near-zero
+   first frame therefore does not itself produce ``inf``/``NaN``. The
+   heterodyne kernel instead sets :math:`t^\alpha = 0` at :math:`t = 0`. In practice the data loader also starts the time grid
    at the first frame's positive integration time, but xpcsjax does not
    rely on that convention alone for numerical safety.
 3. Because the integral is monotone non-decreasing in :math:`D_0` and is
@@ -298,12 +336,12 @@ through the generalised Stokes--Einstein relation,
 
    D(\omega)
    \;=\;
-   \frac{k_B T}{6 \pi R \,\eta(\omega)}
+   \frac{k_B T}{6 \pi R \,\eta^{*}(\omega)}
    \;=\;
-   \frac{k_B T}{6 \pi R}\,\frac{1}{G^{*}(\omega)},
+   \frac{k_B T}{6 \pi R}\,\frac{i\omega}{G^{*}(\omega)},
 
-where :math:`R` is the particle radius and :math:`\eta(\omega)` is the
-frequency-dependent viscosity. Measuring :math:`J(t)` from XPCS data
+where :math:`R` is the particle radius and
+:math:`\eta^{*}(\omega) = G^{*}(\omega)/(i\omega)` is the complex viscosity. Measuring :math:`J(t)` from XPCS data
 therefore provides a non-invasive probe of local viscoelastic properties.
 
 For the yielding transition studied in [He2025]_, the time evolution of
@@ -325,8 +363,8 @@ For the yielding transition studied in [He2025]_, the time evolution of
    * :doc:`heterodyne_model` -- the two-branch generalisation
      :math:`J_r(t), J_s(t)`.
    * :doc:`anti_degeneracy` -- the per-angle defence that keeps
-     :math:`D_0` identifiable when the shear gradient cancels across
-     angles.
+     :math:`D_0` identifiable when free per-angle scaling absorbs the
+     physical signal.
    * :mod:`xpcsjax.core.physics_factors` -- precomputed geometric
      prefactors and trapezoidal kernel.
    * :doc:`citations` -- references including [He2024]_, [He2025]_,

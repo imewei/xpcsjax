@@ -25,7 +25,8 @@ and quickly.
 
 ## spawn / freeze_support requirement
 
-xpcsjax uses `multiprocessing` for its HYBRID_STREAMING worker pool. In a
+xpcsjax uses spawn-context `multiprocessing` for the GUI fit worker,
+multistart, the out-of-core accumulator and parallel plot rendering. In a
 frozen app the default spawn start method causes every spawned worker to
 re-run the entry point. The `multiprocessing.freeze_support()` call at the
 top of `xpcsjax.gui.app.main()` short-circuits this: workers detect they are

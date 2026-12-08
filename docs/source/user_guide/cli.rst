@@ -74,7 +74,7 @@ Key fit flags:
 ``-c/--config``
    Path to the YAML configuration (required for a fit).
 ``-o/--output``
-   Output directory; overrides ``output_settings.output_dir`` in the YAML.
+   Output directory; overrides ``output.directory`` in the YAML.
 ``--output-format {json,npz,both}``
    Result serialisation format (default ``both``).
 ``--mode``
@@ -90,14 +90,23 @@ Key fit flags:
 ``--max-iterations`` / ``--tolerance``
    Trust-region iteration cap and convergence tolerance.
 ``--initial-*``
-   Per-parameter initial-value overrides (e.g. ``--initial-D0``,
-   ``--initial-alpha``, ``--initial-gamma-dot-t0`` for laminar flow, the
-   ``--initial-v0`` / ``--initial-f0..f3`` family for ``two_component``).
+   Per-parameter initial-value overrides:
+
+   * static modes and ``laminar_flow``: ``--initial-D0``, ``--initial-alpha``,
+     ``--initial-D-offset``
+   * ``laminar_flow``: ``--initial-gamma-dot-t0``,
+     ``--initial-gamma-dot-t-offset``, ``--initial-beta``, ``--initial-phi0``
+   * ``two_component``: ``--initial-v0``, ``--initial-v-beta``,
+     ``--initial-v-offset``, ``--initial-f0`` to ``--initial-f3``
+
+   A flag changes only its own start value. A flag for a parameter that is not
+   fitted (held, tied or not active) is ignored with a warning.
 
 Execution control:
 
 ``--threads N``
-   CPU thread count injected into ``XLA_FLAGS`` before the JAX import.
+   Sets ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS`` (if unset) and enables XLA
+   multi-threaded Eigen before the JAX import.
 ``--no-jit``
    Disable JIT compilation — debugging only, much slower.
 ``-v/--verbose`` (repeatable), ``-q/--quiet``
@@ -137,7 +146,8 @@ Generating a configuration
 
    # Write a static_anisotropic config wired to a data file
    $ xpcsjax-config --mode static_anisotropic --output config.yaml \
-       --data data.h5 --q 0.01 --dt 0.1 --time-length 1000
+       --data data.h5 --q 0.01 --dt 0.1 --start-frame 1 --time-length 1000 \
+       --frame-step 1 --time-unit seconds
 
    # Print a template to stdout without writing
    $ xpcsjax-config --mode laminar_flow --show-template
@@ -150,6 +160,12 @@ Generating a configuration
 
 Use ``--overwrite`` to replace an existing output file.
 
+The instrument settings can be given as flags: ``--dt``, ``--q``,
+``--start-frame``, ``--time-length`` (the last frame, inclusive),
+``--frame-step`` (must be 1), ``--time-unit`` (must be ``seconds``) and, for
+``laminar_flow``, ``--gap`` (the stator-rotor gap in Å). Settings left unset stay
+``null`` in the file and must be filled in before a fit.
+
 Validating the installation
 ---------------------------
 
@@ -158,7 +174,8 @@ Validating the installation
    $ xpcsjax-validate
 
 Checks environment detection, dependency versions, JAX/float64 configuration,
-and template / public-API integrity.
+and template / public-API integrity. ``-v`` prints each test's status, and
+``--json`` prints the results as a JSON array.
 
 Shell completion and activation
 -------------------------------
@@ -171,12 +188,20 @@ tuned CPU ``XLA_FLAGS`` on virtual-env activation:
 
    $ xpcsjax-post-install
 
+Options: ``--shell {bash,zsh,fish}``, ``--no-completion``, ``--no-xla`` and
+``--xla-mode`` (``auto``, ``nlsq`` or a device count).
+
 ``xpcsjax-cleanup`` reverses it, removing the completion files, XLA config, and
 activation-script edits:
 
 .. code-block:: console
 
    $ xpcsjax-cleanup
+
+``--dry-run`` lists what would be removed; ``--force`` removes without asking.
+
+``xpcsjax-config-xla`` only previews the configuration: ``--threads N``,
+``--no-x64``, ``--debug`` (JIT disabled) and ``--info`` (CPU and RAM).
 
 Launching the GUI workbench
 ---------------------------

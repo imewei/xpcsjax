@@ -35,20 +35,22 @@ this:
       dt: 0.1
       start_frame: 1
       end_frame: 401
+      frame_step: 1
+      time_unit: seconds
       scattering:
         wavevector_q: 0.0054
       geometry:
-        stator_rotor_gap: 2.0e6
+        stator_rotor_gap: 2.0e+6
 
     initial_parameters:
-      values: [1.0e3, -1.5, 1.0e2]
+      values: [1.0e+3, -1.5, 1.0e+2]
       parameter_names: [D0, alpha, D_offset]
 
     parameter_space:
       bounds:
-        - {name: D0,        min: 1.0,    max: 1.0e6}
+        - {name: D0,        min: 1.0,    max: 1.0e+6}
         - {name: alpha,     min: -2.0,   max: 2.0}
-        - {name: D_offset,  min: 0.0,    max: 1.0e4}
+        - {name: D_offset,  min: 0.0,    max: 1.0e+4}
 
     phi_filtering:
       enabled: false
@@ -104,11 +106,10 @@ are summarised below.
     print(result.iterations)
     print(result.execution_time)      # seconds
     print(result.device_info)         # JAX device used
-    print(result.quality_flag)        # data-quality verdict
+    print(result.quality_flag)        # fit-quality label from reduced chi2
     print(result.sigma_is_default)    # True if no per-point sigma was supplied
 
-The recovery audit trail (see :doc:`/advanced/anti_degeneracy`) is
-exposed through ``result.recovery_actions``. The memory-routing audit
+Solver retry and route notes are in ``result.recovery_actions``. The memory-routing audit
 appears in ``result.streaming_diagnostics`` and
 ``result.stratification_diagnostics``, and the raw upstream NLSQ
 metadata in ``result.nlsq_diagnostics``.
@@ -132,21 +133,26 @@ overlay it on the data at one ``phi`` slice.
     import matplotlib.pyplot as plt
     import numpy as np
 
+    from xpcsjax import HomodyneModel
+
     cm = ConfigManager(str(config_path))
     cm.load_config()
-    # get_model() returns the physics model instance (a CombinedModel for
-    # the homodyne modes); use it directly — it exposes compute_c2.
-    model = cm.get_model()
+    model = HomodyneModel(cm.config)
 
     phi = np.asarray(data["phi_angles_list"])
     c2_exp = np.asarray(data["c2_exp"])
 
-    c2_pred = model.compute_c2(
-        result.parameters,
-        phi,
-        contrast=0.5,
-        offset=1.0,
-    )
+    # result.parameters = [contrast per angle, offset per angle, physics]
+    n_phi = len(phi)
+    c2_pred = np.stack([
+        np.asarray(model.compute_c2_single_angle(
+            result.parameters[-3:],
+            phi=float(p),
+            contrast=float(result.parameters[i]),
+            offset=float(result.parameters[n_phi + i]),
+        ))
+        for i, p in enumerate(phi)
+    ])
 
     idx = 0  # first angle
     fig, ax = plt.subplots()

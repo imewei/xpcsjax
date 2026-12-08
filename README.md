@@ -70,6 +70,11 @@ No config yet? Generate one from a mode template:
 xpcsjax-config --mode laminar_flow --output config.yaml
 ```
 
+The template leaves the instrument settings and the data location `null`. Fill them in
+before fitting (`dt`, `start_frame`, `end_frame`, `frame_step: 1`, `time_unit: "seconds"`,
+`scattering.wavevector_q`, the stator-rotor gap for `laminar_flow`, and the data folder and
+file name), or pass them to `xpcsjax-config`; see `xpcsjax-config --help`.
+
 Then fit:
 
 ```python

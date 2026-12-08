@@ -21,7 +21,7 @@ Loader class
    :members: close, __enter__, __exit__
 
 The loader implements context-manager support for automatic cleanup of the
-performance engine and memory manager. See the *Direct loader instantiation*
+memory manager. See the *Direct loader instantiation*
 section in :doc:`/user_guide/data_loading` for usage examples.
 
 
@@ -33,8 +33,11 @@ Dataset schema
 
    The typed ``dict`` subclass returned by
    :func:`xpcsjax.data.xpcs_loader.load_xpcs_data`. Key-indexed access works
-   as on a plain ``dict``; the subclass adds named-array validation and
-   raises a descriptive error when a required correlation array is missing.
+   as on a plain ``dict``; the subclass adds the accessors ``c2``, ``phi``,
+   ``t1`` and ``t2``, which resolve the accepted key spellings (``c2_exp`` /
+   ``c2``; ``phi_angles_list`` / ``phi_angles`` / ``phi``) and raise a
+   descriptive ``KeyError`` when none of them is present. Nothing is
+   validated at construction.
    The full key contract is tabulated in the *Returned dictionary contract*
    section below.
 
@@ -75,12 +78,18 @@ Returned dictionary contract
      - Time arrays for the correlation matrices, length ``n_time``.
    * - ``c2_exp``
      - ``np.ndarray``
-     - Experimental ``g2`` correlation. Shape ``(n_phi, n_time, n_time)`` for
-       multi-angle datasets; ``(n_time, n_time)`` for a single angle.
+     - Experimental ``g2`` correlation. Shape ``(n_phi, n_time, n_time)``,
+       also for a single angle.
+
+The array types above are the loader's internal NumPy form. With the default
+``v2_features.output_format: "auto"`` the loader converts every array to a
+float64 JAX array before returning (JAX is a hard dependency); set
+``output_format: "numpy"`` to get NumPy arrays back.
 
 The xpcsjax loader is the homodyne-style format. The heterodyne fit path
-also accepts a dict with ``c2`` / ``phi`` (heterodyne-cache layout) — see
-the dispatch logic in :func:`xpcsjax.optimization.nlsq.fit_nlsq`.
+also accepts a dict with ``c2`` / ``phi`` or ``phi_angles`` (heterodyne-cache
+layout); the homodyne path instead accepts the direct format ``q`` / ``phi`` /
+``g2`` — see :func:`xpcsjax.optimization.nlsq.fit_nlsq`.
 
 Related modules
 ---------------

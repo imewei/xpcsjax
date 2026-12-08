@@ -49,8 +49,7 @@ pure memory-based selector:
 1. Compute ``index_memory_gb = 8 * n_points / 1024**3`` (int64
    indices, dataset-shape dependent).
 2. Compute ``peak_memory_gb = estimate_peak_memory_gb(n_points,
-   n_params)``. This estimates Jacobian + normal-equations matrices
-   plus a small overhead.
+   n_params)``: the Jacobian size times an empirical overhead factor.
 3. Compute ``threshold_gb = basis_gb * memory_fraction / concurrency``.
    The basis is **available** system memory
    (``detect_available_system_memory()``) when detectable — it reflects
@@ -83,17 +82,17 @@ Implementation pieces
     ``nlsq.caching`` cache manager, not xpcsjax's routing logic.)
 
 :func:`~xpcsjax.optimization.nlsq.detect_total_system_memory`
-    Wraps ``psutil.virtual_memory().total`` with a fallback to a
-    conservative default if ``psutil`` is unavailable. Returns
-    bytes; helpers convert to GB.
+    Wraps ``psutil.virtual_memory().total`` (``psutil`` is required).
+    Returns bytes, or ``None`` if detection fails.
 
 :func:`~xpcsjax.optimization.nlsq.estimate_peak_memory_gb`
     Computes the expected peak working set for the full-Jacobian
     path. Inputs are ``n_points`` and ``n_params`` (the active
     parameters from
     :meth:`~xpcsjax.config.ConfigManager.get_active_parameters`).
-    The estimate is the dominant term — Jacobian plus J^T J — with
-    a small margin for the residual buffer.
+    The estimate is ``n_points × n_params × 8`` bytes times
+    ``jacobian_overhead`` (default 6.5), which covers autodiff and JIT
+    intermediates, stratification copies and solver working memory.
 
 Why xpcsjax routes memory itself
 --------------------------------

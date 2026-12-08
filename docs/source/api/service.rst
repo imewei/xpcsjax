@@ -15,11 +15,14 @@ The modules split along the GUI's JAX-free boundary (see
 :doc:`/user_guide/gui`):
 
 * **JAX-free** — importable in the GUI process itself: :mod:`~xpcsjax.service.events`
-  (the streamed fit-progress schema) and :mod:`~xpcsjax.service.config`
-  (config loading + validation + templates).
-* **Worker-side** — import JAX and must only be loaded inside the spawn worker
-  or the CLI process: :mod:`~xpcsjax.service.data`, :mod:`~xpcsjax.service.fit`,
-  and :mod:`~xpcsjax.service.plots`.
+  (the streamed fit-progress schema), :mod:`~xpcsjax.service.config`
+  (config loading + validation + templates), :mod:`~xpcsjax.service.persist`
+  (result writers) and :mod:`~xpcsjax.service.noise_scale` (NumPy only).
+* **Worker-side** — :mod:`~xpcsjax.service.data` and
+  :mod:`~xpcsjax.service.fit` import JAX on import.
+  :mod:`~xpcsjax.service.plots` and :mod:`~xpcsjax.service.fit_quality` import
+  without JAX but load the plotting stack (and through it JAX) lazily when
+  called, so call them only inside the spawn worker or the CLI process.
 
 Config service (JAX-free)
 -------------------------
@@ -53,6 +56,20 @@ Plot service (worker-side)
 --------------------------
 
 .. automodule:: xpcsjax.service.plots
+   :members:
+
+Fit-quality metric (worker-side)
+--------------------------------
+
+.. automodule:: xpcsjax.service.fit_quality
+   :members:
+
+Far-lag noise scale (JAX-free)
+------------------------------
+
+See :doc:`/user_guide/interpreting_results` for the block this module builds.
+
+.. automodule:: xpcsjax.service.noise_scale
    :members:
 
 Result persistence

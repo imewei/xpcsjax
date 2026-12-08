@@ -7,8 +7,8 @@ is loaded. The configuration lives at the top of
 Changing any of these settings *after* JAX has been imported has no
 effect; they must be in place before the first ``import jax``.
 
-The three settings
-------------------
+The core settings
+-----------------
 
 JAX_ENABLE_X64
 ~~~~~~~~~~~~~~
@@ -44,18 +44,18 @@ XLA_FLAGS
     # device_count is computed at import time (see below).
     os.environ["XLA_FLAGS"] = (
         f"--xla_force_host_platform_device_count={device_count} "
-        "--xla_disable_hlo_passes=constant_folding"
+        "--xla_disable_hlo_passes=constant_folding "
+        "--xla_cpu_multi_thread_eigen=true"
     )
 
-Two flags, each with a specific motivation.
+Three flags, each with a specific motivation.
 
 ``--xla_force_host_platform_device_count=<N>``
     Forces XLA to expose ``N`` logical CPU devices regardless of the
-    physical core count. xpcsjax uses this for parallel-path
-    decisions inside the multistart and parallel-accumulator code:
-    when the strategy is ``OUT_OF_CORE`` (see
-    :doc:`memory_routing`), J^T J accumulation can vmap across the
-    virtual devices. **The count is concurrency-aware**: a lone fit
+    physical core count. xpcsjax itself does not shard across these
+    devices: ``OUT_OF_CORE`` chunk evaluation (see
+    :doc:`memory_routing`) uses a process pool.
+    **The count is concurrency-aware**: a lone fit
     gets ``4``, but when more than one fit runs concurrently the count
     drops to ``1`` per process so that ``N`` workers do not force
     ``4*N`` logical devices contending for the physical cores.
@@ -74,6 +74,10 @@ Two flags, each with a specific motivation.
     call. Disabling the pass shifts the index array to a runtime
     argument and removes the warning.
 
+``--xla_cpu_multi_thread_eigen=true``
+    Lets XLA:CPU run Eigen operations multi-threaded. It is set here
+    because the same flag added later, at fit time, would be too late.
+
 NLSQ_SKIP_GPU_CHECK
 ~~~~~~~~~~~~~~~~~~~
 
@@ -87,6 +91,11 @@ probe slows package import by several hundred milliseconds even when
 no GPU is present. ``NLSQ_SKIP_GPU_CHECK=1`` tells NLSQ to skip the
 probe.
 
+xpcsjax also sets ``JAX_PLATFORMS=cpu``,
+``XLA_PYTHON_CLIENT_PREALLOCATE=false`` and
+``XLA_PYTHON_CLIENT_ALLOCATOR=platform``, and, when more than one fit
+runs concurrently, ``XLA_PYTHON_CLIENT_MEM_FRACTION``.
+
 .. seealso::
 
    :doc:`/development/cpu_gpu_decision` records *why* v0.1 pins the CPU
@@ -98,12 +107,13 @@ probe.
 Overriding the defaults
 -----------------------
 
-xpcsjax sets each variable using::
+xpcsjax sets each variable only if it is unset::
 
     os.environ.setdefault("JAX_ENABLE_X64", "1")
 
-(or the equivalent direct assignment). The ``setdefault`` form means
-a value set in the calling shell takes precedence. For example, to
+so a value set in the calling shell takes precedence. For
+``XLA_FLAGS``, each default flag that your value does not name is
+appended to it. For example, to
 expose eight logical devices instead of four:
 
 .. code-block:: shell
@@ -114,10 +124,11 @@ expose eight logical devices instead of four:
 
 .. important::
 
-   These variables must be set **before** the first ``import
-   xpcsjax`` in the process. Once xpcsjax is imported, JAX itself is
-   imported, and the JAX configuration is frozen. Setting the
-   variables afterwards is silently ignored.
+   These variables must be set **before the first JAX import** in the
+   process. ``import xpcsjax`` applies its defaults but does not import
+   JAX; once JAX has been imported (for example by touching
+   ``xpcsjax.fit_nlsq``), its configuration is frozen and later changes
+   are silently ignored.
 
    This is why pytest reads ``JAX_ENABLE_X64`` from
    ``pyproject.toml`` rather than from a conftest fixture: by the
@@ -127,26 +138,24 @@ expose eight logical devices instead of four:
 Verifying the configuration
 ---------------------------
 
-The simplest check is to inspect JAX's compile cache after import:
+Import xpcsjax first, then inspect JAX:
 
 .. code-block:: python
 
+    import xpcsjax  # noqa: F401  -- must come first; sets the env
     import jax
-    import xpcsjax  # noqa: F401  -- triggers the env setup
 
-    print(jax.config.jax_enable_x64)         # True
-    print(jax.devices())                      # 4 CPU devices
+    print(jax.config.jax_enable_x64)  # True
+    print(jax.devices())              # 4 CPU devices (1 under concurrency)
 
-If ``jax_enable_x64`` is ``False`` or ``len(jax.devices()) != 4``,
-something in the environment imported JAX before xpcsjax got the
-chance.
+If ``jax_enable_x64`` is ``False``, JAX was imported before xpcsjax,
+or ``JAX_ENABLE_X64`` is set to a false value in your environment.
 
 Adding more settings
 --------------------
 
-If you need to add a new environment variable (for example, an
-``XLA_PYTHON_CLIENT_PREALLOCATE`` override when v0.2 introduces GPU
-support), do so at the **top of** :mod:`xpcsjax`, before
+If you need to add a new environment variable, do so at the
+**top of** :mod:`xpcsjax`, before
 any direct or transitive JAX import. Adding the same line in a
 submodule will not work — the submodule is imported lazily, and by
 then JAX is already initialised.

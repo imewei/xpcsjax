@@ -12,9 +12,9 @@ configuration knobs.
 Overview
 --------
 
-xpcsjax routes every NLSQ call through ``select_nlsq_strategy``, which
-classifies the dataset into one of three memory tiers (``STANDARD``,
-``LARGE``, ``STREAMING``).  For heterodyne the dispatch in
+When ``hybrid_streaming.enable`` is set,
+``heterodyne_memory.select_nlsq_strategy`` classifies the dataset into one of
+three memory tiers (``STANDARD``, ``LARGE``, ``STREAMING``).  The dispatch in
 ``_fit_nlsq_heterodyne`` (``xpcsjax/optimization/nlsq/__init__.py``) is:
 
 1. **CMA-ES escape** — highest precedence; config-gated on the flat
@@ -30,13 +30,15 @@ classifies the dataset into one of three memory tiers (``STANDARD``,
    (``anti_degeneracy_config.per_angle_mode``) and runs L1–L4 anti-degeneracy
    layers.  See :ref:`Streaming anti-degeneracy <streaming_antidegeneracy>`
    below.
-4. **Stratified least-squares** — when the tier is ``STANDARD`` and
+4. **Stratified least-squares** — when hybrid streaming did not take the fit,
+   CMA-ES and multistart are off,
    ``should_use_stratification(n_points, n_phi, per_angle=True, imbalance)``
    returns ``True`` **and** ``n_points ≥ 1 000 000``; uses
    ``fit_heterodyne_stratified_least_squares``
    (``xpcsjax/optimization/nlsq/heterodyne_stratified_ls.py``).
-5. **In-memory joint fit** — the existing batched-by-angle solver for all
-   remaining cases.
+5. **Engine route** — all remaining cases (``fit_two_component_via_engine``),
+   falling back to ``fit_nlsq_multi_phi``, which also serves CMA-ES and flat
+   ``multistart`` fits.
 
 Stratified least-squares module
 --------------------------------
@@ -60,10 +62,8 @@ Heterodyne stratification engages **only when** ``n_points ≥ 1 000 000``.
 
 This differs from homodyne, which has an additional 100k–1 M "shuffle-only"
 regime where it reorders + shuffles data while still using the standard solver.
-That regime does **not** transfer to heterodyne because heterodyne's sub-1 M
-solver is batched by angle (``(n_phi, N, N)`` tensors) rather than a flat
-point list; there is no point list to shuffle.  Below 1 M points heterodyne
-uses the existing in-memory joint fit unchanged.
+That shuffle-only regime does not exist for heterodyne.  Below 1 M points
+heterodyne uses the engine route.
 
 .. list-table:: Stratification activation by point count
    :header-rows: 1
@@ -74,10 +74,10 @@ uses the existing in-memory joint fit unchanged.
      - Heterodyne behaviour
    * - < 100 000
      - Standard solver
-     - In-memory joint fit
+     - Engine route
    * - 100 000 – 1 000 000
      - Shuffle-only (reorder, standard solver)
-     - In-memory joint fit (no shuffle)
+     - Engine route
    * - ≥ 1 000 000
      - Stratified LS
      - Stratified LS (this feature)
@@ -91,13 +91,14 @@ homodyne's local-minimum-avoidance practice.  The shuffle is
 **objective-invariant**: reordering residual elements does not change the sum
 of squared residuals, so the SSR reported by the stratified path equals the
 SSR that the in-memory joint fit would report for the same converged
-parameters.  The equivalence test (``tests/heterodyne/``) verifies this
-invariant at rtol 1e-9.
+parameters.  The equivalence test
+(``tests/optimization/test_heterodyne_stratified_ls.py``) verifies the
+cross-path SSR at rtol 1e-9, with the shuffle off.
 
 .. note::
    Set ``optimization.stratification.enabled: false`` to disable the shuffle
-   and stratified-LS entirely, reverting to the in-memory joint fit at all
-   point counts.
+   and stratified-LS entirely; fits at all point counts then take the engine
+   route.
 
 Configuration
 -------------
@@ -116,11 +117,12 @@ mode YAML (e.g. ``xpcsjax_two_component.yaml``):
        check_memory_safety: true
        use_index_based: false
 
-``enabled: auto`` (default) activates the ``should_use_stratification``
-heuristic; ``enabled: false`` disables entirely; ``enabled: true`` forces it
-on regardless of the heuristic.  The remaining keys match homodyne's
-stratification config and control how angle chunks are balanced and whether
-memory-safety checks are enforced before chunk assembly.
+``enabled: false`` disables stratified least-squares; ``true`` and ``"auto"``
+(default) are equivalent for heterodyne, and the 1 M-point gate still applies.
+The remaining keys match homodyne's stratification config and control how angle
+chunks are balanced and whether memory-safety checks are enforced before chunk
+assembly.  ``force_sequential_fallback`` is parsed but has no effect on the
+heterodyne path.
 
 .. _streaming_antidegeneracy:
 
@@ -189,6 +191,8 @@ Layer activation on the STREAMING path
 - **L5** — omitted by design (``laminar_flow``-only); the diagnostics block
   reports the ``'laminar_flow_inactive'`` sentinel.
 
+If any scaling slot is held (equal bounds), L2--L4 are skipped on this path.
+
 Uncertainties (``sigma``) on the streaming path
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -200,7 +204,8 @@ NLSQ's streaming optimizer takes no ``sigma``. The plain (non-hierarchical)
 - If every remaining ``sigma`` is exactly equal, plain least squares over
   those pixels is the weighted fit, and no ``sigma`` is passed.
 - Otherwise the solve is declined with ``NotImplementedError``. This path has
-  no fallback, so the error reaches the caller.
+  no fallback, so the error reaches the caller. The exception is a fit with a
+  held scaling slot: data and model are then divided by ``sigma``.
 - A fit that carries ``sigma`` reports NaN uncertainties with
   ``covariance_is_placeholder``: the streaming covariance has no rank check
   yet. Weights that are all one count as no ``sigma``.
@@ -300,7 +305,7 @@ What the package does about it:
   unchanged by design.
 * **The post-solve covariance Jacobian *is* owned by xpcsjax** and is computed
   with a column-blocked forward-mode JVP (``_chunked_jacfwd_dense`` in
-  ``heterodyne_stratified_ls.py``) that is byte-identical to ``jax.jacfwd``
+  ``covariance.py``) that is byte-identical to ``jax.jacfwd``
   (verified at ``rtol ≤ 1e-12``) but caps the AD-tangent width, cutting the one
   xpcsjax-controlled multi-GB spike.  This affects covariance only, never the
   fit trajectory.

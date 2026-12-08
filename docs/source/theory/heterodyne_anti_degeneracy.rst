@@ -42,6 +42,10 @@ global escapes** that search the full ``[physics | scaling]`` vector. Both are
   reusing the shared ``run_multistart_nlsq`` (each start re-runs the plain
   joint fit seeded at ``x_start``).
 
+These two functions serve ``individual`` mode. ``averaged`` and ``constant`` run
+the same escapes through the ``global_escape_kind`` argument of their own
+solvers (``constant`` searches physics only).
+
 Both escapes are **keep-better** — they are accepted only if their data-only
 SSR beats the plain NLSQ joint fit — and **best-effort fall back** to the plain
 joint fit on failure. This is the joint-fit global escape; the per-angle
@@ -51,7 +55,7 @@ anti-degeneracy controller.
 
 An escape result is tagged ``nlsq_diagnostics["global_escape"]`` (``"cmaes"`` or
 ``"multistart"``; the key is absent on a plain joint fit) and, **by
-construction**, carries NaN ``covariance`` / ``parameter_uncertainties`` and
+construction**, carries NaN ``covariance`` / ``uncertainties`` and
 ``n_iterations=0`` — the escape returns a pre-accepted (compared-and-kept)
 vector with no covariance solve, so consumers needing uncertainties should
 detect an escape result via the ``global_escape`` tag.
@@ -63,12 +67,20 @@ The table below summarises which layers are active on each heterodyne solve
 path.  "Gated" means the layer runs only for the listed
 ``per_angle_mode`` values.
 
+A ``two_component`` fit below 1M points normally runs on the shared engine route
+(``fit_two_component_via_engine``), which applies L1 only. The direct joint
+solve (``fit_nlsq_multi_phi``, called the standard path below) runs when CMA-ES
+or flat ``multistart`` is on, or when the engine route declines or fails
+(duplicate phi, masking or non-uniform weights, non-unit weights under a robust
+loss, fixed or tied physics). A single-angle fit runs both and keeps the lower
+chi-squared.
+
 .. list-table:: Layer activation by path
    :header-rows: 1
    :widths: 10 30 20 40
 
    * - Layer
-     - Standard joint-fit path
+     - Direct joint solve (standard path)
      - STREAMING path
      - Notes
    * - L1
@@ -82,22 +94,22 @@ path.  "Gated" means the layer runs only for the listed
      - Standard and STREAMING paths gate L2 differently for ``averaged``
        -- see the L2 prose below
    * - L3
-     - all modes
+     - ``individual``; zero penalty in ``averaged``; off in ``constant``
      - whenever there is a scaling tail (group-variance config on plain
        branch; ``compute_regularization_jax`` in hier. loss), unless
        ``regularization.enable`` is false or ``mode`` is ``"none"``
      - Mode-aware group indices
    * - L4
-     - all modes
-     - *constructed* whenever there is a scaling tail, but only *checked*
-       on the L2 (hierarchical) branch's ``grad_fn``; the plain branch's
-       solver call passes no callback, so the monitor sits unused there
+     - ``averaged``/``individual``
+     - constructed whenever there is a scaling tail; the plain branch passes
+       it as ``callback=`` and the L2 branch checks it from its ``grad_fn``
      - Strictly observational where it runs; monitor-on == monitor-off
        objective
    * - L5
      - not applicable
      - not applicable
-     - ``laminar_flow``-only; reports ``'laminar_flow_inactive'`` sentinel
+     - ``laminar_flow``-only; ``result.nlsq_diagnostics`` reports
+       ``'not_applicable_heterodyne'``
 
 L1: Mode-level reparameterization
   Selected by ``per_angle_mode``. Removes the flat optimization direction
@@ -133,7 +145,7 @@ L2: Hierarchical optimization
   and gated to ``individual`` mode (i.e. ``not use_constant``
   — exactly mirroring laminar_flow's streaming gate). ``averaged`` and
   ``constant`` modes skip L2 because they have at most 2 per-angle DoF, so
-  gradient-cancellation degeneracy cannot arise.
+  the per-angle scaling cannot absorb angle-dependent physics.
 
   The STREAMING path builds its parameter vector directly as
   ``[contrast, offset, physics]`` (per-angle-scaling-first) -- this is
@@ -156,8 +168,10 @@ L3: Adaptive CV regularization
   Activated by ``config.regularization_mode != 'none'``. Instantiates
   ``adaptive_regularization.AdaptiveRegularizer`` keyed to the per-angle
   scaling groups (contrast + offset) and appends JAX-traceable penalty
-  rows to the augmented residual. The ``'adaptive'`` mode uses the
-  relative/CV penalty branch; ``'absolute'`` uses the absolute branch.
+  rows to the augmented residual. On the standard path, ``'adaptive'``
+  takes the relative/CV penalty branch and every other value except
+  ``'none'`` takes the absolute branch. That currently includes the nested
+  YAML ``mode: "relative"``, which is passed through unchanged.
   Active group indices and penalty weights are recorded in
   ``result.nlsq_diagnostics['regularization']``.
 
@@ -207,7 +221,9 @@ L4: Gradient collapse monitor
 
 L5: Shear-sensitivity weighting (laminar_flow ONLY)
   L5 up-weights data near the flow direction phi0 to exploit *laminar_flow's*
-  shear-sensitivity peak (``d g1_shear / d gamma_dot ~ cos(phi0 - phi)``). It is
+  shear-sensitivity peak (``d g1_shear / d gamma_dot`` is zero at
+  ``cos(phi0 - phi) = 0`` and, for small shear, grows with
+  ``|cos(phi0 - phi)|``). It is
   tied to laminar_flow's shear-rate (``gamma_dot``) kernel and is active for
   ``laminar_flow`` only — the static modes have no flow term, so L5 is gated
   off for them too (see ``_LAYER_GATES`` in ``anti_degeneracy_controller.py``).
@@ -215,9 +231,10 @@ L5: Shear-sensitivity weighting (laminar_flow ONLY)
   The heterodyne two-component model has its OWN velocity/flow term
   (``v0``, ``v_offset``, ``phi0_het``), but it is **structurally different** from
   laminar_flow's shear rate, so laminar_flow's shear-sensitivity weighting does
-  not transfer: the relative weight of the two components already varies with
-  phi in an informative way, so an additional ``cos(phi0 - phi)`` weight has no
-  physics motivation. xpcsjax heterodyne therefore omits L5; see
+  not transfer. The component fractions do not depend on phi; the velocity
+  enters only through the cross-term phase ``q cos(phi + phi0_het) * integral(v)``,
+  which already varies with phi. An additional ``cos(phi0 - phi)`` weight
+  therefore has no physics motivation. xpcsjax heterodyne therefore omits L5; see
   ``result.nlsq_diagnostics['shear_weighting'] == 'not_applicable_heterodyne'``
   for the explicit marker.
 
@@ -234,20 +251,21 @@ expose it — via the shared assembler
 ``xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics.assemble_anti_degeneracy_diagnostics``.
 The ``*_active`` flags are **always present**, taking the value ``False`` when
 the corresponding layer did not run, so a caller can read the same key set
-regardless of mode. The ``shear_weighting`` value is mode- and path-appropriate:
-``'not_applicable_heterodyne'`` on the ``two_component`` in-memory (standard
-joint-fit) path, and ``'laminar_flow_inactive'`` on the ``two_component``
-streaming path (matching ``laminar_flow``'s inactive sentinel on the
-stratified/streaming paths).
+regardless of mode. ``two_component`` results report
+``shear_weighting='not_applicable_heterodyne'``; ``'laminar_flow_inactive'``
+appears only in the streaming path's internal ``info["anti_degeneracy"]``
+block.
 
 These flat top-level activation keys are emitted on **every** laminar path —
 in-memory, HYBRID_STREAMING, stratified-LS (≥1 M points), sequential, and
 out-of-core — as well as on all heterodyne paths, including the STREAMING path.
 The values are honest per path: HYBRID_STREAMING (both homodyne and heterodyne)
-reports the real active L2/L3 it ran, while stratified-LS, sequential, and
-out-of-core report inactive markers (``hierarchical_active=False``,
-``regularization_active=False``, ``shear_weighting='laminar_flow_inactive'``)
-because those layers do not run on those paths. Activation is never fabricated.
+reports the real active L2/L3 it ran, while sequential and out-of-core report
+inactive markers (``hierarchical_active=False``,
+``regularization_active=False``) because those layers do not run there.
+Stratified-LS reports the same unless ``execute_layers`` is on. Then the markers
+report what that step recorded; on ``laminar_flow``, when no L2 solve applies,
+L3 is marked active without a second solve.
 
 Parity contract: mechanism + objective, not rtol=1e-10
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

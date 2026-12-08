@@ -251,13 +251,40 @@ fraction :math:`x_s(t)` used above; the substitution absorbs the
 
 .. important::
 
-   xpcsjax **always evaluates the integrals numerically** via cumulative
-   trapezoidal integration on the experimental time grid, even when the
-   model parameters are time-independent. The package never substitutes the
-   closed-form :math:`\int J\, dt = 2 D \tau`. This avoids silent
-   approximation errors for the power-law parameterisation
-   :math:`J(t) = D_0 t^\alpha + D_\mathrm{offset}`, which has no useful
-   antiderivative for generic :math:`\alpha`.
+   xpcsjax **always evaluates the integrals numerically**, even when the
+   model parameters are time-independent. It uses cumulative trapezoidal
+   integration over a grid assumed uniform with spacing ``dt``:
+   :math:`\int_{t_i}^{t_j} f\,dt' \approx \Delta t \sum_{k=i}^{j-1}
+   \tfrac12 (f_k + f_{k+1})`. The grid index sets the step, not the stored
+   time stamps. In the heterodyne kernel:
+
+   * :math:`J_{r,s}(t_k) = \max(D_0 t_k^\alpha + D_\mathrm{offset},\, 0)`,
+     with :math:`t^\alpha` set to 0 at :math:`t = 0` for **every**
+     :math:`\alpha`, including :math:`\alpha = 0`. The same rule applies to
+     :math:`v_0 t^{v_\beta}` in the velocity. So :math:`J(0) = D_\mathrm{offset}`
+     and :math:`\langle v(0)\rangle = v_\mathrm{offset}`, even for
+     :math:`\alpha = v_\beta = 0`, where the formula gives
+     :math:`D_0 + D_\mathrm{offset}` and :math:`v_0 + v_\mathrm{offset}`.
+     (The homodyne kernel instead clamps :math:`t` to :math:`\Delta t/2`.)
+   * Transport integrals are taken in absolute value as
+     :math:`\sqrt{x^2 + 10^{-12}}`, including on the diagonal.
+   * The velocity integral is signed and not floored; it enters only through
+     the cosine.
+
+   A closed form does exist for the power law:
+   :math:`\int_{t_1}^{t_2} J\,dt' = D_0 (t_2^{\alpha+1} - t_1^{\alpha+1})/(\alpha+1)
+   + D_\mathrm{offset}(t_2 - t_1)` for :math:`\alpha \neq -1` and
+   :math:`J \geq 0`. Where :math:`J` is smooth on :math:`[t_1, t_2]` and
+   :math:`t_1 > 0`, the trapezoidal sum approximates it with an
+   :math:`O(\Delta t^2)` error. Near :math:`t = 0` with :math:`\alpha < 0`
+   it does not converge at that rate, and for :math:`\alpha \leq -1` the
+   exact integral from 0 diverges. xpcsjax keeps the trapezoidal sum.
+
+   Because of the :math:`t = 0` rule, a time grid that starts at
+   :math:`t = 0` breaks the lag-only reduction :eq:`het_g2_eq` in the first
+   interval, even for time-independent parameters. In a check with
+   :math:`\alpha_r = \alpha_s = v_\beta = 0` on :math:`t = 0, 1, \dots, 5`,
+   :math:`c_2[0,1] = 1.4718` while :math:`c_2[1,2] = c_2[2,3] = 1.0523`.
 
 The 14 physics parameters
 -------------------------
@@ -294,11 +321,14 @@ branch has the same power-law-plus-offset structure as the homodyne kernel
      - Sample diffusion background.
    * - Velocity profile
      - :math:`v_0`
-     - Velocity prefactor (\ :math:`\mathrm{nm}/\mathrm{s}` or
-       :math:`\text{\AA}/\mathrm{s}`, instrument dependent).
+     - Velocity prefactor. With :math:`q` in :math:`\text{\AA}^{-1}`, its
+       units are :math:`\text{\AA}\,\mathrm{s}^{-(1+v_\beta)}`, so that
+       :math:`\langle v\rangle` is in :math:`\text{\AA}/\mathrm{s}`. The
+       registry's :math:`\text{\AA}/\mathrm{s}` holds at :math:`v_\beta = 0`.
+       Bounds :math:`[0, 10^6]`.
    * -
      - :math:`v_\beta` (:math:`\beta_v` in kernel docstrings)
-     - Velocity time exponent.
+     - Velocity time exponent (registry bounds :math:`[0, 2]`).
    * -
      - :math:`v_\mathrm{offset}`
      - Velocity background.
@@ -321,14 +351,24 @@ branch has the same power-law-plus-offset structure as the homodyne kernel
 
 The composition (sample-fraction) block does not use a closed-form
 relaxation model. :class:`xpcsjax.core.HeterodyneModel` computes the
-time-dependent sample fraction as a smoothly clipped exponential,
+time-dependent sample fraction as a softplus-clipped exponential,
 
 .. math::
    :label: het_fraction
 
-   x_s(t) \;=\; \mathrm{clip}\!\left(f_0\, e^{f_1 (t - f_2)} + f_3,\; 0,\; 1\right),
+   u(t) &= f_0\, e^{f_1 (t - f_2)} + f_3, \\
+   u_\mathrm{lo}(t) &= \tfrac{1}{k}\,\ln\!\bigl(1 + e^{k u(t)}\bigr), \\
+   x_s(t) &= 1 - \tfrac{1}{k}\,\ln\!\bigl(1 + e^{k (1 - u_\mathrm{lo}(t))}\bigr),
+   \qquad k = 50,
 
-implemented by ``xpcsjax.core.heterodyne_physics_kernel._fraction``. The
+implemented by ``xpcsjax.core.heterodyne_physics_kernel._fraction`` (via
+``smooth_clip``; the exponent :math:`f_1 (t - f_2)` is first clipped to
+:math:`\pm 700`). This is a smooth stand-in for
+:math:`\mathrm{clip}(u, 0, 1)`, not equal to it. Its error is at most
+:math:`\ln 2 / k \approx 0.0139`, reached at :math:`u = 0` and
+:math:`u = 1`, and decays as :math:`e^{-k \min(u,\, 1-u)}/k` inside the
+interval. :math:`x_s` never reaches exactly 0 or 1. The
+:math:`f^2` normalisation in the kernel is floored at :math:`10^{-10}`. The
 flow angle enters the cross-term phase as
 :math:`\varphi = \mathrm{deg2rad}(\phi_k + \varphi_0)`, where
 :math:`\phi_k` is the per-angle detector position (degrees) -- so
@@ -360,24 +400,28 @@ controller must not smear into per-angle nuisance variation.
 
 The dispatch returns a single
 :class:`xpcsjax.optimization.nlsq.results.OptimizationResult`. Its
-``nlsq_diagnostics`` records the per-angle chi-squared (``chi2_per_angle``) and
-the per-angle scaling (``contrast_per_angle`` / ``offset_per_angle``) that was
-used; the 14 physics parameters are shared across angles by construction, since
-they are jointly fit.
+``nlsq_diagnostics`` records the per-angle chi-squared (``chi2_per_angle``);
+``reconstruct_per_angle_scaling`` (in
+:mod:`xpcsjax.optimization.nlsq.heterodyne_views`) returns the per-angle contrast
+and offset. The 14 physics parameters are shared across angles by construction,
+since they are jointly fit.
 
 Oscillatory diagnostics
 -----------------------
 
 The presence of oscillatory fringes in the measured :math:`c_2(t_1, t_2)`
-at fixed lag :math:`\tau = t_2 - t_1` is a direct signature of
-multi-component scattering. The dominant frequency
+as a function of the lag :math:`\tau = t_2 - t_1` is a direct signature of
+multi-component scattering. For constant velocities the cross term
+oscillates in :math:`\tau` with frequency
 
 .. math::
 
-   \nu \;=\; \frac{q\cos\varphi\,|\langle v_n\rangle - \langle v_m\rangle|}{2\pi}
+   \nu \;=\; \frac{q\,|\cos\varphi|\,|\langle v_n\rangle - \langle v_m\rangle|}{2\pi},
 
-gives the relative velocity between components, from which the individual
-velocities can be extracted given the geometry.
+which gives the relative velocity between components, from which the individual
+velocities can be extracted given the geometry. For time-dependent
+velocities the phase is :math:`q\cos\varphi\int_{t_1}^{t_2}\Delta v\,dt'`,
+and the local frequency changes with :math:`t_1`.
 
 * **No oscillations:** single component, fit with
   :class:`xpcsjax.core.HomodyneModel`.

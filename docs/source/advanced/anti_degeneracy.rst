@@ -13,8 +13,9 @@ xpcsjax addresses this with a five-layer controller in
 controller is constructed by the classmethod
 :meth:`AntiDegeneracyController.from_config` (internally via
 ``AntiDegeneracyConfig.from_dict``) from the ``anti_degeneracy``
-section of the YAML config, and is consulted on every iteration of the
-fit.
+section of the YAML config. The controller object is built only on the
+CMA-ES and stratified least-squares paths. Other paths apply layers
+inline, and some run no Layer 2 or Layer 3 at all.
 
 The five layers
 ---------------
@@ -51,8 +52,10 @@ Layer 2 — Hierarchical optimisation
   per-angle scaling frozen, stage 2 fits the per-angle scaling with the
   physical parameters frozen, iterating to convergence. The split is
   physics-vs-per-angle, not diffusion-vs-shear.
-- **When it activates.** Default-active for all modes (it is not gated
-  in ``_LAYER_GATES``; only L5 is mode-gated).
+- **When it activates.** Only when the resolved per-angle mode is
+  ``individual``. ``averaged`` and ``constant`` never run it, even with
+  ``hierarchical.enable: true``. It is not in ``_LAYER_GATES``, so the
+  analysis mode does not limit it.
 - **What it costs.** Roughly 2× the number of trust-region
   iterations on simple problems; the savings on degenerate problems
   justify it.
@@ -80,10 +83,11 @@ Layer 4 — Gradient collapse monitor
 - **What it does.** Watches the *ratio*
   ``norm(grad_physical) / norm(grad_per_angle)`` against
   ``gradient_ratio_threshold`` (default ``0.01``) over consecutive
-  iterations. On detection it applies a configurable response — one of
-  ``warn`` / ``hierarchical`` / ``reset`` / ``abort`` (default
-  ``hierarchical``). It is strictly diagnostic and does **not** trigger
-  the CMA-ES escape (a separate mechanism, see :doc:`cma_es_escape`).
+  iterations. On detection it records and logs the configured response
+  (``warn`` / ``hierarchical`` / ``reset`` / ``abort``, default
+  ``hierarchical``); nothing acts on it. It is strictly diagnostic and
+  does **not** trigger the CMA-ES escape (a separate mechanism, see
+  :doc:`cma_es_escape`).
 - **When it activates.** Checked at every iteration where a solver
   callback fires; otherwise a post-solve covariance-condition fallback.
 - **What it costs.** O(n_params) per iteration for the gradient ratio;
@@ -118,15 +122,15 @@ The controller runs as a sequence:
     [start of fit]
       │
       ▼
-    PerAngleScalingPlan.resolve()         (one-shot scaling layout)
+    PerAngleScalingPlan                   (one-shot scaling layout)
       │
       ▼
-    HierarchicalOptimizer.wrap()          (block-split residual)
+    HierarchicalOptimizer.fit             (individual mode only)
       │
       ▼
     [each LM iteration]
       │
-      ├─► AdaptiveRegularizer.lambda_for(J)
+      ├─► AdaptiveRegularizer.compute_regularization
       │
       ├─► residuals weighted by ShearSensitivityWeighting (laminar only)
       │
@@ -167,18 +171,12 @@ solve but not recommended for production fits.
 Reading the audit
 -----------------
 
-Each layer logs an entry to
-:attr:`~xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions`.
-A typical sequence on a ``laminar_flow`` fit:
-
-.. code-block:: text
-
-    per_angle_mode: resolved (averaged)
-    hierarchical: outer_step=0  inner_converged_in=12
-    adaptive_reg: cond=2.1e+09  lambda=3.4e-05
-    shear_weight: applied (phi0=12.34)
-    hierarchical: outer_step=1  inner_converged_in=8
-    ...
+Layer activation is reported in
+:attr:`~xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics`:
+``hierarchical_active``, ``regularization_active``, ``shear_weighting``,
+and ``gradient_monitor`` when Layer 4 ran.
+:attr:`~xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions`
+lists only solver retry and strategy-fallback actions.
 
 Cross-references
 ----------------

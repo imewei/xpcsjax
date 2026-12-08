@@ -8,12 +8,13 @@ simultaneously across :math:`N_\phi` azimuthal angles is mathematically
 ill-conditioned without additional structure. The per-angle scaling
 parameters :math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` are degenerate
 with the physical parameters --- principally :math:`D_0` and
-:math:`\dot{\gamma}_0` --- and the shear gradient cancels when summed over
-angles, producing a flat optimisation landscape that collapses
+:math:`\dot{\gamma}_0` --- and the shear signal, which is weak at angles
+near :math:`\phi_0 \pm \pi/2`, is easily absorbed by the per-angle
+scaling. The result is a nearly flat optimisation landscape that can collapse
 :math:`\dot{\gamma}_0` to a non-physical value. The xpcsjax
 :mod:`xpcsjax.optimization.nlsq.anti_degeneracy_controller` orchestrates a
-**five-layer defence** that breaks the degeneracy, addresses the gradient
-cancellation, and monitors the optimisation in real time.
+**five-layer defence** that breaks the degeneracy, strengthens the shear
+signal, and monitors the optimisation in real time.
 
 This page explains the degeneracy mechanism, walks through each of the five
 layers, and points to the implementing module. The implementation closely
@@ -35,15 +36,26 @@ At a single angle :math:`\phi_k` the laminar-flow kernel
        \exp\!\left(-q^2\!\int_{t_1}^{t_2} J(t')\,dt'\right)
        \mathrm{sinc}^2\!\left(\tfrac{q h \cos(\phi - \phi_0)\,\Gamma(t_1, t_2)}{2\pi}\right).
 
-If :math:`\beta(\phi_k)` and :math:`c_\mathrm{offset}(\phi_k)` are treated as
-independent free parameters per angle, the optimisation landscape has a
-**flat direction**:
+(This is the derived form. The kernel evaluates
+:eq:`hm_c2_laminar_impl` instead; the shear factor differs, but the
+argument below does not depend on it.)
 
-   Increasing :math:`D_0 \to D_0 + \delta` and simultaneously rescaling
-   :math:`\beta(\phi_k) \to \beta(\phi_k)\, e^{q^2 \delta\, t_\mathrm{ref}}`
-   produces identical :math:`c_2` values across all angles. The physical
-   parameters are **not identifiable** from the per-angle contrasts without
-   a constraint.
+If :math:`\beta(\phi_k)` and :math:`c_\mathrm{offset}(\phi_k)` are treated as
+separate free parameters per angle, the optimisation landscape has a
+**nearly flat direction**:
+
+   Write :math:`I_\alpha(t_1, t_2) = \int_{t_1}^{t_2} t'^\alpha\,dt'`.
+   Changing :math:`D_0 \to D_0 + \delta` multiplies the decay by
+   :math:`e^{-q^2 \delta\, I_\alpha(t_1, t_2)}`. Rescaling
+   :math:`\beta(\phi_k) \to \beta(\phi_k)\, e^{q^2 \delta\, I_\mathrm{ref}}`
+   cancels this exactly only where
+   :math:`I_\alpha(t_1, t_2) = I_\mathrm{ref}`. Elsewhere it leaves a residual
+   of relative order :math:`q^2 \delta\,|I_\alpha - I_\mathrm{ref}|` in the
+   decaying term, which is small in absolute terms wherever the decay factor
+   itself is small. The direction is
+   therefore not exactly flat, but it is poorly conditioned. The physical
+   parameters are only weakly identifiable from the per-angle contrasts
+   without a constraint.
 
 This degeneracy is generic whenever:
 
@@ -54,29 +66,43 @@ This degeneracy is generic whenever:
 3. The diffusion contribution and the contrast contribution share the same
    functional form.
 
-The gradient cancellation problem
----------------------------------
+The weak shear gradient
+-----------------------
 
-The shear term in :math:`c_2` introduces an angle-dependent piece whose
-gradient with respect to :math:`\dot{\gamma}_0` is proportional to
-:math:`\cos(\phi - \phi_0)`. Summed over angles that span :math:`[0, 2\pi)`,
-positive and negative contributions partially cancel:
+Earlier versions of this page described a sign cancellation of the shear
+gradient between opposite angles. There is none. The shear factor depends on
+:math:`\phi` only through :math:`s = \cos(\phi - \phi_0)\,\Gamma`, inside
+an even function (:math:`\mathrm{sinc}^2` in the derivation,
+:math:`[\sin\Phi/\Phi]^4` in the kernel). By the chain rule,
 
-.. code-block:: text
+.. math::
 
-   Example for 8 equally spaced angles, phi_0 = 0:
+   \frac{\partial c_2}{\partial \dot{\gamma}_0}
+   \;\propto\; F'(s)\,\cos(\phi - \phi_0)\,
+               \frac{\partial \Gamma}{\partial \dot{\gamma}_0}
 
-       phi = 0   :  cos = +1.00 ----+
-       phi = 45  :  cos = +0.71     | partially cancel when summed
-       phi = 90  :  cos =  0.00     |
-       phi = 135 :  cos = -0.71     |
-       phi = 180 :  cos = -1.00 ----+
-       ...
+for that even function :math:`F`. Here :math:`F'` is odd, so the product
+is even in :math:`\cos(\phi - \phi_0)`. The model gradient
+therefore has the **same sign and value** at :math:`\phi` and
+:math:`\phi + \pi`. It is zero at :math:`\phi = \phi_0 \pm \pi/2`. While
+the shear argument is small it scales as :math:`\cos^2(\phi - \phi_0)`.
+Once the argument exceeds about 1, it is no longer monotone in
+:math:`|\cos(\phi - \phi_0)|` and can peak away from :math:`\phi_0`.
+Contributions from opposite flow directions do not cancel.
 
-The net gradient on :math:`\dot{\gamma}_0` is weak, and the optimiser
-finds it easier to absorb the angle dependence into per-angle
-:math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` than to drive
-:math:`\dot{\gamma}_0` toward its true value. The result is parameter
+Two mechanisms still make the net signal on :math:`\dot{\gamma}_0` weak:
+
+* Many angles sit where :math:`|\cos(\phi - \phi_0)|` is small and carry
+  little shear information.
+* The gradient of the loss is
+  :math:`-2\sum w_{kij}\, r_{kij}\,
+  \partial c_2^{kij} / \partial \dot{\gamma}_0`. Its residual factors
+  :math:`r_{kij}` change sign across the data, and a free
+  :math:`(\beta(\phi_k), c_\mathrm{offset}(\phi_k))` pair per angle can
+  absorb much of the angle dependence.
+
+The optimiser then finds it easier to adjust the per-angle scaling than to
+drive :math:`\dot{\gamma}_0` toward its true value. The result is parameter
 collapse: :math:`\dot{\gamma}_0` floats to its lower bound.
 
 The five-layer defence
@@ -157,7 +183,8 @@ Layer 2 -- Hierarchical two-stage optimisation
 **Module:** :mod:`xpcsjax.optimization.nlsq.hierarchical`.
 **Class:** :class:`~xpcsjax.optimization.nlsq.hierarchical.HierarchicalOptimizer`.
 
-This layer breaks gradient cancellation by alternating between two
+This layer stops the scaling block from absorbing the physical signal by
+alternating between two
 optimisation stages that operate on disjoint parameter blocks.
 
 **Stage 1 --- physical parameters only.** Per-angle scaling parameters are
@@ -240,11 +267,12 @@ Layer 5 -- Shear-sensitivity weighting
 **Module:** :mod:`xpcsjax.optimization.nlsq.shear_weighting`.
 **Class:** :class:`~xpcsjax.optimization.nlsq.shear_weighting.ShearSensitivityWeighting`.
 
-The fifth layer addresses gradient cancellation directly by weighting
-residuals according to their sensitivity to the shear parameter. The
-shear-term gradient at angle :math:`\phi` scales with
-:math:`|\cos(\phi - \phi_0)|`, so the weight assigned to angle :math:`\phi`
-is
+The fifth layer weights residuals according to their sensitivity to the
+shear parameter. The shear-term gradient at angle :math:`\phi` vanishes at
+:math:`\cos(\phi - \phi_0) = 0` and, for a small shear argument, grows with
+:math:`|\cos(\phi - \phi_0)|` (see above). The weight assigned to angle
+:math:`\phi` uses :math:`|\cos|` as a heuristic proxy for that
+sensitivity:
 
 .. math::
    :label: ad_weight
@@ -261,17 +289,19 @@ loss scale.
 The effect is to amplify residuals at shear-sensitive angles
 (\ :math:`\phi \approx \phi_0` or :math:`\phi \approx \phi_0 + \pi`) and
 attenuate residuals at shear-insensitive angles
-(\ :math:`\phi \approx \phi_0 \pm \pi/2`). The asymmetric weighting breaks
-the gradient cancellation symmetry and produces a net signal on
+(\ :math:`\phi \approx \phi_0 \pm \pi/2`). The weight is symmetric under
+:math:`\phi \to \phi + \pi`. It does not flip any gradient sign; it raises
+the share of the loss carried by the angles that constrain
 :math:`\dot{\gamma}_0`.
 
 .. note::
 
    Layer 5 is **gated to** ``laminar_flow`` **only**. The
    :math:`|\cos(\phi - \phi_0)|` weighting is derived from the laminar shear
-   gradient :math:`\partial g_1 / \partial \dot{\gamma}_0 \propto
-   \cos(\phi - \phi_0)`, so it is meaningful only where a shear rate appears
-   in the kernel:
+   gradient :math:`\partial g_1 / \partial \dot{\gamma}_0`, which carries a
+   factor :math:`\cos(\phi - \phi_0)` times an odd function of
+   :math:`\cos(\phi - \phi_0)\,\Gamma`. It is meaningful only where a shear
+   rate appears in the kernel:
 
    * ``static_isotropic`` / ``static_anisotropic`` --- no flow direction and
      no shear-sensitivity peak, so L5 is gated off (the static degeneracy is
@@ -291,7 +321,8 @@ the gradient cancellation symmetry and produces a net signal on
 Layer-by-layer coverage by optimisation path
 --------------------------------------------
 
-The five layers compose differently depending on the optimisation path.
+The five layers compose differently depending on the optimisation path. For
+``two_component`` paths see :doc:`heterodyne_anti_degeneracy`.
 
 .. list-table:: Layer coverage by optimisation path
    :header-rows: 1
@@ -303,18 +334,18 @@ The five layers compose differently depending on the optimisation path.
      - Layer 3
      - Layer 4
      - Layer 5
-   * - Local NLSQ (gradient)
+   * - Local NLSQ, in memory, homodyne modes (also each multistart start of that size)
      - yes
+     - --
+     - --
+     - observes
+     - --
+   * - Stratified least squares (>= 1M points), ``laminar_flow``
      - yes
-     - yes
-     - yes
-     - yes
-   * - Multistart (LHS)
-     - yes
-     - yes
-     - yes
-     - yes
-     - yes
+     - ``execute_layers`` only (``individual``)
+     - inside that L2 solve only
+     - --
+     - --
    * - Hybrid streaming, ``laminar_flow`` (``averaged``, ``constant``)
      - yes
      - --
@@ -326,12 +357,11 @@ The five layers compose differently depending on the optimisation path.
      - --
      - --
      - --
-     - --
+     - yes (``laminar_flow``, :math:`N_\phi > 3`)
 
-Layers 2--5 are specific to gradient-based optimisation; CMA-ES uses
-fitness ranking rather than gradients, so the hierarchical alternation,
-the gradient monitor, and the gradient-cancellation weighting do not
-apply. Layer 1 (parameter-space reduction) is, however, essential for
+Layers 2--4 are specific to gradient-based solves and do not run in the CMA-ES
+search. Layer 5 does: for ``laminar_flow`` the per-angle weights are folded into
+``sigma``. Layer 1 (parameter-space reduction) is, however, essential for
 CMA-ES too --- it reduces the search dimension from :math:`53` to
 :math:`9` for a 23-angle laminar-flow fit and is the difference between a
 tractable and an intractable global search.
@@ -395,9 +425,8 @@ Recommended per-mode setup (template defaults)
 ----------------------------------------------
 
 The four shipped templates under ``xpcsjax/config/templates/`` carry the
-maintainer-tuned defaults below. They optimise for **fit robustness**; the
-``two_component`` defaults in particular run an extra full solve (L2) and can
-be relaxed when wall-time matters and the fit is well behaved.
+maintainer-tuned defaults below. They optimise for **fit robustness**. A switch
+that is on takes effect only on the paths listed in the coverage table above.
 
 .. list-table:: Recommended anti-degeneracy configuration per mode
    :header-rows: 1
@@ -412,25 +441,25 @@ be relaxed when wall-time matters and the fit is well behaved.
    * - ``static_isotropic``
      - ``individual`` (pinned)
      - off
-     - off
-     - ``warn``
+     - on
+     - ``hierarchical``
      - n/a
    * - ``static_anisotropic``
      - ``individual`` (pinned)
      - off
-     - off
-     - ``warn``
+     - on
+     - ``hierarchical``
      - n/a
    * - ``laminar_flow``
      - ``auto``
      - **on**
-     - off
+     - on
      - ``hierarchical``
      - **on**
    * - ``two_component``
      - ``auto``
      - **on**
-     - off
+     - on
      - ``hierarchical``
      - n/a
 
@@ -439,18 +468,13 @@ Notes on the recommendations:
 * **L1** is always the primary defense. For ``static_isotropic`` it is the
   *only* one that matters (the static modes pin ``per_angle_mode`` to
   ``"individual"``; the 3-parameter physics problem is unimodal).
-* **L2 and L4 are configured together.** ``gradient_response_mode:
+* **The L4 response does not drive L2.** ``gradient_response_mode:
   "hierarchical"`` records that collapse *should* escalate into Layer 2 --
   but see the Layer 4 note above: the production callback never actually
-  triggers this escalation, so pairing them is a documentation convention
-  (and a hook for a human/future caller reading the diagnostics) rather
-  than a live runtime interaction. ``laminar_flow`` and ``two_component``
-  pair ``hierarchical`` with L2 on; the static modes pair ``warn`` with L2
-  off.
-* **L2 is mandatory for L5.** In ``laminar_flow`` the alternating
-  frozen-scaling / frozen-physics solve breaks the absorption coupling so the
-  shear weighting can take effect; the template flags ``hierarchical.enable``
-  as *critical*.
+  triggers this escalation. All four templates use the default response,
+  ``hierarchical``, including the static ones with L2 off.
+* **In** ``laminar_flow``, **L2 is built only for** ``individual`` **scaling.**
+  When ``auto`` resolves to ``averaged``, the L2 switch has no effect.
 * **L3 is inert in** ``auto``-**averaged mode.** With a single shared
   ``(contrast, offset)`` pair there is only one scaling group, so the
   cross-group CV penalty is identically zero. L3 only bites once there are
@@ -475,7 +499,7 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
      enable: true                         # -> AntiDegeneracyConfig.enable
      per_angle_mode: "auto"               # "individual" | "constant" | "averaged" | "auto"
      constant_scaling_threshold: 3        # Nphi cutover: auto -> "averaged" at n_phi >= threshold, else "individual"
-     execute_layers: false                # opt-in L2/L3 escape gate on the >=1M stratified-LS path only
+     execute_layers: false                # L2/L3 on the >=1M stratified-LS path only; laminar_flow and two_component templates set true
 
      hierarchical:                        # -> hierarchical_* fields
        enable: true                       # hierarchical_enable
@@ -485,7 +509,7 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
        per_angle_max_iterations: 50       # hierarchical_per_angle_max_iterations
 
      regularization:                      # -> regularization_* fields
-       enable: false
+       enable: true                       # false switches L3 off
        mode: "relative"                   # regularization_mode: "absolute" | "relative" | "auto"
        lambda: 1.0                        # regularization_lambda
        target_cv: 0.10                    # regularization_target_cv
@@ -512,18 +536,19 @@ and their nested-key mapping is enumerated in
 Usage
 -----
 
-The defence is wired into :func:`xpcsjax.optimization.nlsq.fit_nlsq` and activates
-automatically when ``per_angle_mode`` is non-``individual`` and
-:math:`N_\phi \geq 3`. A typical invocation is:
+The defence is wired into :func:`xpcsjax.optimization.nlsq.fit_nlsq`. Which
+layers run depends on the solve path (see the coverage table above), the
+per-layer enable flags and the resolved ``per_angle_mode``. A typical invocation
+is:
 
 .. code-block:: python
 
    from xpcsjax import fit_nlsq, load_xpcs_data
 
-   data = load_xpcs_data("experiment.hdf5")
+   data = load_xpcs_data("config.yaml")
    # analysis_mode ("laminar_flow") and per_angle_mode ("auto", the default)
    # are set in the config (ConfigManager / YAML), not passed as kwargs.
-   result = fit_nlsq(data, config)
+   result = fit_nlsq(data, "config.yaml")
 
 The fitted parameter vector and the per-angle scaling are stored on
 :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`. Diagnostics

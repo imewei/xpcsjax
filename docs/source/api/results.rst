@@ -14,8 +14,8 @@ OptimizationResult
 
 
 
-The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
-``OptimizationResult``. Fields:
+:func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
+``OptimizationResult`` for every analysis mode. Fields:
 
 .. list-table::
    :header-rows: 1
@@ -26,7 +26,9 @@ The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
      - Meaning
    * - ``parameters``
      - ``np.ndarray``
-     - Fitted parameter vector (in the order declared by ``ConfigManager``).
+     - Fitted vector. ``laminar_flow``/static: per-angle contrasts, per-angle
+       offsets, then physics. ``two_component``: the layout depends on the
+       per-angle mode; see ``nlsq_diagnostics["parameter_names"]``.
    * - ``uncertainties``
      - ``np.ndarray``
      - Per-parameter standard deviation from the covariance diagonal.
@@ -35,16 +37,18 @@ The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
      - Full covariance matrix.
    * - ``chi_squared``
      - ``float``
-     - Sum of squared residuals.
+     - Sum of squared residuals, divided by σ² where the route divides by σ.
    * - ``reduced_chi_squared``
      - ``float``
      - ``chi_squared / (n_data - n_params)``. On the ``laminar_flow`` routes
        that zero some residuals, ``n_data`` leaves those rows out, and the value
        is ``NaN`` if no degrees of freedom are left (see
-       :doc:`/user_guide/interpreting_results`).
+       :doc:`/user_guide/interpreting_results`). ``two_component`` normalises
+       by the far-lag noise variance instead.
    * - ``convergence_status``
      - ``str``
-     - One of ``'converged'``, ``'max_iter'``, ``'failed'``, ``'partial'``.
+     - One of ``'converged'``, ``'max_iter'``, ``'failed'``, ``'partial'``,
+       ``'non_finite_gradient'``, ``'line_search_stalled'``, ``'unknown'``.
    * - ``iterations``
      - ``int``
      - Number of NLSQ iterations used.
@@ -56,29 +60,36 @@ The homodyne path of :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
      - Captured CPU / device metadata; useful for benchmarking.
    * - ``recovery_actions``
      - ``list[str]``
-     - Diagnostic trail of any fallback paths taken (e.g. CMA-ES escape).
+     - Short tags for the route or retries taken.
    * - ``quality_flag``
      - ``str``
      - One of ``'good'``, ``'marginal'``, ``'poor'``, ``'unknown'`` — set by the result builder.
    * - ``streaming_diagnostics``
      - ``dict[str, Any] | None``
-     - Per-shard metadata when the HYBRID_STREAMING strategy was used.
+     - Streaming-route metadata, else ``None``.
    * - ``stratification_diagnostics``
      - ``StratificationDiagnostics | None``
      - Per-angle stratification metadata.
    * - ``nlsq_diagnostics``
      - ``dict[str, Any] | None``
-     - NLSQ-level diagnostics (iteration counts, Jacobian rank).
+     - Per-angle mode, active-layer and covariance flags.
    * - ``sigma_is_default``
      - ``bool``
      - ``True`` when the residual weights fell back to the default σ.
+   * - ``n_physics``
+     - ``int | None``
+     - Length of the trailing physics block when the route records it
+       (heterodyne routes); ``None`` otherwise.
 
-Two convenience properties are exposed:
+Convenience properties:
 
 .. code-block:: python
 
-   result.success    # bool — True if convergence_status == 'converged'
-   result.message    # str  — human-readable status summary
+   result.success             # bool — True if convergence_status == 'converged'
+   result.message             # str  — human-readable status summary
+   result.physics_parameters  # trailing physics block (needs n_physics)
+   result.scaling_parameters  # leading scaling block (needs n_physics)
+   result.global_escape       # nlsq_diagnostics['global_escape'] or None
 
 Fallback markers
 ----------------

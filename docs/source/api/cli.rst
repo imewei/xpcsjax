@@ -25,9 +25,9 @@ that skips optimisation.
 
 The package-level ``xpcsjax/__init__.py`` configures ``JAX_ENABLE_X64``,
 ``XLA_FLAGS``, and ``NLSQ_SKIP_GPU_CHECK`` *before* the first JAX import.
-:func:`~xpcsjax.cli.main.main` does **not** duplicate that setup, but it does
-honour ``--threads`` / ``--no-jit`` by injecting them into ``XLA_FLAGS``
-ahead of the package-level JAX import.
+:func:`~xpcsjax.cli.main.main` does **not** duplicate that setup. Before JAX
+loads, ``--threads`` sets ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS`` and the
+Eigen XLA flag, and ``--no-jit`` sets ``JAX_DISABLE_JIT``.
 
 Argument parsing
 ----------------
@@ -94,10 +94,11 @@ XLA configuration helper
 ------------------------
 
 ``xpcsjax.cli.xla_config`` is dual-use. Imported as a library
-(``from xpcsjax.cli.xla_config import configure_xla``) *before* the first
-``import xpcsjax``, it overrides the XLA defaults the package would otherwise
-set — JAX reads ``XLA_FLAGS`` exactly once at backend init, so ordering
-matters. Run as the ``xpcsjax-config-xla`` console script, it is informational
+(``from xpcsjax.cli.xla_config import configure_xla``) and called *before* the
+first JAX import, it overrides the XLA defaults the package set. Importing it
+runs ``xpcsjax/__init__.py``, which only sets environment variables and does
+not import JAX; JAX reads ``XLA_FLAGS`` exactly once at backend init, so the
+call must come before anything imports JAX. Run as the ``xpcsjax-config-xla`` console script, it is informational
 (JAX is already initialised by then).
 
 .. autofunction:: xpcsjax.cli.xla_config.configure_xla

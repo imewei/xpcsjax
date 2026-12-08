@@ -41,12 +41,12 @@ Subpackage layout
        anti-degeneracy controller, CMA-ES wrapper, multistart, result
        builder.
    * - :mod:`xpcsjax.device`
-     - JAX device discovery, CPU-only enforcement for v0.1,
-       diagnostics for ``device_info`` on
-       :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`.
+     - CPU detection and HPC thread/NUMA configuration
+       (``detect_cpu_info``, ``configure_cpu_hpc``). CPU-only is
+       enforced in :mod:`xpcsjax` through ``JAX_PLATFORMS=cpu``.
    * - :mod:`xpcsjax.io`
-     - File-format adapters (NPZ, HDF5) sitting upstream of
-       :mod:`xpcsjax.data`.
+     - Result serialization: NLSQ NPZ/JSON writers and JSON-safe
+       helpers, downstream of the fit.
    * - :mod:`xpcsjax.utils`
      - Structured logging, small numeric helpers, no domain logic.
 
@@ -94,10 +94,9 @@ but packs its per-angle detail into the single returned
       │     ├─ OUT_OF_CORE       (chunk-wise J^T J accumulation)
       │     └─ HYBRID_STREAMING  (L-BFGS warmup + streaming GN)
       │
-      ├─► AntiDegeneracyController            (PerAngleScalingPlan, Hierarchical,
-      │                                        AdaptiveRegularizer,
-      │                                        GradientCollapseMonitor,
-      │                                        ShearSensitivityWeighting)
+      ├─► Anti-degeneracy layers L1-L5        (AntiDegeneracyController on the
+      │                                        CMA-ES and stratified-LS paths,
+      │                                        inline elsewhere)
       │
       ├─► CMAESWrapper                        (config-gated: cmaes.enable +
       │                                        bounds scale-ratio >= threshold;
@@ -114,7 +113,7 @@ Each block has a dedicated advanced page:
 - :doc:`lazy_api` for the public-symbol lazy resolution.
 - :doc:`memory_routing` for ``select_nlsq_strategy``.
 - :doc:`anti_degeneracy` for the controller layers.
-- :doc:`cma_es_escape` for the global-search fallback.
+- :doc:`cma_es_escape` for the global search.
 
 NLSQ engine split
 -----------------
@@ -160,8 +159,7 @@ The graphify knowledge graph
 ----------------------------
 
 A graphify-generated knowledge graph lives at ``graphify-out/`` in the
-repository root. ``GRAPH_REPORT.md`` lists the community hubs (e.g.
-"Performance Engine", "Config Manager", "Heterodyne Model"); the
+repository root. ``GRAPH_REPORT.md`` lists the community hubs; the
 wiki under ``graphify-out/wiki/`` provides per-symbol pages with the
 extracted and inferred edges. For cross-module navigation prefer
 ``graphify query``, ``graphify path``, or ``graphify explain`` over

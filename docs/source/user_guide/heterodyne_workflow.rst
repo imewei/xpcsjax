@@ -61,28 +61,20 @@ The two-component (``two_component``) and heterodyne
 fourteen physics parameters in total, conceptually grouped as:
 
 * **Component 1 dynamics.** Three parameters describing the first
-  diffusion process (``D0_1``, ``alpha_1``, ``D_offset_1`` or their
-  registry equivalents).
+  diffusion process (``D0_ref``, ``alpha_ref``, ``D_offset_ref``).
 * **Component 2 dynamics.** Three parameters describing the second
   process.
-* **Coupling and amplitude.** Parameters controlling the relative
-  weight of the two components and any cross-coupling required by the
-  experimental geometry.
-* **Reference-beam terms.** Parameters that arise from the heterodyne
-  reference field (zero in the strict homodyne limit).
-* **Per-angle scaling.** Two scaling parameters (typically
-  ``contrast`` and ``offset``) that, before reparameterisation, would
-  exist independently at every phi angle.
+* **Relative velocity.** ``v0``, ``v_beta``, ``v_offset``.
+* **Sample fraction.** ``f0``, ``f1``, ``f2``, ``f3``.
+* **Flow angle.** ``phi0_het``.
 
-The fourteen-count covers everything except the per-angle scaling,
-which is handled separately by the per-angle reparameterisation layer.
+The two scaling parameters (``contrast`` and ``offset``) are not among the
+fourteen; the per-angle reparameterisation layer handles them.
 
 The authoritative ordering for the fourteen physics parameters lives
-in the parameter registry under :mod:`xpcsjax.config.parameter_registry`
-and is accessible through
-:meth:`xpcsjax.config.ConfigManager.get_active_parameters`. Always derive your
-``initial_parameters.values`` length from that list rather than
-hard-coding ``14`` or ``16``.
+in the parameter registry under :mod:`xpcsjax.config.parameter_registry`.
+``initial_parameters.values`` has one entry per name in
+``initial_parameters.parameter_names``.
 
 ``fixed_parameters`` and ``active_parameters`` (see
 :ref:`fixed_active_parameters`) work the same way here to freeze one of
@@ -175,12 +167,15 @@ A starter heterodyne YAML:
    analysis_mode: two_component
 
    experimental_data:
+     data_folder_path: ./
      data_file_name: heterodyne_dataset.h5
 
    analyzer_parameters:
      dt: 0.05
      start_frame: 1
      end_frame: 1500
+     frame_step: 1
+     time_unit: seconds
      scattering:
        wavevector_q: 0.015
      geometry:
@@ -206,7 +201,7 @@ A starter heterodyne YAML:
        - f3
        - phi0_het
 
-     values: [1.0e4, 0.0, 0.0, 1.0e4, 0.0, 0.0, 1.0e3, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
+     values: [1.0e+4, 0.0, 0.0, 1.0e+4, 0.0, 0.0, 1.0e+3, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
 
      # per-angle contrast/offset are configured separately, not appended here
      per_angle_scaling:
@@ -218,7 +213,7 @@ A starter heterodyne YAML:
        # one {name, min, max} entry per parameter above; see
        # xpcsjax/config/templates/xpcsjax_two_component.yaml for the full
        # registry-matched set
-       - {name: D0_sample, min: 1.0e1, max: 1.0e6}
+       - {name: D0_sample, min: 1.0e+1, max: 1.0e+6}
        - {name: alpha_sample, min: -2.0, max: 2.0}
        # ...
 
@@ -252,7 +247,9 @@ When to dig into per-stratum results
 A heterodyne fit is healthy when the joint ``quality_flag`` is
 ``"good"`` (or ``"marginal"``), ``convergence_status == "converged"``,
 and the per-angle reduced :math:`\chi^2` (``per_angle_chi2``) values are
-close to unity. Triage by stratum:
+comparable with each other. The loader supplies no per-point uncertainties, so
+the absolute value depends on the noise level and need not be near 1. Triage by
+stratum:
 
 * If only a handful of strata have a high reduced :math:`\chi^2`,
   suspect the underlying data quality at those phi angles (beam-stop,
@@ -260,8 +257,8 @@ close to unity. Triage by stratum:
 * If most strata fit poorly, the configuration itself is likely
   mis-specified — check bounds, initial values, and the active
   parameter list (see :doc:`/user_guide/analysis_modes`).
-* If every stratum's reduced :math:`\chi^2` is uniformly far from
-  unity, the model family is probably wrong for the data — consider
+* If every stratum is uniformly high and the residuals are
+  structured, the model family is probably wrong for the data — consider
   whether ``two_component`` is the appropriate analysis mode in the
   first place.
 
@@ -281,16 +278,15 @@ to keep the schema unified with homodyne:
        max_iterations: 2000
        tolerance: 1.0e-8
        multi_start:
+         enable: true
          n_starts: 8
        anti_degeneracy:
          enable: true
          per_angle_mode: auto
 
-Any keys not understood by the heterodyne adapter are forwarded
-verbatim to the underlying NLSQ solver. The strategy router (see
-:doc:`/user_guide/nlsq_fitting`) makes its decision on a per-stratum
-basis, so a single fit can mix in-memory and stratified-LS strategies
-across phi-angle groups.
+Unrecognised ``optimization.nlsq`` keys are ignored with a warning. The
+execution strategy (see :doc:`/user_guide/nlsq_fitting`) is chosen once per fit
+from the total number of data points.
 
 Tying reference and sample parameters together
 -----------------------------------------------
@@ -307,8 +303,8 @@ diffusion coefficient:
    analysis_mode: two_component
 
    initial_parameters:
-     values: [...]  # D0_ref's own entry is still required but is
-                     # overwritten by the tie at load time
+     parameter_names: [D0_ref, D0_sample]
+     values: [1.0e+4, 1.0e+4]  # D0_ref's entry is overwritten by the tie
      tied_parameters:
        D0_ref: D0_sample
 
