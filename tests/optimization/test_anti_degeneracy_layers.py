@@ -285,39 +285,29 @@ class TestExecuteLayersFlag:
             )
 
     def test_templates_expose_expected_execute_layers(self) -> None:
-        """All FOUR YAML templates parse and expose the intended ``execute_layers``.
+        """Only the modes that read ``execute_layers`` ship it.
 
-        The flow-bearing modes (``laminar_flow``, ``two_component``) enable the
-        L2 hierarchical (+L3 regularization) anti-degeneracy escape on the
-        ≥1M stratified-LS path (keep-better guarded), so they ship
-        ``execute_layers: true``. The static modes have no flow direction /
-        shear term and keep the escape off (``execute_layers: false``). The
-        dataclass / ``from_dict`` default stays ``False`` (asserted separately);
-        the templates set explicit per-mode overrides.
+        ``laminar_flow`` and ``two_component`` enable the L2 hierarchical (+L3
+        regularization) escape on the >= 1M stratified-LS path (keep-better
+        guarded). Static fits read neither this key nor ``per_angle_mode``, so
+        their templates carry neither. The dataclass / ``from_dict`` default
+        stays ``False`` (asserted separately).
         """
         import pathlib
 
         import yaml
 
         templates_dir = pathlib.Path(__file__).parents[2] / "xpcsjax" / "config" / "templates"
-        expected_execute_layers = {
-            "xpcsjax_laminar_flow.yaml": True,
-            "xpcsjax_two_component.yaml": True,
-            "xpcsjax_static_anisotropic.yaml": False,
-            "xpcsjax_static_isotropic.yaml": False,
-        }
-        for template_name, expected in expected_execute_layers.items():
-            path = templates_dir / template_name
-            assert path.exists(), f"Template not found: {path}"
+
+        def _ad_block(mode: str) -> dict:
+            path = templates_dir / f"xpcsjax_{mode}.yaml"
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
-            ad_block = data.get("optimization", {}).get("nlsq", {}).get("anti_degeneracy", {})
-            assert "execute_layers" in ad_block, (
-                f"{template_name}: 'execute_layers' key missing from anti_degeneracy block"
-            )
-            assert ad_block["execute_layers"] is expected, (
-                f"{template_name}: execute_layers must be {expected!r}, "
-                f"got {ad_block['execute_layers']!r}"
-            )
+            return data["optimization"]["nlsq"]["anti_degeneracy"]
+
+        for mode in ("laminar_flow", "two_component"):
+            assert _ad_block(mode)["execute_layers"] is True, mode
+        for mode in ("static_anisotropic", "static_isotropic"):
+            assert not {"execute_layers", "per_angle_mode"} & set(_ad_block(mode)), mode
 
 
 class TestExecuteLayersNLSQConfigHomodyne:

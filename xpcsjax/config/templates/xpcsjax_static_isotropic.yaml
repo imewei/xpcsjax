@@ -1,639 +1,502 @@
-# =============================================================================
-# xpcsjax — STATIC ISOTROPIC TEMPLATE
-# =============================================================================
-# Three-parameter anomalous-diffusion model, same kernel as static_anisotropic.
-# Use this template when you expect no preferred orientation, so a narrow phi
-# window is enough. The model does not enforce angle invariance: both static
-# modes evaluate the same kernel at every kept angle. The default phi filter
-# below keeps the window [-10, 10] degrees, usually one or a few angles. The
-# mode pins per_angle_mode "individual", so every kept angle gets its own
-# (contrast, offset) pair, exactly as in static_anisotropic.
-#
-# Physics model — identical to static_anisotropic:
-#   D(t) = D0 · t^alpha + D_offset
-#   c2(t1, t2) = offset + contrast · |g1|^2     [one (contrast, offset) pair per angle]
-#
-# WHEN TO USE STATIC_ISOTROPIC vs STATIC_ANISOTROPIC:
-# ┌────────────────────────────────────────────────────┬──────────────────────┐
-# │ Situation                                          │ Pick                 │
-# ├────────────────────────────────────────────────────┼──────────────────────┤
-# │ Sample known isotropic, single q-ring              │ static_isotropic     │
-# │ Only a narrow window of phi angles is needed       │ static_isotropic     │
-# │ Detector geometry imposes per-angle contrast       │ static_anisotropic   │
-# │ Sample has preferred orientation                   │ static_anisotropic   │
-# │ Not sure                                           │ static_anisotropic   │
-# └────────────────────────────────────────────────────┴──────────────────────┘
-# Total parameter count:
-#   both modes: 3 physical + 2·N_phi scaling, N_phi = number of angles kept
-#   by phi_filtering (the two templates ship different default filters)
-# =============================================================================
+# xpcsjax: static_isotropic (sample at rest, narrow phi window).
+# Same model as static_anisotropic: c2 = offset + contrast * |g1|^2 per angle.
+# Fill every analyzer_parameters value, the data location and initial_parameters.values.
 
-# -----------------------------------------------------------------------------
-# METADATA
-# -----------------------------------------------------------------------------
+# File information.
 metadata:
+  # Template version; leave as is.
   config_version: "0.1.8"
-  description: "xpcsjax static isotropic — 3-param diffusion, narrow default phi window"
-  parameter_count: 3
-  physics_model: "D(t) = D0 · t^alpha + D_offset"
-  template_type: "production_ready"
-  complexity: "minimal"
-  generated_at: null
-  generated_by: null
 
-# -----------------------------------------------------------------------------
-# ANALYSIS MODE
-# -----------------------------------------------------------------------------
-# Canonical: "static_isotropic". "isotropic" is normalized by the
-# manager to this canonical form.
+# Model to fit; keep it matched to this template.
 analysis_mode: "static_isotropic"
 
-# -----------------------------------------------------------------------------
-# ANALYZER PARAMETERS — describe the experimental run
-# -----------------------------------------------------------------------------
-# Every value below is required and comes only from this file; a blank value makes
-# a fit fail and name the key. stator_rotor_gap is a laminar_flow setting only.
+# Instrument settings: all required, none has a default.
 analyzer_parameters:
-  dt: null                      # Time step between frames [seconds]. MUST be > 0.
-                                # Wrong dt → wrong D0 (D0 scales with dt).
-  start_frame: null             # First frame to analyze, 1-INDEXED. MUST be >= 1.
-                                # Use > 1 to skip beam-on transients.
-  end_frame: null               # Last frame, INCLUSIVE. MUST be > start_frame and > 0.
-                                # ⚠ -1 sentinel is REJECTED; resolve to absolute first.
-  frame_step: null              # Stride between frames. MUST be 1 (every frame).
-  time_unit: null               # MUST be "seconds" — internal math assumes SI seconds.
+  # Time between frames [s], > 0.
+  dt: null
+  # First frame used, counting from 1.
+  start_frame: null
+  # Last frame used (inclusive), > start_frame; -1 is not accepted.
+  end_frame: null
+  # Must be 1 (every frame).
+  frame_step: null
+  # Must be "seconds".
+  time_unit: null
 
+  # Scattering geometry.
   scattering:
-    wavevector_q: null          # Wave-vector magnitude [Å⁻¹]. MUST be > 0.
-                                # q = 4π/λ · sin(θ/2). Wrong q → wrong D0 (q² scaling).
+    # Magnitude of the scattering vector q [1/Å], > 0.
+    wavevector_q: null
 
-# -----------------------------------------------------------------------------
-# ANALYSIS SETTINGS
-# -----------------------------------------------------------------------------
-analysis_settings:
-  model_description:
-    type: "static_isotropic"
-    parameters: ["D0", "alpha", "D_offset"]
-    physics: "Anomalous diffusion D(t) = D0·t^alpha + D_offset (angle-invariant)"
-    per_angle_scaling: false
-
-# -----------------------------------------------------------------------------
-# EXPERIMENTAL DATA — where to find the c2 data and the phi-angle list
-# -----------------------------------------------------------------------------
-# Two equivalent formats:
-#   Modern: file_path  |  Legacy: data_folder_path + data_file_name
+# Input data; relative paths start from the folder of this file.
 experimental_data:
-  file_path: null                    # Modern: full path to data file.
-                                     # null = use legacy fields below.
-  data_folder_path: "./data/"        # Legacy: directory containing data file.
-  data_file_name: "sample.hdf"       # Legacy: file basename.
-                                     # Extension drives loader path:
-                                     # .h5/.hdf/.hdf5/.nexus → HDF5 reader
-                                     # .npz                  → cache-direct
-  phi_angles_path: "./data/"         # Directory of phi-angles file.
-  phi_angles_file: "phi_list.txt"    # Plain-text phi angles, one per line, DEGREES.
-
-  # cache_file_path: "/path/to/cache" # Optional DIRECTORY for the npz caches.
-                                     # Default: the data folder. MUST be writeable.
-  use_caching: true                  # true = use cache (RECOMMENDED for repeated fits).
+  # Full path to the data file; null = use the folder and name below.
+  file_path: null
+  # Folder of the data file.
+  data_folder_path: "./data/"
+  # Data file name (.h5, .hdf, .hdf5, .nexus or .npz).
+  data_file_name: "sample.hdf"
+  # Folder where the phi angles found in the data are written.
+  phi_angles_path: "./data/"
+  # Folder for the cache; default: the data folder.
+  # cache_file_path: "/path/to/cache"
+  # Reuse a saved copy of the loaded c2 data.
+  use_caching: true
+  # Cache name; may use ${start_frame}, ${end_frame}, ${wavevector_q}.
   cache_filename_template: "cached_c2_frames_${start_frame}_${end_frame}.npz"
-                                     # supports ${start_frame}/${end_frame} substitution
-  cache_compression: true            # true = gzip cache (smaller, slightly slower).
+  # Compress the cache file.
+  cache_compression: true
+  # Label saved with results (aps_old | aps_u); the format is auto-detected.
+  data_type: "aps_old"
 
-  # ⚠ data_type / file_format / exchange_key below are
-  # INFORMATIONAL ONLY — NOT CONSULTED by the loader.
-  # See the static_anisotropic template for the full explanation.
-  data_type: "aps_old"               # NOT CONSULTED. Auto-detected by loader as
-                                     # "aps_old" | "aps_u" | "unknown" from HDF5 structure.
-  file_format: "hdf5"                # NOT CONSULTED. Loader routes by FILE EXTENSION:
-                                     # .npz → cache | .h5/.hdf/.hdf5/.nexus → HDF5
-  exchange_key: "exchange"           # NOT CONSULTED. APS-old reader hardcodes
-                                     # "exchange/C2T_all"; this value is ignored.
-
-# -----------------------------------------------------------------------------
-# PHI FILTERING — angle subset selection
-# -----------------------------------------------------------------------------
-# For an isotropic sample a narrow window (or all angles) is enough. Each kept angle still gets its own contrast/offset pair
-# (per_angle_mode "individual").
+# Which phi angles are fitted [degrees].
 phi_filtering:
-  enabled: true                          # true = filter angles per target_ranges
-                                         # false = pass all angles through
-  target_ranges:                         # DEGREES; angles inside any range are
-                                         # kept (exact edges, no slack). An empty
-                                         # or non-matching list keeps all angles
-                                         # with a warning.
+  # false = fit all angles.
+  enabled: true
+  # Angles inside any range are kept (min > max wraps through ±180).
+  # If no angle matches, all are kept.
+  target_ranges:
     - min_angle: -10.0
       max_angle:  10.0
-      description: "Narrow angle window for an isotropic sample"
-  fallback_to_all_angles: true           # not consulted by the angle filter that
-                                         # selects the fit angles (it always keeps
-                                         # all angles when nothing matches)
-  algorithm: "range_based"               # only "range_based" is supported
-  tolerance: 5.0                         # not consulted by that angle filter either:
-                                         # range edges are exact
 
-# -----------------------------------------------------------------------------
-# INITIAL PARAMETERS
-# -----------------------------------------------------------------------------
-# per_angle_scaling holds *scalar* contrast/offset for isotropic mode
-# (broadcast to all selected angles).
+# Starting point, and which parameters are fitted.
 initial_parameters:
+  # Order of the entries in values.
   parameter_names:
     - D0
     - alpha
     - D_offset
-
+  # One number per name; null = built-in starting values.
+  # Example: [1000.0, 0.0, 10.0]
   values: null
-  # Example: [1000.0, -1.2, 0.0]   (subdiffusion is common in equilibrium)
 
+  # Optional starting contrast and offset.
   per_angle_scaling:
-    contrast: null   # null = quantile init, or a single float (broadcast)
-    offset:   null   # null = quantile init, or a single float (broadcast)
-
-  units:
-    - "Å²/s"
-    - "dimensionless"
-    - "Å²/s"
-
+    # null, or a list with one value per phi angle (give offset too).
+    contrast: null
+    # null, or a list with one value per phi angle (give contrast too).
+    offset:   null
+  # null = fit all; or a list of the names to fit.
   active_parameters: null
+  # Physics parameters held at a value, e.g. {D_offset: 0.0}; null = none.
   fixed_parameters: null
 
-# -----------------------------------------------------------------------------
-# PARAMETER SPACE — bounds match the xpcsjax registry
-# -----------------------------------------------------------------------------
-# NLSQ uses min/max as BOX CONSTRAINTS. `unit:` is informational only,
-# emitted in result reports. (A `type:` prior-distribution field, meaningful
-# only for Bayesian sampling which is out of scope for this package, was
-# removed — nothing in xpcsjax ever read it.)
+# Fit bounds; equal min and max holds a physics parameter fixed.
 parameter_space:
-  model: "static_isotropic"
-
+  # Lower (min) and upper (max) limit of each parameter.
   bounds:
+    # Speckle contrast (dimensionless): amplitude of the c2 decay.
     - name: contrast
-      min: 0.0                # physical lower bound (no contrast → no signal)
-      max: 1.0                # physical upper bound (fully coherent)
-      unit: "dimensionless"
-      # Tighten to [0.01, 0.3] if you have a coherence-fraction estimate.
-
+      min: 0.0
+      max: 1.0
+    # Baseline of c2 at long lag (dimensionless, near 1).
     - name: offset
-      min: 0.5                # baseline should be ~1.0; <0.5 is rare
-      max: 1.5                # >1.5 suggests normalization issue
-      unit: "dimensionless"
-      # Tighten to [0.95, 1.05] if normalization is validated.
-
+      min: 0.5
+      max: 1.5
+    # Transport rate J(t) = D0*t^alpha + D_offset [Å²/s, t in s].
+    # g1 = exp(-q²/2 * integral of J); free Brownian motion has J = 2 x diffusivity.
     - name: D0
-      min: 100.0              # ~µm particles, slow Brownian
-      max: 100000.0           # ~10 nm particles, fast Brownian
-      unit: "Å²/s"
-      # Tighten to [500, 5000] if particle size known to within 2×.
-
+      min: 100.0
+      max: 100000.0
+    # Time exponent of J: 0 normal diffusion, < 0 subdiffusion, > 0 superdiffusion.
     - name: alpha
-      min: -2.0               # strong subdiffusion (jammed, glassy)
-      max:  2.0               # strong superdiffusion (active, ballistic)
-      unit: "dimensionless"
-      # α=1 normal | α<1 sub | α>1 super | α=0 constant J(t)=D0
-
+      min: -2.0
+      max:  2.0
+    # Constant part of J [Å²/s].
     - name: D_offset
-      min: -100000.0          # negative rare; usually indicates arrested dynamics
-      max:  100000.0          # symmetric for safety
-      unit: "Å²/s"
-      # Most fits give D_offset ≈ 0; tighten to [-1000, 1000] for well-behaved
-      # samples or freeze via fixed_parameters: {"D_offset": 0.0}.
+      min: -100000.0
+      max:  100000.0
 
-# -----------------------------------------------------------------------------
-# OPTIMIZATION (NLSQ-only)
-# -----------------------------------------------------------------------------
-# Strategy selection is AUTOMATIC based on dataset size + available memory:
-#   < 1M points     → STANDARD          (direct curve_fit)
-#   1M–10M          → LARGE             (optimized curve_fit_large)
-#   10M–100M        → CHUNKED           (memory-bounded chunks)
-#   > 100M          → HYBRID_STREAMING  (checkpoint/resume, fault tolerant)
-#
-# Loss function selection guide:
-#   "linear"    Clean, well-characterized data    (fastest)
-#   "soft_l1"   Typical XPCS data                 (RECOMMENDED default) ⭐
-#   "huber"     Few outliers                      (quadratic + linear hybrid)
-#   "cauchy"    Severe outlier contamination      (heavy-tail robust)
-#   "arctan"    Extreme outliers                  (bounded, very robust)
-#
-# For static_isotropic, parameters are well-scaled (3 params spanning
-# ~10⁰–10³), so x_scale="jac" (automatic) is sufficient. See the static
-# anisotropic / laminar_flow templates for x_scale_map guidance.
+# Fit settings.
 optimization:
-  method: "nlsq"
+  # Iteration limit of the out-of-core solver (very large data only).
+  max_iterations: 50
 
+  # Least-squares solver.
   nlsq:
-    workflow: "auto"              # informational only — xpcsjax routes itself
-    goal: "quality"               # "quality" | "robust" | "fast" | "memory_efficient"
-
-    # Memory routing — fraction of available RAM
-    memory_fraction: 0.75         # use 75% of available RAM
-
-    # Convergence — default 1e-8 is right for production
+    # Share of available RAM used to choose the solver (0.10-0.90, split between concurrent fits).
+    # The NLSQ_MEMORY_FRACTION environment variable overrides it.
+    memory_fraction: 0.75
+    # true = request streaming within the large stratified-fit route.
+    use_streaming: false
+    # Limit on model evaluations per solve (out-of-core uses optimization.max_iterations).
     max_iterations: 10000
-    tolerance: 1.0e-8             # ftol
+    # Stop when the relative cost change is below this.
+    tolerance: 1.0e-8
+    # ftol: 1.0e-8   # overrides tolerance (not in one-angle-at-a-time solves)
+    # Stop when the relative parameter step is below this.
+    # Not used by one-angle-at-a-time solves.
     xtol: 1.0e-8
+    # Stop when the gradient is below this.
+    # Not used by one-angle-at-a-time or out-of-core solves.
     gtol: 1.0e-8
+    # Multiplier on numeric parameter scales; leaves automatic scaling alone.
     trust_region_scale: 1.0
-    verbose: false
-
-    # soft_l1 is the recommended default for XPCS data — see table above
+    # Residual weighting: linear | soft_l1 | huber | cauchy | arctan.
+    # soft_l1 tolerates outliers; linear is plain least squares.
     loss: "soft_l1"
-
-    # Parameter scaling — "jac" is fine for 3 well-scaled params
+    # "jac" (automatic) or a list with one scale per fitted value.
     x_scale: "jac"
+    # Scales by name, {name: scale}; null = none.
     x_scale_map: null
 
+    # Console progress.
     progress:
-      enable: true                # true = tqdm progress bar; false = silent
-      verbose: 1                  # 0 = silent | 1 = milestones (default) | 2 = per-iter
-      log_interval: 10            # log every N iterations (with verbose >= 2)
-
-    # Diagnostics OFF by default — turn on when investigating "stuck" parameters
-    # (see the static_anisotropic template for x_scale_map).
-    diagnostics:
-      enabled: false              # true = compute diagnostics during fitting
-      sample_size: 2048           # # of points for Jacobian column norms. CONSTRAINT: > 0
-      check_gradients: true       # accepted but not read by the fit
-      log_jacobian_norms: false   # accepted but not read by the fit
-
-    # -----------------------------------------------------------------------
-    # ANTI-DEGENERACY — isotropic mode
-    # -----------------------------------------------------------------------
-    # Static modes (isotropic / anisotropic) have no flow direction, so the
-    # laminar "auto -> averaged" scaling compression is a no-op for them. The
-    # blessed invariant is "static keeps individual": every fit path pins a
-    # static fit to the dense per-angle layout, so its optimized parameter count
-    # — and its DOF / reduced-chi2 — is n_physics + 2*n_phi regardless of this
-    # token or dataset size (enforced by resolve_per_angle_mode_static_pinned).
-    # The prior "constant" token here was INERT on the optimizer path and only
-    # mis-sized reduced-chi2 DOF. Letting isotropic honor "constant" (one shared
-    # (contrast, offset) across angles) is the "static unification" deferred to
-    # spec §9; pin "individual" until it lands so config intent matches behavior.
-    #
-    # Parameter count (isotropic, any n_phi):
-    #   individual:  3 + 2*n_phi params  (3 physical + per-angle contrast/offset)
-    #
-    # L5 shear_weighting is hard-gated to laminar_flow ONLY (see _LAYER_GATES in
-    # anti_degeneracy_controller.py) — blocked for static modes, no flow/shear.
-    anti_degeneracy:
+      # Progress bar on large-data solves.
       enable: true
-      # OPT-IN L2/L3 anti-degeneracy ESCAPE on the >=1M stratified-LS path (fires
-      # only for the L2-applicable per-angle mode: individual).
-      #   false (default) = single baseline solve; byte-identical to the
-      #                     pre-escape path (the rtol=1e-10 homodyne-equivalence
-      #                     oracle runs here).
-      #   true            = after the baseline solve, run the L2 hierarchical
-      #                     (+ L3) escape and KEEP it only if it beats the
-      #                     baseline (keep-better guard -> result is never worse).
-      # COST: the escape is EXPENSIVE -- ~3-5x the baseline fit wall-time
-      # (multi-minute at >=1M points; measured ~3.5x on C044). Enable only for a
-      # genuinely-stuck / degenerate fit; leave OFF by default. For a CHEAPER
-      # escape, lower hierarchical.max_outer_iterations (and inner iterations).
-      execute_layers: false
+      # Solver printout: 0 = silent, 1 = milestones, 2 = every iteration.
+      verbose: 1
 
-      per_angle_mode: "individual"         # PINNED for static (auto/constant deferred, spec §9)
-      constant_scaling_threshold: 3        # unused while pinned to individual; kept for forward-compat
+    # Extra solver diagnostics.
+    diagnostics:
+      # Add solver diagnostics to the result.
+      enabled: false
+      # Number of data points sampled for them.
+      sample_size: 2048
 
+    # Defences against contrast and offset absorbing the physics.
+    anti_degeneracy:
+      # Static modes: only switches L2 in hybrid streaming (false = L2 off).
+      enable: true
+      # Static modes always fit contrast and offset per angle.
+      # L2: alternate physics and scaling solves; acts only in hybrid streaming.
       hierarchical:
+        # Switch L2.
         enable: false
+        # Limit on physics/scaling alternations.
         max_outer_iterations: 5
+        # Convergence tolerance between alternations.
         outer_tolerance: 1.0e-6
+        # Iteration limit of each physics stage.
         physical_max_iterations: 100
+        # Iteration limit of each scaling stage.
         per_angle_max_iterations: 50
-
+      # L3: penalise angle-to-angle spread of contrast and offset.
       regularization:
-        enable: true                       # false switches Layer 3 off
-        mode: "relative"
-        lambda: 1.0
-        target_cv: 0.10
-        target_contribution: 0.10
-        max_cv: 0.20
-        auto_tune_lambda: true
-
-      gradient_monitoring:
+        # false switches L3 off.
         enable: true
+        # With L2: "relative" (CV) | "absolute" (variance) | "auto"; "none" turns L3 off.
+        # Without L2, hybrid streaming adds a variance penalty only where group ranges exist.
+        mode: "relative"
+        # Penalty strength when it is not auto-tuned.
+        lambda: 1.0
+        # Acceptable relative spread (0.1 = 10%), used by auto-tuning.
+        target_cv: 0.10
+        # Auto-tuning: share of the loss given to the penalty.
+        target_contribution: 0.10
+        # Derive lambda from target_contribution and target_cv.
+        auto_tune_lambda: true
+      # L4: warns when physics gradients vanish; never changes the fit.
+      gradient_monitoring:
+        # Switch the monitor.
+        enable: true
+        # Physics/scaling gradient ratio counted as collapsed.
         ratio_threshold: 0.01
+        # Collapsed iterations in a row before warning.
         consecutive_triggers: 5
-        response: "warn"
 
-    # -----------------------------------------------------------------------
-    # CMA-ES — not recommended for isotropic
-    # -----------------------------------------------------------------------
-    # The 3-param isotropic problem is unimodal in practice and well-scaled.
-    # CMA-ES adds population-based exploration overhead with little benefit
-    # for a 3-D parameter space. Toggle on only if the fit is reproducibly
-    # stuck on a bad local minimum (rare for static isotropic).
-    # REQUIRES: pip install "nlsq[evosax]"
+    # CMA-ES global search: slow; use when results depend on the starting values.
     cmaes:
-      enable: false                     # off by default — 3-D isotropic doesn't
-                                        # need CMA-ES. REQUIRES: nlsq[evosax].
-      preset: "cmaes"                   # "cmaes-fast" (50 gen) | "cmaes" (100 gen)
-                                        # | "cmaes-global" (200 gen)
-      max_generations: null             # null = use preset's value; int = override
-      sigma: 0.5                        # initial step (fraction of bound range).
-                                        # CONSTRAINT: (0, 1]
-      sigma_warmstart: 0.05             # reduced sigma when warm-started
-      warmstart_auto_skip: true         # true = skip CMA-ES if warm-start is good
-      warmstart_skip_threshold: 5.0     # skip if warm-start red. χ² < this
-      popsize: null                     # null = adaptive (recommended); int = fixed
-      tol_fun: 1.0e-8                   # function-value tolerance. CONSTRAINT: > 0
-      tol_x: 1.0e-8                     # parameter tolerance. CONSTRAINT: > 0
-      restart_strategy: "bipop"         # "none" | "bipop" (BIPOP-CMA-ES;
-                                        # alternates large/small populations on restart)
-      max_restarts: 5                   # max BIPOP restarts. CONSTRAINT: >= 0
-      memory_limit_gb: 8.0              # memory cap for auto-sizing. CONSTRAINT: > 0
-      auto_select: true                 # true = engage when scale_ratio > scale_threshold
-      scale_threshold: 1000.0           # engagement threshold on scale ratio.
-                                        # CONSTRAINT: > 0
-      normalize: true                   # true = bounds-based [0,1] normalization
-      normalization_epsilon: 1.0e-12    # div-by-zero guard for tiny bound ranges
-      refine_with_nlsq: true            # Phase 2: NLSQ-TRF local polish
-      refinement_ftol: 1.0e-10          # tighter than main NLSQ
+      # Switch the search on.
+      enable: false
+      # "cmaes-fast" (50 generations) | "cmaes" (100) | "cmaes-global" (200).
+      preset: "cmaes"
+      # null = preset value, raised automatically for very unequal parameter ranges.
+      max_generations: null
+      # Random seed; null = a new one each run.
+      seed: null
+      # Run a local fit first and start the search from it.
+      nlsq_warmstart: true
+      # Initial search step as a fraction of the bound range, (0, 1].
+      sigma: 0.5
+      # Step used instead when starting from a local fit.
+      sigma_warmstart: 0.05
+      # Skip the search if the first local fit converged and is already good.
+      warmstart_auto_skip: true
+      # Good means a reduced chi-squared below this.
+      warmstart_skip_threshold: 5.0
+      # Candidates per generation; null = automatic.
+      popsize: null
+      # Stop when the cost spread is below this.
+      tol_fun: 1.0e-8
+      # Stop when the search step is below this.
+      tol_x: 1.0e-8
+      # "bipop" (restarts) | "none". A warm start may turn restarts off.
+      restart_strategy: "bipop"
+      # Limit on restarts.
+      max_restarts: 5
+      # "remove" leaves t1 = t2 points out of the search; "none" keeps them.
+      diagonal_filtering: "remove"
+      # Candidates evaluated at once; null = automatic.
+      population_batch_size: null
+      # Data points per evaluation chunk; null = automatic.
+      # Setting this or population_batch_size turns automatic sizing off.
+      data_chunk_size: null
+      # Memory budget [GB] for automatic sizing.
+      memory_limit_gb: 8.0
+      # Skip the enabled search when the bound-range ratio is below scale_threshold.
+      auto_select: true
+      # Ratio of widest to narrowest bound range that justifies CMA-ES.
+      scale_threshold: 1000.0
+      # Search in bound-normalised coordinates.
+      normalize: true
+      # Guard against division by zero.
+      normalization_epsilon: 1.0e-12
+      # Polish the best point with a local fit.
+      refine_with_nlsq: true
+      # Solver of the polish: "auto" | "standard".
+      refinement_workflow: "auto"
+      # Cost tolerance of the polish.
+      refinement_ftol: 1.0e-10
+      # Step tolerance of the polish.
       refinement_xtol: 1.0e-10
+      # Gradient tolerance of the polish.
       refinement_gtol: 1.0e-10
-      refinement_max_nfev: 500          # max func-evals for refinement. CONSTRAINT: > 0
-      refinement_loss: "linear"         # "linear" | "soft_l1" | "huber" |
-                                        # "cauchy" | "arctan"
+      # Evaluation limit of the polish.
+      refinement_max_nfev: 500
+      # Loss of the polish: linear | soft_l1 | huber | cauchy | arctan.
+      refinement_loss: "linear"
 
-    # -----------------------------------------------------------------------
-    # MULTI-START — usually unnecessary for isotropic
-    # -----------------------------------------------------------------------
-    # The 3-D parameter space is simple enough that a single well-chosen
-    # initial point usually suffices. Enable multi_start with n_starts=5–10
-    # only if you want LHS exploration to confirm uniqueness of the minimum.
-    # DISABLE when cmaes.enable=true — they're redundant.
+    # Local fits from many starting points (CMA-ES takes precedence).
     multi_start:
-      enable: false                       # off by default. Toggle on for LHS scan;
-                                          # disable when cmaes.enable=true.
-      n_starts: 5                         # # of LHS starts. CONSTRAINT: > 0
-                                          # 3-D isotropic — 5-10 is plenty.
-      seed: 42                            # PRNG seed. CHANGE between runs to
-                                          # confirm result isn't seed-dependent.
-      sampling_strategy: "latin_hypercube"  # "latin_hypercube" (recommended) | "random"
-      n_workers: 0                        # 0 = auto (os.cpu_count())
-                                          # 1 = sequential | >1 = explicit. CONSTRAINT: >= 0
-      use_screening: true                 # true = cheap pre-filter pass before refinement
-      screen_keep_fraction: 0.5           # fraction of screened starts to refine.
-                                          # CONSTRAINT: (0, 1]
-      refine_top_k: 3                     # tightly-refine top K. CONSTRAINT: >= 0
-      refinement_ftol: 1.0e-12            # tighter than main NLSQ. CONSTRAINT: > 0
-      degeneracy_threshold: 0.1           # flag starts within (1+threshold)·χ²_best
-                                          # as degenerate. CONSTRAINT: (0, 1)
+      # Switch it on.
+      enable: false
+      # Number of starting points; run time grows with it.
+      n_starts: 5
+      # Seed used to draw them.
+      seed: 42
+      # "latin_hypercube" | "random".
+      sampling_strategy: "latin_hypercube"
+      # Fit processes; 0 = CPU count, capped by the number of starts.
+      # Above 500,000 points the fits run one at a time.
+      n_workers: 0
+      # Screen generated starts by distance from mid-bounds; valid supplied starts are added after.
+      use_screening: true
+      # Fraction of starts kept, (0, 1].
+      screen_keep_fraction: 0.5
+      # Relative chi-squared window for reporting competing solutions.
+      degeneracy_threshold: 0.1
 
-    # -----------------------------------------------------------------------
-    # HYBRID STREAMING — auto-activates for >10M points
-    # -----------------------------------------------------------------------
-    # Four-phase pipeline: normalize → L-BFGS warmup → streaming Gauss-Newton
-    # → denormalize. Memory bounded at ~2 GB regardless of dataset size,
-    # ~10× fewer iterations than direct LM.
-    # The 4-layer warmup defense (below) prevents L-BFGS divergence on
-    # warm-starts from good initial guesses. Leave the defaults — they
-    # have been tuned against real datasets.
+    # Memory-saving solver for large data: L-BFGS warm-up, then Gauss-Newton.
     hybrid_streaming:
-      enable: true                           # auto-fires for >10M points
-      normalize: true                        # Phase 0 — ESSENTIAL for mixed scales
-      normalization_strategy: "auto"         # "auto" | "bounds" | "p0" | "none"
-      # ---- Phase 1: L-BFGS warmup ----
-      warmup_iterations: 200                 # warmup iters before switch check. CONSTRAINT: > 0
-      max_warmup_iterations: 500             # force-switch to GN after this. CONSTRAINT: > 0
-      warmup_learning_rate: 0.001            # L-BFGS line search scale. CONSTRAINT: > 0
-      # ---- Phase 2: Gauss-Newton refinement ----
-      gauss_newton_max_iterations: 100       # CONSTRAINT: > 0
-      gauss_newton_tol: 1.0e-8               # CONSTRAINT: > 0
-      # ---- Streaming settings ----
-      chunk_size: 10000                      # points per J^T J chunk. CONSTRAINT: > 0
-                                             # Tune to 1000-50000 based on RAM headroom.
-      trust_region_initial: 1.0              # initial trust-region radius
-      regularization_factor: 1.0e-10         # Tikhonov reg for J^T J inversion.
-                                             # Bump to 1e-8 if "singular matrix" warnings.
-      # ---- Checkpointing ----
-      enable_checkpoints: true               # true = save mid-run checkpoints
-      checkpoint_frequency: 100              # save every N iters
-      validate_numerics: true                # true = NaN/Inf detection per step
-      verbose: 1                             # 0 = silent | 1 = progress | 2 = debug
-      log_frequency: 1                       # log every N iters
-
-      # 4-layer warmup defense (NLSQ) — keep all 4 enabled.
-      # L1: skip warmup if loss is already small (well-chosen warm-start)
-      # L2: scale learning rate by initial loss quality
-      # L3: abort if cost increases > 5% during warmup
-      # L4: clip per-iteration step to fraction of normalized range
+      # Use this solver when the data are too large for the ordinary fit.
+      enable: true
+      # Scale parameters internally.
+      normalize: true
+      # "auto" | "bounds" | "p0" | "none".
+      normalization_strategy: "auto"
+      # Warm-up iterations before switching may happen.
+      warmup_iterations: 200
+      # Limit on warm-up iterations.
+      max_warmup_iterations: 500
+      # Limit on Gauss-Newton iterations.
+      gauss_newton_max_iterations: 100
+      # Gauss-Newton convergence tolerance.
+      gauss_newton_tol: 1.0e-8
+      # Data points per chunk; larger is faster but uses more memory.
+      chunk_size: 10000
+      # Initial trust-region radius.
+      trust_region_initial: 1.0
+      # Damping of the normal matrix; raise if it is singular.
+      regularization_factor: 1.0e-10
+      # Check for NaN and infinite values.
+      validate_numerics: true
+      # 0 = silent, 1 = progress (values above 1 act like 1).
+      verbose: 1
+      # Optional per-group variance penalty (hybrid streaming without L2). An active L3 sets the
+      # switch and strength itself; custom ranges still apply.
+      # enable_group_variance_regularization: false
+      # group_variance_lambda: 0.01          # penalty strength
+      # group_variance_indices: null         # [start, end) slot ranges; null = no penalty
+      # Iterations between progress lines.
+      log_frequency: 1
+      # Skip the warm-up if the start is already good.
       enable_warm_start_detection: true
+      # Relative loss counted as already good.
       warm_start_threshold: 0.01
+      # Choose the warm-up step size from the starting loss.
       enable_adaptive_warmup_lr: true
-      warmup_lr_refinement: 1.0e-6
-      warmup_lr_careful: 1.0e-5
+      # Guard the warm-up against a rising loss.
       enable_cost_guard: true
+      # Relative loss increase the guard allows (0-1).
       cost_increase_tolerance: 0.05
+      # Limit the size of warm-up steps.
       enable_step_clipping: true
+      # Largest warm-up step (normalised units).
       max_warmup_step_size: 0.1
 
-    # Post-fit quality checks; emit warnings only, never raise.
-    quality_validation:
-      enable: true
-      reduced_chi_squared_threshold: 10.0   # warn if χ²_red > 10
-      warn_on_max_restarts: true            # warn if CMA-ES hit max_restarts
-      warn_on_bounds_hit: true              # warn if a param pinned at bounds
-      warn_on_convergence_failure: true     # warn if optimizer didn't converge
-      bounds_tolerance: 1.0e-9              # distance to bound that counts as "at"
-
-  # Streaming checkpoint/resume — auto-engages for >100M points.
-  streaming:
-    enable_checkpoints: true                # mid-run checkpoints
-    checkpoint_dir: "./checkpoints"         # MUST be writeable
-    checkpoint_frequency: 10                # save every N BATCHES
-    resume_from_checkpoint: true            # true = auto-resume from latest
-    keep_last_checkpoints: 3                # # of recent checkpoints to retain
-    enable_fault_tolerance: true            # true = retry failed batches
-    max_retries_per_batch: 2                # max retries per batch. CONSTRAINT: >= 0
-    min_success_rate: 0.5                   # overall fit fails if rate < this.
-                                            # CONSTRAINT: [0, 1]
-    batch_size: null                        # null = auto from memory; int = explicit
-    adaptive_batching: true                 # true = dynamically size batches
-
-  # Angle-stratified chunking — fixes per-angle scaling on large datasets.
+  # Chunking that keeps every phi angle in each chunk.
   stratification:
-    enabled: "auto"                         # "auto" (RECOMMENDED) | true | false
-    target_chunk_size: 100000               # target points per chunk. CONSTRAINT: > 0
-    max_imbalance_ratio: 5.0                # fall back to sequential above this.
-                                            # CONSTRAINT: > 0
-    force_sequential_fallback: false        # true = skip stratification entirely
-    check_memory_safety: true               # true = warn if peak > 70% of RAM
-    use_index_based: false                  # true = zero-copy mode (~1% overhead)
-    collect_diagnostics: false              # true = collect timing + balance stats
-    log_diagnostics: false                  # requires collect_diagnostics=true
+    # "auto" | true (force) | false.
+    enabled: "auto"
+    # Target data points per chunk.
+    target_chunk_size: 100000
+    # Largest/smallest input-row count per angle; above this, try separate angle fits.
+    max_imbalance_ratio: 5.0
+    # true = fit each angle separately (only while stratification is enabled).
+    force_sequential_fallback: false
+    # Warn when chunking would need much of the free RAM.
+    check_memory_safety: true
+    # Chunk by index instead of copying data (saves memory).
+    use_index_based: false
+    # Record chunk balance statistics.
+    collect_diagnostics: false
+    # Print them (needs collect_diagnostics).
+    log_diagnostics: false
 
-  # Sequential per-angle solves — fallback when stratification fails.
+  # One-angle-at-a-time solves, used when chunking cannot be applied.
   sequential:
-    min_success_rate: 0.5                   # fit fails if angle success < this
-                                            # CONSTRAINT: [0, 1]
-    weighting: "inverse_variance"           # "inverse_variance" — optimal (default)
-                                            # "uniform"          — equal weights
-                                            # "n_points"         — weight by #points
+    # Fraction of angles that must converge (0-1).
+    min_success_rate: 0.5
+    # How angle results are combined: "inverse_variance" | "uniform" | "n_points".
+    weighting: "inverse_variance"
 
-  # Recovery: retry with progressively conservative settings on failure.
-  recovery:
-    enable: true
-    max_attempts: 3                         # # of retry attempts. CONSTRAINT: >= 0
-    lr_decay: 0.5                           # halve LR on each retry
-    lambda_growth: 2.0                      # double regularization on each retry
-    trust_decay: 0.5                        # halve trust region on each retry
-    log_retries: true
-
-  # Optimizer-layer angle filter — distinct from top-level phi_filtering.
-  # Usually leave off; top-level phi_filtering is the primary filter.
-  angle_filtering:
-    enabled: false
-    target_angle_ranges: []                 # list of {min_angle, max_angle} dicts
-
-# -----------------------------------------------------------------------------
-# NOISE ESTIMATION — Bayesian sub-tooling, disabled by default
-# -----------------------------------------------------------------------------
-noise_estimation:
-  enabled: false
-  model: "global"               # isotropic → "global" is the natural choice
-
-# -----------------------------------------------------------------------------
-# PERFORMANCE — CPU-only (no GPU; NLSQ_SKIP_GPU_CHECK=1 is set)
-# -----------------------------------------------------------------------------
+# Runtime.
 performance:
-  strategy_override: null      # null = auto-select (RECOMMENDED)
-                               # "standard"  — small  (<1M points)
-                               # "large"     — 1M-10M
-                               # "chunked"   — 10M-100M
-                               # "streaming" — >100M
-  memory_limit_gb: null        # null = auto-detect from system
-                               # float = explicit GB cap (e.g. 16.0)
-  enable_progress: true        # true = progress bars everywhere
+  # null = automatic, or "standard" | "large" | "chunked" | "streaming".
+  # Sets the first solver tried by the standard fit; large-data routes ignore it.
+  strategy_override: null
+  # Watch RAM use while data are loaded and warn when it runs low.
+  memory_pressure_monitoring: true
 
-  memory_optimization:
-    enabled: true              # true = memory-efficient code paths
-    max_memory_usage_gb: 6.0   # soft target. CONSTRAINT: > 0
-    chunk_size: 8000           # default mem-aware chunk size. CONSTRAINT: > 0
-    enable_caching: true       # cache intermediate arrays for re-use
-    cache_strategy: "adaptive" # "adaptive" — adjust by RAM pressure (RECOMMENDED)
-                               # "aggressive" — cache everything (max speed/RAM)
-                               # "conservative" — minimal caching (min RAM)
-
-  computation:
-    enable_jit: true           # true = JAX JIT compile (RECOMMENDED).
-                               # false = interpreter (debugging only)
-    cpu_threads: "auto"        # "auto" = os.cpu_count() | int = explicit
-                               # 1 = deterministic single-threaded
-    vectorization_level: "high"  # "low" | "medium" | "high" (RECOMMENDED)
-
-# -----------------------------------------------------------------------------
-# LOGGING
-# -----------------------------------------------------------------------------
+# Logging of command-line runs.
 logging:
-  enabled: true                # true = configure logging; false = Python defaults
-  level: "INFO"                # "DEBUG" | "INFO" | "WARNING" | "ERROR"
-                               # Root logger level (filters everything below)
+  # Configure logging from this section.
+  enabled: true
+  # DEBUG | INFO | WARNING | ERROR.
+  level: "INFO"
+  # "json" writes JSON lines; null = plain text.
+  format: null
 
+  # Terminal output.
   console:
-    enabled: true              # true = log to stderr
-    level: "INFO"              # console-specific level (can be more restrictive)
-    format: "detailed"         # "simple"   — "LEVEL: message"
-                               # "detailed" — "TIMESTAMP NAME LEVEL: message"
-    colors: true               # true = colorize levels (off automatically if no tty)
-    show_progress: true        # true = render tqdm bars in console
+    # Log to the terminal.
+    enabled: true
+    # Terminal log level.
+    level: "INFO"
+    # "simple" | "detailed".
+    format: "detailed"
+    # Colour by level.
+    colors: true
 
+  # Log file.
   file:
-    enabled: false             # true = also log to rotating file
-    level: "DEBUG"             # file-specific level (DEBUG to capture everything)
-    path: "./logs/"            # log directory (created if missing)
+    # Also log to a file.
+    enabled: false
+    # File log level.
+    level: "DEBUG"
+    # "simple" | "detailed".
+    format: "detailed"
+    # Log folder, relative to where the command is run.
+    path: "./logs/"
+    # File name; may contain <timestamp> or {run_id}.
     filename: "xpcsjax_static_isotropic.log"
-    max_size_mb: 10            # rotate when file exceeds this. CONSTRAINT: > 0
-    backup_count: 5            # # of rotated backups. CONSTRAINT: >= 0
+    # Start a new file at this size [MB]; 0 = never.
+    max_size_mb: 10
+    # Number of old files kept.
+    backup_count: 5
 
-  modules:                     # per-module level overrides
-    "xpcsjax.data.phi_filtering": "INFO"
+  # Log level per module.
+  modules:
     "xpcsjax.data.xpcs_loader":   "INFO"
     "xpcsjax.optimization.nlsq":  "INFO"
-    "jax._src":                   "WARNING"    # suppress JAX internal chatter
+    "jax._src":                   "WARNING"
 
-# -----------------------------------------------------------------------------
-# QUALITY CONTROL
-# -----------------------------------------------------------------------------
+# Checks on loaded data; the settings below act only when enabled.
 quality_control:
+  # Switch the checks.
   enabled: false
+  # "basic" | "standard" | "comprehensive".
+  validation_level: "standard"
+  # "disabled" | "conservative" | "aggressive"; each repair also needs its switch.
+  auto_repair: "conservative"
+  # Quality score (0-100) needed to pass.
+  pass_threshold: 50.0
+  # Score needed for a good rating.
+  warn_threshold: 70.0
+  # Score needed for an excellent rating.
+  excellent_threshold: 85.0
+  # Check the raw data.
+  enable_raw_validation: true
+  # Check after filtering.
+  enable_filtering_validation: true
+  # Check after preprocessing.
+  enable_preprocessing_validation: true
+  # Check the final data.
+  enable_final_validation: true
+  # Replace NaN values (changes the fitted data).
+  repair_nan_values: false
+  # Replace infinite values (changes the fitted data).
+  repair_infinite_values: false
+  # Fix negative values (needs auto_repair "aggressive").
+  repair_negative_correlations: false
+  # Store check results for reuse.
+  cache_validation_results: true
+  # Reuse earlier results for unchanged data.
+  incremental_validation: true
 
-# -----------------------------------------------------------------------------
-# PLOTTING — visualization output (xpcsjax.viz)
-# -----------------------------------------------------------------------------
-plotting:
-  save_plots: true               # true = write plots to output.directory
-  show_plots: false              # true = open interactive windows (off in CI)
-  format: "png"                  # "png" (raster) | "pdf" (vector) | "svg" (editable)
-  dpi: 300                       # 150 draft | 300 publication | 600 print. CONSTRAINT: > 0
-  style: "publication"           # "publication" | "draft"
+  # Quality report.
+  reporting:
+    # Write a report when the run asks for one.
+    generate_reports: true
+    # Save the detailed report to JSON when a report path is supplied.
+    export_detailed_reports: false
 
-  preview_mode: false            # false = matplotlib (default)
-                                 # true  = datashader (for huge c2 arrays)
-  fit_surface: "solver"          # "solver"  — use optimizer's params (faster)
-                                 # "posthoc" — re-evaluate on fresh grid (more accurate)
-
-  color_scale:
-    mode: "legacy"               # "legacy"   — fixed range (fixed_min/max)
-                                 # "adaptive" — data percentile (percentile_min/max)
-    pin_legacy_range: true       # true = clamp to fixed range across datasets
-    percentile_min: 1.0          # adaptive lower [0, 100]. CONSTRAINT: < max
-    percentile_max: 99.0         # adaptive upper [0, 100]. CONSTRAINT: > min
-    fixed_min: 1.0               # legacy lower (c2 value)
-    fixed_max: 1.5               # legacy upper (c2 value)
-
-  datashader:                    # only used when preview_mode: true
-    canvas_width: 1200           # pixels. CONSTRAINT: > 0
-    canvas_height: 1200          # pixels. CONSTRAINT: > 0
-
-  matplotlib:                    # only used when preview_mode: false
-    interpolation: "bilinear"    # "none" (sharp) | "bilinear" (default) | "bicubic"
-    use_tight_layout: true       # true = tight_layout (RECOMMENDED)
-    savefig_kwargs:              # passed directly to plt.savefig()
-      bbox_inches: "tight"
-      pad_inches: 0.1
-
-  # ---- Plot types to generate ----
-  correlation_function: true     # c2(t1, t2) heatmap (per angle)
-  fit_quality: true              # data-vs-fit overlay + residuals
-  residual_analysis: true        # residual histograms + QQ plots
-  angle_coverage: false          # off — isotropic doesn't depend on coverage
-  angle_correlation: false       # off — isotropic has no angular structure
-
-# -----------------------------------------------------------------------------
-# OUTPUT — where to write results
-# -----------------------------------------------------------------------------
+# Where results go (--output on the command line overrides).
 output:
-  directory: "./results"                # results subdir under base_directory
-  base_directory: "./xpcsjax_results/"  # top-level results directory; created if missing
+  # Results folder; a relative path is placed inside base_directory.
+  directory: "./results"
+  # Parent of a relative results folder.
+  base_directory: "./xpcsjax_results/"
 
-  formats:                              # enable multiple as needed
-    hdf5: true                          # .h5  — best for large arrays + metadata
-    json: true                          # .json — human-readable summary
-    csv: true                           # .csv — plain text, spreadsheet-ready
-    yaml: true                          # .yaml — config + result snapshot
-    npz: true                           # .npz — numpy archive for re-loading
-
-  create_subdirs: true                  # true = per-method subdirectories
-  timestamp_dirs: false                 # true = append timestamp to result dirs
-
-  compress_hdf5: true                   # gzip HDF5 datasets
-  compression_level: 6                  # 0-9 (0 none | 6 balanced | 9 max)
-  include_diagnostics: true             # include diagnostic blocks in output
-
-# -----------------------------------------------------------------------------
-# VALIDATION — pre-run config sanity checks
-# -----------------------------------------------------------------------------
-validation:
-  strict_mode: false                  # false = log warnings (RECOMMENDED)
-                                      # true  = raise on first warning (CI-safe)
-  check_file_existence: true          # true = verify files exist before starting
-  validate_parameter_ranges: true     # true = check initial values fall within bounds
-  check_mode_compatibility: true      # true = warn on mode-specific config mismatches
-
-  angle_validation:
-    require_multiple_angles: false    # false for isotropic — single angle works
-    min_angle_count: 1                # required when require_multiple_angles=true
-                                      # CONSTRAINT: >= 1
-    validate_angle_ranges: false      # false — isotropic ignores phi structure
+# Optional data-loading settings; remove the leading '# ' to use them.
+# q_tolerance_fraction: 0.1   # aps_old files: q band kept, as a fraction of wavevector_q
+# data_filtering:             # select matrices while reading the data file
+#   enabled: true
+#   q_range: {min: null, max: null}     # [1/Å]
+#   phi_range: {min: null, max: null}   # [degrees]
+#   quality_threshold: null             # drop matrices scoring below this
+#   quality_filtering: {enabled: false} # two-pass loading; scoring needs a threshold
+#   combine_criteria: "AND"             # "AND" | "OR"
+#   fallback_on_empty: true             # keep all data if the filter fails or matches nothing
+#   validation_level: "basic"           # "strict" adds q-range physics warnings
+# preprocessing:              # changes the data that are fitted
+#   enabled: true
+#   fallback_on_failure: true           # keep the unprocessed data on failure
+#   abort_on_error: false               # stop at the first failing stage
+#   save_provenance: false              # write a record of the steps applied
+#   progress_reporting: true            # log each stage
+#   stages:
+#     correct_diagonal:
+#       enabled: true
+#       method: "statistical"           # "basic" | "statistical" | "interpolation"
+#       window_size: 3                  # statistical only
+#       estimator: "median"             # statistical: "mean" | "median" | "trimmed_mean"
+#       trim_fraction: 0.2              # trimmed_mean only
+#       interpolation_method: "linear"  # interpolation only
+#     normalize_data:
+#       enabled: true
+#       method: "baseline"              # baseline | statistical | physics_based | minmax | robust
+#       percentile_range: [25, 75]      # robust only
+#     reduce_noise:
+#       enabled: false
+#       method: "none"                  # none | median | gaussian | wiener | savgol
+#       kernel_size: 3                  # median
+#       sigma: 1.0                      # gaussian
+#       noise_variance: null            # wiener
+#       window_length: 5                # savgol
+#       polyorder: 2                    # savgol
+#     standardize_format: {enabled: true}
+#     validate_output: {enabled: true}
+# v2_features:                # data loader options
+#   output_format: "auto"               # array type returned: "auto" | "jax" | "numpy"
+#   validation_level: "basic"           # "none" | "basic" | "full"; if quality_control is off
+#   physics_validation: false           # range warnings; if quality_control is off
+#   cache_strategy: "intelligent"       # "none" disables the cache
+# memory:                     # RAM watcher used while loading
+#   enable_monitoring: true
+#   warning_threshold: 0.75             # fraction of RAM in use
+#   critical_threshold: 0.9
+#   monitoring_interval: 1.0            # [s]
+#   gc_optimization: true               # free memory under pressure
+#   jax_cache_clear_cooldown_s: 60.0    # minimum time between JAX cache clears [s]

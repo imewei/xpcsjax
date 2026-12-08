@@ -26,10 +26,8 @@ import pathlib
 
 import numpy as np
 import pytest
-import yaml
 
 _STATIC_PHYS = 3  # static_isotropic / static_anisotropic: [D0, alpha, D_offset]
-_TEMPLATE = pathlib.Path("xpcsjax/config/templates/xpcsjax_static_anisotropic.yaml")
 
 
 # ---------------------------------------------------------------------------
@@ -179,20 +177,6 @@ def test_standard_inmemory_static_is_individual_despite_auto():
 
 
 # ---------------------------------------------------------------------------
-# Template — static_anisotropic config must ship the pinned mode so config
-# intent matches enforced behavior on every path.
-# ---------------------------------------------------------------------------
-def test_static_anisotropic_template_pins_individual():
-    cfg = yaml.safe_load(_TEMPLATE.read_text(encoding="utf-8"))
-    ad = cfg["optimization"]["nlsq"]["anti_degeneracy"]
-    assert ad["per_angle_mode"] == "individual", (
-        "static_anisotropic must pin per_angle_mode to 'individual' until static "
-        "unification (spec §9) lands; 'auto' silently resolves averaged on the "
-        "streaming path."
-    )
-
-
-# ---------------------------------------------------------------------------
 # Shared static-pin resolver (single source of truth for the invariant). Both
 # the streaming fit and the large-data reduced-chi2 DOF computations resolve
 # through it so a static fit's optimized param count AND its DOF/reduced-chi2
@@ -257,21 +241,6 @@ def test_wrapper_dof_sites_resolve_through_static_pin():
     )
     assert src.count("effective_constrained_dof") >= 2
     assert "resolve_per_angle_mode_static_pinned" in src
-
-
-# ---------------------------------------------------------------------------
-# Template — static_isotropic must ALSO pin individual (it shipped "constant",
-# an inert token on the optimizer path that mis-sized reduced-chi2 DOF).
-# ---------------------------------------------------------------------------
-def test_static_isotropic_template_pins_individual():
-    iso = pathlib.Path("xpcsjax/config/templates/xpcsjax_static_isotropic.yaml")
-    cfg = yaml.safe_load(iso.read_text(encoding="utf-8"))
-    ad = cfg["optimization"]["nlsq"]["anti_degeneracy"]
-    assert ad["per_angle_mode"] == "individual", (
-        "static_isotropic must pin per_angle_mode to 'individual' (static = "
-        "individual everywhere until unification, spec §9); the prior 'constant' "
-        "token was inert on the optimizer path and mis-sized reduced-chi2 DOF."
-    )
 
 
 # ---------------------------------------------------------------------------
