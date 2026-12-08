@@ -311,7 +311,7 @@ class TestDiagonalCorrectionBatchN1:
 
 
 # ---------------------------------------------------------------------------
-# T6: safe_sinc continuity across Taylor / sin(x)/x threshold at 1e-4
+# T6: safe_sinc continuity across its Taylor threshold, |pi x| = 1e-4
 # ---------------------------------------------------------------------------
 
 
@@ -319,9 +319,9 @@ class TestSafeSincContinuity:
     """safe_sinc must be continuous and well-valued at the Taylor threshold."""
 
     def test_continuity_at_threshold(self) -> None:
-        """Values just inside and just outside the 1e-4 threshold must agree
+        """Values just inside and just outside the Taylor threshold must agree
         to better than 1e-8 (Taylor is accurate to O(x⁶))."""
-        threshold = 1e-4
+        threshold = 1e-4 / math.pi
         x_inside = jnp.array(threshold * (1 - 1e-6), dtype=jnp.float64)
         x_outside = jnp.array(threshold * (1 + 1e-6), dtype=jnp.float64)
 
@@ -337,10 +337,10 @@ class TestSafeSincContinuity:
         """sinc(0) = 1 by the Taylor expansion."""
         assert float(safe_sinc(jnp.float64(0.0))) == pytest.approx(1.0, abs=1e-12)
 
-    def test_value_at_pi_is_near_zero(self) -> None:
-        """sin(π)/π ≈ 0; sanity check for the far branch."""
-        val = float(safe_sinc(jnp.float64(math.pi)))
-        assert abs(val) < 1e-10, f"sinc(π) should be ≈0, got {val}"
+    def test_value_at_one_is_near_zero(self) -> None:
+        """Normalised sinc: sin(π)/π ≈ 0 at x = 1."""
+        val = float(safe_sinc(jnp.float64(1.0)))
+        assert abs(val) < 1e-10, f"sinc(1) should be ≈0, got {val}"
 
     def test_no_nan_across_range(self) -> None:
         """safe_sinc must return finite values for all x in [-10, 10]."""
@@ -352,7 +352,7 @@ class TestSafeSincContinuity:
         """Gradient at x just below threshold must match gradient just above."""
         import jax
 
-        threshold = 1e-4
+        threshold = 1e-4 / math.pi
         grad_fn = jax.grad(lambda x: safe_sinc(x))
         g_in = float(grad_fn(jnp.float64(threshold * 0.5)))
         g_out = float(grad_fn(jnp.float64(threshold * 2.0)))

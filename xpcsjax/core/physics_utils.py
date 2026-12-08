@@ -14,7 +14,7 @@ to eliminate code duplication and ensure consistent behavior across backends.
 
 Key Functions:
 - safe_exp: Overflow-protected exponential
-- safe_sinc: Numerically stable unnormalized sinc function
+- safe_sinc: Numerically stable normalized sinc, sin(πx)/(πx)
 - _calculate_diffusion_coefficient_impl_jax: Time-dependent diffusion D(t)
 - _calculate_shear_rate_impl_jax: Time-dependent shear rate γ̇(t)
 - _create_time_integral_matrix_impl_jax: Trapezoidal cumulative integral matrix
@@ -40,15 +40,14 @@ EPS = 1e-12  # Numerical stability epsilon
 
 @jit
 def safe_sinc(x: jnp.ndarray) -> jnp.ndarray:
-    r"""Safe UNNORMALIZED sinc function: sin(x) / x (NOT sin(πx) / (πx)).
+    r"""Safe normalized sinc function: sin(πx) / (πx), as ``numpy.sinc``.
 
-    This matches the reference implementation which uses sin(arg) / arg directly.
-    The phase argument already includes all necessary scaling factors.
+    The laminar shear factor passes ``x = q h cos(φ₀-φ) Γ / (2π)``, so this
+    evaluates ``sin(y) / y`` with ``y = q h cos(φ₀-φ) Γ / 2``, the gap average
+    of the flow phase.
 
-    P2-4: Uses a Taylor expansion near zero (1 - x²/6 + x⁴/120) for smooth
-    gradient continuity. The old hard switch from sin(x)/x to 1.0 at ``|x|``\=EPS
-    created a gradient discontinuity that caused spurious NUTS rejections near
-    gamma_dot_t0 ≈ 0.
+    Uses a Taylor expansion near zero (1 - u²/6 + u⁴/120, u = πx) so the
+    gradient stays continuous at gamma_dot_t0 ≈ 0.
 
     Parameters
     ----------
@@ -58,13 +57,14 @@ def safe_sinc(x: jnp.ndarray) -> jnp.ndarray:
     Returns
     -------
     jnp.ndarray
-        ``sin(x)/x`` for ``|x|`` >= 1e-4, Taylor approximation for
-        ``|x|`` < 1e-4.
+        ``sin(πx)/(πx)`` for ``|πx|`` >= 1e-4, Taylor approximation for
+        ``|πx|`` < 1e-4.
     """
-    x2 = x * x
-    near_zero = 1.0 - x2 / 6.0 + x2 * x2 / 120.0
-    far = jnp.sin(x) / jnp.where(jnp.abs(x) > EPS, x, 1.0)  # avoid div/0
-    return jnp.where(jnp.abs(x) < 1e-4, near_zero, far)
+    u = jnp.pi * x
+    u2 = u * u
+    near_zero = 1.0 - u2 / 6.0 + u2 * u2 / 120.0
+    far = jnp.sin(u) / jnp.where(jnp.abs(u) > EPS, u, 1.0)  # avoid div/0
+    return jnp.where(jnp.abs(u) < 1e-4, near_zero, far)
 
 
 # =============================================================================

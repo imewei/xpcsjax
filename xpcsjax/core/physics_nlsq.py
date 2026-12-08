@@ -318,11 +318,10 @@ def _compute_g1_shear_meshgrid(
     # exceptions cannot be caught at JIT runtime.
     phase = prefactor * gamma_integral  # Broadcast: (n_phi, 1, 1) * (n_times, n_times)
 
-    # Compute sinc² values: [sinc(Φ)]² for all phi angles
-    sinc_val = safe_sinc(phase)
-    sinc2_result: jnp.ndarray = sinc_val**2
+    # |g1_shear|: only g1**2 enters c2, so the modulus keeps g1 in [0, 1]
+    shear_result: jnp.ndarray = jnp.abs(safe_sinc(phase))
 
-    return sinc2_result
+    return shear_result
 
 
 @jit
@@ -381,7 +380,7 @@ def _compute_g1_total_meshgrid(
     g1_total = g1_diff_broadcasted * g1_shear
 
     # P1-2: Keep only gradient-safe lower floor. Upper clip removed — g1_diff is
-    # already bounded ≤ 1.0 from log-space clip, and g1_shear (sinc²) is naturally
+    # already bounded ≤ 1.0 from log-space clip, and g1_shear (|sinc|) is naturally
     # bounded ≤ 1.0. Hard clips kill gradients at boundaries, harming NLSQ Jacobians.
     # jnp.maximum applies the floor; the outer jnp.where keeps NaN un-floored so it
     # propagates instead of being silently replaced by epsilon (NaN > epsilon is

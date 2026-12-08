@@ -919,8 +919,7 @@ def compute_consistent_per_angle_init(
                 gamma_diff = gamma_cumsum[t1_idx] - gamma_cumsum[t2_idx]
                 gamma_integral_batch = np.abs(gamma_diff)
                 sinc_arg = sinc_prefactor * cos_phi * gamma_integral_batch
-                sinc_val = safe_sinc(sinc_arg)
-                g1_shear = sinc_val**2
+                g1_shear = jnp.abs(safe_sinc(sinc_arg))
                 g1_model = g1_diffusion * g1_shear
             else:
                 g1_model = g1_diffusion

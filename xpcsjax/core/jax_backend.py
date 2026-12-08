@@ -23,7 +23,7 @@ g₂(φ,t₁,t₂) = offset + contrast × [g₁(φ,t₁,t₂)]²
 
 Where g₁ = g₁_diffusion × g₁_shear captures:
 - Anomalous diffusion: g₁_diff = exp[-q²/2 ∫ D(t')dt']
-- Time-dependent shear: g₁_shear = [sinc(Φ)]²
+- Time-dependent shear: g₁_shear = |sinc(Φ)|, sinc(Φ) = sin(πΦ)/(πΦ)
 
 Relationship to ``xpcsjax.core.physics_nlsq``:
     Two g1/g2 kernel families coexist by design and are NOT interchangeable:
@@ -441,9 +441,9 @@ def _compute_g1_shear_core(
     1. Extract time array (t1 = t2 = t, same time points)
     2. Calculate γ̇(t) = γ̇₀ t^β + γ̇_offset at each time point
     3. Create integral matrix using cumulative sums: matrix[i,j] = |∫γ̇(t)dt from i to j|
-    4. Compute sinc²[i,j] for each phi angle
+    4. Compute |sinc[i,j]| for each phi angle
 
-    Physical model: g₁_shear = [sinc(Φ)]²
+    Physical model: g₁_shear = |sinc(Φ)| with sinc(Φ) = sin(πΦ)/(πΦ); c2 squares it
     Where: Φ = sinc_prefactor * cos(φ₀-φ) * ∫|tᵢ-tⱼ| γ̇(t') dt'
     And: γ̇(t) = γ̇₀ t^β + γ̇_offset
     And: sinc_prefactor = 0.5/π * q * L * dt (from configuration)
@@ -475,7 +475,7 @@ def _compute_g1_shear_core(
     Returns
     -------
     jnp.ndarray
-        Shear contribution to the g1 correlation function (sinc² values).
+        Shear contribution to the g1 correlation function, ``|sinc(Φ)|``.
         Shape ``(n,)`` in element-wise mode, ``(n_phi, n_times, n_times)`` in
         matrix mode.
     """
@@ -587,9 +587,8 @@ def _compute_g1_shear_core(
         prefactor = sinc_prefactor * cos_term  # shape: (n,)
         phase = prefactor * gamma_integral  # shape: (n,)
 
-        # Compute sinc² values: [sinc(Φ)]² for all elements
-        sinc_val = safe_sinc(phase)
-        sinc2_result: jnp.ndarray = sinc_val**2  # shape: (n,)
+        # |g1_shear|: only g1**2 enters c2, so the modulus keeps g1 in [0, 1]
+        shear_result: jnp.ndarray = jnp.abs(safe_sinc(phase))  # shape: (n,)
 
     else:
         # MATRIX MODE: Use vmap over phi to avoid O(n_phi × N²) peak memory.
@@ -604,18 +603,18 @@ def _compute_g1_shear_core(
                 f"gamma_integral should be 2D, got shape {gamma_integral.shape}",
             )
 
-        def _sinc2_for_one_phi(phi_scalar: jnp.ndarray) -> jnp.ndarray:
-            """Compute sinc²(Φ) for a single phi angle. Shape: (n_times, n_times)."""
+        def _shear_for_one_phi(phi_scalar: jnp.ndarray) -> jnp.ndarray:
+            """Compute |sinc(Φ)| for a single phi angle. Shape: (n_times, n_times)."""
             angle_diff = jnp.deg2rad(phi0 - phi_scalar)
             prefactor = sinc_prefactor * jnp.cos(angle_diff)
             phase = prefactor * gamma_integral  # (n_times, n_times)
-            result: jnp.ndarray = safe_sinc(phase) ** 2
+            result: jnp.ndarray = jnp.abs(safe_sinc(phase))
             return result
 
         # vmap over the phi array axis — each call gets a scalar phi element
-        sinc2_result = vmap(_sinc2_for_one_phi)(phi_array)  # (n_phi, n_times, n_times)
+        shear_result = vmap(_shear_for_one_phi)(phi_array)  # (n_phi, n_times, n_times)
 
-    return sinc2_result
+    return shear_result
 
 
 @jit
@@ -695,7 +694,7 @@ def _compute_g1_total_core(
 
     # P1-2: Keep only gradient-safe lower floor (prevents log(0)).
     # Upper clip removed — g1_diff is already bounded ≤ 1.0 from log-space clip,
-    # and g1_shear (sinc²) is naturally bounded ≤ 1.0. Hard upper clips kill
+    # and g1_shear (|sinc|) is naturally bounded ≤ 1.0. Hard upper clips kill
     # gradients at the boundary, harming NUTS exploration.
     # jnp.maximum applies the gradient-safe floor; the outer jnp.where keeps
     # NaN un-floored so it propagates instead of being silently replaced by
@@ -918,7 +917,7 @@ def compute_g1_shear(
     Returns
     -------
     jnp.ndarray
-        Shear contribution to the g1 correlation function (sinc² values).
+        Shear contribution to the g1 correlation function, ``|sinc(Φ)|``.
 
     Raises
     ------
