@@ -1172,6 +1172,12 @@ class ConfigManager:
             "output",
             "validation",
             "config_version",
+            # Optional sections read by the data loader
+            "data_filtering",
+            "preprocessing",
+            "v2_features",
+            "memory",
+            "q_tolerance_fraction",
             # Heterodyne grouped config format (two_component)
             "parameters",
             "temporal",
