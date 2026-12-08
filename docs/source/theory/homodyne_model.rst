@@ -253,8 +253,8 @@ depends on which expression is used. For small :math:`\Phi`,
 :math:`[\sin\Phi/\Phi]^4 \approx 1 - \tfrac{2}{3}\Phi^2` and
 :math:`\mathrm{sinc}^2(\Phi) \approx 1 - \tfrac{\pi^2}{3}\Phi^2`, so the
 kernel's shear amplitude corresponds to the derivation's with
-:math:`\Gamma` scaled by :math:`\sqrt{2}/\pi \approx 0.45`. The
-discrepancy is an open issue in the code; this page does not resolve it.
+:math:`\Gamma` scaled by :math:`\sqrt{2}/\pi \approx 0.45`. This is a
+confirmed bug in the code; a fix is to follow.
 
 Shear-rate parameterisation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
