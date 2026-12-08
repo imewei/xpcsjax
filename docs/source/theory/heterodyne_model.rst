@@ -360,10 +360,11 @@ controller must not smear into per-angle nuisance variation.
 
 The dispatch returns a single
 :class:`xpcsjax.optimization.nlsq.results.OptimizationResult`. Its
-``nlsq_diagnostics`` records the per-angle chi-squared (``chi2_per_angle``) and
-the per-angle scaling (``contrast_per_angle`` / ``offset_per_angle``) that was
-used; the 14 physics parameters are shared across angles by construction, since
-they are jointly fit.
+``nlsq_diagnostics`` records the per-angle chi-squared (``chi2_per_angle``);
+``reconstruct_per_angle_scaling`` (in
+:mod:`xpcsjax.optimization.nlsq.heterodyne_views`) returns the per-angle contrast
+and offset. The 14 physics parameters are shared across angles by construction,
+since they are jointly fit.
 
 Oscillatory diagnostics
 -----------------------

@@ -117,8 +117,8 @@ requirements). The most-called entry points:
 .. autofunction:: xpcsjax.config.physics_validators.validate_cross_parameter_constraints
    :noindex:
 
-These run automatically during ``ConfigManager.load_config``; they raise
-``ValueError`` with the full failed-constraint list when something is wrong.
+These do not run during ``ConfigManager.load_config``. They return a list of
+violations; ``ParameterManager.validate_physical_constraints`` wraps them.
 
 Heterodyne-specific configuration
 ---------------------------------

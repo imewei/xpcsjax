@@ -291,7 +291,8 @@ the gradient cancellation symmetry and produces a net signal on
 Layer-by-layer coverage by optimisation path
 --------------------------------------------
 
-The five layers compose differently depending on the optimisation path.
+The five layers compose differently depending on the optimisation path. For
+``two_component`` paths see :doc:`heterodyne_anti_degeneracy`.
 
 .. list-table:: Layer coverage by optimisation path
    :header-rows: 1
@@ -303,18 +304,18 @@ The five layers compose differently depending on the optimisation path.
      - Layer 3
      - Layer 4
      - Layer 5
-   * - Local NLSQ (gradient)
+   * - Local NLSQ, in memory, homodyne modes (also each multistart start of that size)
      - yes
+     - --
+     - --
+     - observes
+     - --
+   * - Stratified least squares (>= 1M points), ``laminar_flow``
      - yes
-     - yes
-     - yes
-     - yes
-   * - Multistart (LHS)
-     - yes
-     - yes
-     - yes
-     - yes
-     - yes
+     - ``execute_layers`` only (``individual``)
+     - inside that L2 solve only
+     - --
+     - --
    * - Hybrid streaming, ``laminar_flow`` (``averaged``, ``constant``)
      - yes
      - --
@@ -326,12 +327,11 @@ The five layers compose differently depending on the optimisation path.
      - --
      - --
      - --
-     - --
+     - yes (``laminar_flow``, :math:`N_\phi > 3`)
 
-Layers 2--5 are specific to gradient-based optimisation; CMA-ES uses
-fitness ranking rather than gradients, so the hierarchical alternation,
-the gradient monitor, and the gradient-cancellation weighting do not
-apply. Layer 1 (parameter-space reduction) is, however, essential for
+Layers 2--4 are specific to gradient-based solves and do not run in the CMA-ES
+search. Layer 5 does: for ``laminar_flow`` the per-angle weights are folded into
+``sigma``. Layer 1 (parameter-space reduction) is, however, essential for
 CMA-ES too --- it reduces the search dimension from :math:`53` to
 :math:`9` for a 23-angle laminar-flow fit and is the difference between a
 tractable and an intractable global search.
@@ -395,9 +395,8 @@ Recommended per-mode setup (template defaults)
 ----------------------------------------------
 
 The four shipped templates under ``xpcsjax/config/templates/`` carry the
-maintainer-tuned defaults below. They optimise for **fit robustness**; the
-``two_component`` defaults in particular run an extra full solve (L2) and can
-be relaxed when wall-time matters and the fit is well behaved.
+maintainer-tuned defaults below. They optimise for **fit robustness**. A switch
+that is on takes effect only on the paths listed in the coverage table above.
 
 .. list-table:: Recommended anti-degeneracy configuration per mode
    :header-rows: 1
@@ -412,25 +411,25 @@ be relaxed when wall-time matters and the fit is well behaved.
    * - ``static_isotropic``
      - ``individual`` (pinned)
      - off
-     - off
-     - ``warn``
+     - on
+     - ``hierarchical``
      - n/a
    * - ``static_anisotropic``
      - ``individual`` (pinned)
      - off
-     - off
-     - ``warn``
+     - on
+     - ``hierarchical``
      - n/a
    * - ``laminar_flow``
      - ``auto``
      - **on**
-     - off
+     - on
      - ``hierarchical``
      - **on**
    * - ``two_component``
      - ``auto``
      - **on**
-     - off
+     - on
      - ``hierarchical``
      - n/a
 
@@ -439,18 +438,13 @@ Notes on the recommendations:
 * **L1** is always the primary defense. For ``static_isotropic`` it is the
   *only* one that matters (the static modes pin ``per_angle_mode`` to
   ``"individual"``; the 3-parameter physics problem is unimodal).
-* **L2 and L4 are configured together.** ``gradient_response_mode:
+* **The L4 response does not drive L2.** ``gradient_response_mode:
   "hierarchical"`` records that collapse *should* escalate into Layer 2 --
   but see the Layer 4 note above: the production callback never actually
-  triggers this escalation, so pairing them is a documentation convention
-  (and a hook for a human/future caller reading the diagnostics) rather
-  than a live runtime interaction. ``laminar_flow`` and ``two_component``
-  pair ``hierarchical`` with L2 on; the static modes pair ``warn`` with L2
-  off.
-* **L2 is mandatory for L5.** In ``laminar_flow`` the alternating
-  frozen-scaling / frozen-physics solve breaks the absorption coupling so the
-  shear weighting can take effect; the template flags ``hierarchical.enable``
-  as *critical*.
+  triggers this escalation. All four templates use the default response,
+  ``hierarchical``, including the static ones with L2 off.
+* **In** ``laminar_flow``, **L2 is built only for** ``individual`` **scaling.**
+  When ``auto`` resolves to ``averaged``, the L2 switch has no effect.
 * **L3 is inert in** ``auto``-**averaged mode.** With a single shared
   ``(contrast, offset)`` pair there is only one scaling group, so the
   cross-group CV penalty is identically zero. L3 only bites once there are
@@ -475,7 +469,7 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
      enable: true                         # -> AntiDegeneracyConfig.enable
      per_angle_mode: "auto"               # "individual" | "constant" | "averaged" | "auto"
      constant_scaling_threshold: 3        # Nphi cutover: auto -> "averaged" at n_phi >= threshold, else "individual"
-     execute_layers: false                # opt-in L2/L3 escape gate on the >=1M stratified-LS path only
+     execute_layers: false                # L2/L3 on the >=1M stratified-LS path only; laminar_flow and two_component templates set true
 
      hierarchical:                        # -> hierarchical_* fields
        enable: true                       # hierarchical_enable
@@ -485,7 +479,7 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
        per_angle_max_iterations: 50       # hierarchical_per_angle_max_iterations
 
      regularization:                      # -> regularization_* fields
-       enable: false
+       enable: true                       # false switches L3 off
        mode: "relative"                   # regularization_mode: "absolute" | "relative" | "auto"
        lambda: 1.0                        # regularization_lambda
        target_cv: 0.10                    # regularization_target_cv
@@ -512,18 +506,19 @@ and their nested-key mapping is enumerated in
 Usage
 -----
 
-The defence is wired into :func:`xpcsjax.optimization.nlsq.fit_nlsq` and activates
-automatically when ``per_angle_mode`` is non-``individual`` and
-:math:`N_\phi \geq 3`. A typical invocation is:
+The defence is wired into :func:`xpcsjax.optimization.nlsq.fit_nlsq`. Which
+layers run depends on the solve path (see the coverage table above), the
+per-layer enable flags and the resolved ``per_angle_mode``. A typical invocation
+is:
 
 .. code-block:: python
 
    from xpcsjax import fit_nlsq, load_xpcs_data
 
-   data = load_xpcs_data("experiment.hdf5")
+   data = load_xpcs_data("config.yaml")
    # analysis_mode ("laminar_flow") and per_angle_mode ("auto", the default)
    # are set in the config (ConfigManager / YAML), not passed as kwargs.
-   result = fit_nlsq(data, config)
+   result = fit_nlsq(data, "config.yaml")
 
 The fitted parameter vector and the per-angle scaling are stored on
 :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`. Diagnostics

@@ -39,9 +39,9 @@ NLSQ provides
 
 ``nlsq.CurveFit``
     The JIT-cached entry point that compiles the residual function
-    once and reuses it across calls. xpcsjax instantiates
-    ``CurveFit`` directly and feeds it the residual and Jacobian
-    closures.
+    once and reuses it across calls. Depending on the path, xpcsjax
+    calls ``CurveFit``, ``curve_fit``, ``curve_fit_large``,
+    ``LeastSquares`` or the hybrid streaming optimizer.
 
 ``nlsq.curve_fit``
     The functional wrapper around ``CurveFit`` that matches SciPy's
@@ -54,9 +54,9 @@ The trust-region (TRF) solve
     re-implement it.
 
 ``nlsq.OptimizationGoal``
-    The three-tier preset: ``FAST`` (loose tolerances, few iterations),
-    ``ROBUST`` (default), and ``QUALITY`` (tight tolerances). xpcsjax
-    selects the goal based on the routed strategy.
+    Goal presets: ``FAST``, ``ROBUST``, ``GLOBAL``,
+    ``MEMORY_EFFICIENT`` and ``QUALITY``. xpcsjax re-exports the enum
+    but does not select a goal from the routed strategy.
 
 xpcsjax provides
 ~~~~~~~~~~~~~~~~
@@ -101,14 +101,14 @@ Angle-stratified chunking
 
 Shear weighting
     Implemented in :mod:`xpcsjax.optimization.nlsq.shear_weighting`.
-    Per-residual weights that compensate for the shear-dependent
-    noise structure observed in real XPCS data.
+    Per-angle weights, ``laminar_flow`` only, that counter
+    shear-gradient cancellation.
 
 Bounds and parameter transforms
-    Implemented in :mod:`xpcsjax.optimization.nlsq.transforms`. Maps
-    physically bounded parameters (positive diffusion coefficients,
-    angles modulo :math:`2\pi`, etc.) to the unbounded space the
-    trust-region solver operates on.
+    Implemented in :mod:`xpcsjax.optimization.nlsq.transforms`:
+    optional shear reparameterisations (log ``gamma_dot_t0``, ``beta``
+    centring) and ``x_scale`` handling. Bounds are passed to the
+    trust-region solver directly.
 
 Why xpcsjax routes memory itself
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -166,13 +166,12 @@ is:
 
 1. Build the residual and Jacobian closures from the xpcsjax model
    (homodyne or heterodyne).
-2. Apply bounds and parameter transforms via
-   :mod:`xpcsjax.optimization.nlsq.transforms` so the trust-region
-   solver sees an unbounded parameter vector.
-3. Apply shear weights via
-   :mod:`xpcsjax.optimization.nlsq.shear_weighting`.
-4. Hand the closures to ``nlsq.CurveFit`` with the
-   ``OptimizationGoal`` chosen by the strategy router.
+2. Pass bounds to the solver; apply the optional shear transforms from
+   :mod:`xpcsjax.optimization.nlsq.transforms`.
+3. Apply shear weights from
+   :mod:`xpcsjax.optimization.nlsq.shear_weighting` only on the paths
+   that use them.
+4. Call the NLSQ solver for that path.
 5. Wrap the result with the xpcsjax
    :class:`xpcsjax.optimization.nlsq.results.OptimizationResult`
    adapter so the public API does not leak NLSQ types.
@@ -241,8 +240,9 @@ floor in :file:`pyproject.toml` safely.
 
    .. code-block:: shell
 
-      uv run pytest tests/parity/ -v
+      XPCSJAX_RUN_ENGINE_PARITY=1 uv run pytest tests/parity/ -v
 
+   Without the variable the strict golden value comparisons do not run.
    These pin xpcsjax's engine behaviour against committed synthetic
    baselines. If a parity test starts failing, the NLSQ release changed
    solver behaviour in a way that drifts xpcsjax off its pinned engine

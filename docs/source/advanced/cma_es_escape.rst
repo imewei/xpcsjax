@@ -1,9 +1,9 @@
 CMA-ES Escape
 =============
 
-When the trust-region Levenberg-Marquardt solve plateaus on a
-non-convex landscape, xpcsjax can escape via the Covariance Matrix
-Adaptation Evolution Strategy (CMA-ES). The implementation wraps NLSQ's
+For non-convex landscapes where a trust-region Levenberg-Marquardt solve
+can stall, xpcsjax offers the Covariance Matrix Adaptation Evolution
+Strategy (CMA-ES), chosen from config before the solve. The implementation wraps NLSQ's
 ``CMAESOptimizer`` (``nlsq.global_optimization``, which itself uses the
 ``evosax`` backend) and runs CMA-ES as a standalone global search,
 optionally followed by an NLSQ trust-region refinement. It is exposed
@@ -62,9 +62,9 @@ difficulty of each analysis mode:
        prevents collapse. Multistart (:doc:`/examples/multistart_robust_fit`)
        is the primary defence.
    * - ``two_component`` (heterodyne)
-     - on
-     - Per-angle contrast/offset multipliers make the landscape
-       genuinely multi-modal; CMA-ES escape pays for itself.
+     - off
+     - Per-angle contrast/offset multipliers can make the landscape
+       multi-modal; enable it when results depend on the starting values.
 
 Override the default by setting ``optimization.nlsq.cmaes.enable``
 in the YAML config (heterodyne uses the flat key ``enable_cmaes``).

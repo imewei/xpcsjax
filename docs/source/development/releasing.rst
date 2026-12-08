@@ -28,10 +28,9 @@ Site                                          What it holds
 :file:`README.md`                             Citation block ``version = {…}``.
 ============================================  ===================================================
 
-At runtime everything else resolves dynamically: :func:`importlib.metadata.version`
-reads the installed distribution, and both the CLI (``xpcsjax --version``) and
-``conf.py`` defer to it, falling back to the hardcoded string only when the
-package is not installed.
+``conf.py`` reads the installed metadata through
+:func:`importlib.metadata.version`, falling back to a hardcoded string when the
+package is not installed; ``xpcsjax --version`` prints ``xpcsjax.__version__``.
 
 .. note::
 

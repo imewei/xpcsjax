@@ -30,8 +30,9 @@ Fixed and active physical parameters
 
 The free/fixed split for ``initial_parameters.fixed_parameters`` /
 ``active_parameters`` (see :ref:`fixed_active_parameters` in
-:doc:`/user_guide/configuration`) is resolved by this function at the entry
-point of every NLSQ execution tier.
+:doc:`/user_guide/configuration`) is resolved by this function at the
+``laminar_flow`` and static entry points; ``two_component`` resolves it in its
+own parameter space.
 
 .. autofunction:: xpcsjax.optimization.nlsq.parameter_utils.resolve_optimized_physical_parameters
 

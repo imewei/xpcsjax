@@ -76,8 +76,8 @@ The rule set is declared in :file:`pyproject.toml`:
    target-version = "py312"
 
    [tool.ruff.lint]
-   select = ["E", "F", "W", "I", "B", "UP", "N", "D"]
-   ignore = ["E501", "N806", "N803"]
+   select = ["E", "F", "W", "I", "B", "UP", "N", "D", "T20", "RET", "PERF", "RUF100"]
+   ignore = ["E501", "N806", "N803", "PERF401", "PERF403"]
 
 Notes:
 
@@ -122,9 +122,8 @@ relationship. Run mypy with:
    make type-check
 
 In the pre-push gate (``make verify``) mypy runs in **advisory** mode
-(``| tail -1 || true``), so type findings do not block the push. Treat
-type-check output as guidance, not a gate, until the JAX stub story
-improves upstream.
+(``| tail -1 || true``), but CI runs ``uv run mypy xpcsjax`` as a hard
+gate. Run it before pushing.
 
 Commits and pull requests
 -------------------------
@@ -163,13 +162,13 @@ Before pushing a branch or opening a pull request, run:
 
    make verify
 
-``make verify`` runs three steps in order, mirroring CI:
+``make verify`` runs three steps in order:
 
-1. Linting (``ruff check`` on ``xpcsjax/`` and ``tests/``).
+1. Linting (``ruff check .``).
 2. Type checking (advisory, output truncated to the summary line).
 3. Smoke tests (``pytest tests -n auto -v --tb=short -x -q``, with the
-   Makefile's ``HEAVY_NODES`` — currently a CMA-ES escape test and a
-   GUI worker-handle test — deselected; see :doc:`testing`).
+   four slow or flaky nodes in the Makefile's ``HEAVY_NODES``
+   deselected; see :doc:`testing`).
 
 If only static checks are needed, use:
 

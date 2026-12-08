@@ -11,11 +11,10 @@ Public surface
 --------------
 
 The orchestrator and the three low-level plot functions are the primary
-user-facing interface. All four accept both
+user-facing interface. The orchestrator accepts
 :class:`~xpcsjax.core.HomodyneModel` and the heterodyne
-``HeterodynePhysicsAdapter`` (:mod:`xpcsjax.core.heterodyne_model`; the
-heterodyne path requires ``individual`` per-angle scaling layout — see
-:ref:`viz-heterodyne`).
+``HeterodynePhysicsAdapter`` (:mod:`xpcsjax.core.heterodyne_model`; see
+:ref:`viz-heterodyne`); the low-level functions take arrays.
 
 Orchestrator
 ~~~~~~~~~~~~
@@ -45,9 +44,8 @@ Diagnostics
 Heterodyne support
 ------------------
 
-Both model types are accepted by all viz functions. For the heterodyne
-``HeterodynePhysicsAdapter``, the ``individual`` per-angle scaling layout is
-required:
+For the heterodyne ``HeterodynePhysicsAdapter``, the ``individual``
+per-angle scaling layout is:
 
 .. code-block:: text
 
@@ -104,7 +102,9 @@ fit under ``output_dir/simulated_data/``:
 ``c2_fitted_data.npz``
    Compressed NumPy archive (LZMA by default, DEFLATE-9 on LZMA failure).
    Keys: ``c2_exp``, ``c2_fitted``, ``residuals``, ``phi_angles``, ``t1``,
-   ``t2``, ``q``, ``params``, ``contrast``, ``offset``,
+   ``t2``, ``q``, ``params`` (physics only), ``contrast``, ``offset``
+   (across-angle means), ``contrast_per_angle``, ``offset_per_angle`` (when
+   available),
    ``reduced_chi_squared``.
 
 ``simulation_config_fitted.json``

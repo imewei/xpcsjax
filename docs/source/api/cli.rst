@@ -25,9 +25,9 @@ that skips optimisation.
 
 The package-level ``xpcsjax/__init__.py`` configures ``JAX_ENABLE_X64``,
 ``XLA_FLAGS``, and ``NLSQ_SKIP_GPU_CHECK`` *before* the first JAX import.
-:func:`~xpcsjax.cli.main.main` does **not** duplicate that setup, but it does
-honour ``--threads`` / ``--no-jit`` by injecting them into ``XLA_FLAGS``
-ahead of the package-level JAX import.
+:func:`~xpcsjax.cli.main.main` does **not** duplicate that setup. Before JAX
+loads, ``--threads`` sets ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS`` and the
+Eigen XLA flag, and ``--no-jit`` sets ``JAX_DISABLE_JIT``.
 
 Argument parsing
 ----------------

@@ -21,7 +21,7 @@ Loader class
    :members: close, __enter__, __exit__
 
 The loader implements context-manager support for automatic cleanup of the
-performance engine and memory manager. See the *Direct loader instantiation*
+memory manager. See the *Direct loader instantiation*
 section in :doc:`/user_guide/data_loading` for usage examples.
 
 
@@ -75,8 +75,8 @@ Returned dictionary contract
      - Time arrays for the correlation matrices, length ``n_time``.
    * - ``c2_exp``
      - ``np.ndarray``
-     - Experimental ``g2`` correlation. Shape ``(n_phi, n_time, n_time)`` for
-       multi-angle datasets; ``(n_time, n_time)`` for a single angle.
+     - Experimental ``g2`` correlation. Shape ``(n_phi, n_time, n_time)``,
+       also for a single angle.
 
 The xpcsjax loader is the homodyne-style format. The heterodyne fit path
 also accepts a dict with ``c2`` / ``phi`` (heterodyne-cache layout) — see
