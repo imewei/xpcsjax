@@ -13,6 +13,12 @@ the rendered documentation.
 
 ### Added
 
+- `filelock>=3.12` is a runtime dependency; without it, normal installs lost the
+  out-of-core compile cache (#139).
+- Homodyne per-angle artifacts record `scaling_phi_deg`, the angle of each
+  `contrast_i`/`offset_i` slot; the GUI comparison matches by it.
+- Fit-data NPZ/JSON add `contrast_per_angle` and `offset_per_angle`; the scalar keys
+  remain as summaries (#139).
 - **Far-lag noise-scale diagnostic in `fit_quality`**
   (`xpcsjax/service/noise_scale.py`, hooked into
   `xpcsjax/service/fit_quality.py`). Per angle, `nlsq_diagnostics["fit_quality"]["noise_scale"]`
@@ -37,6 +43,15 @@ the rendered documentation.
 
 ### Removed
 
+- **Breaking:** `xpcsjax.cli` no longer exports `main`; use
+  `from xpcsjax.cli.main import main` (#81).
+- **Breaking:** unused code: `optimization.numerical_validation`,
+  `optimization.batch_statistics`, `optimization.nlsq.jacobian`, `NLSQNumericalError`,
+  several `jax_backend` batch/validation/performance helpers, unused parameter
+  validators, and the gradient-monitor reset/response methods and their two settings
+  (#136).
+- `experimental_data.cache_directory` (never read; now warns) and `memory_threshold_gb`
+  (only logged) (#81, #138).
 - **Unused code found by the Tier B review** (no fit result changes):
   `xpcsjax.data.config` (no importer in the package; the loader has its own
   `load_xpcs_config` and `XPCSConfigurationError`), `HeterodyneModel.compute_g1_reference` and
@@ -48,6 +63,27 @@ the rendered documentation.
 
 ### Fixed
 
+- Unsorted phi angles no longer pair rows with another angle's scaling, sigma or theory,
+  in fits and plots (#80).
+- Repeated phi angles work in `constant` and CMA-ES homodyne fits and in their plots.
+- Static configs could resolve to `laminar_flow` in `HomodyneModel` (#80).
+- `two_component` non-unit uniform weights under a robust loss are no longer dropped (#81).
+- Large and chunked `averaged`/`constant` fits no longer fail on an `x_scale` shape
+  mismatch; timed-out multistart workers are killed (#139).
+- Blank (`null`) config sections and `initial_parameters.values: null` no longer crash;
+  one-sided `two_component` bounds are honoured (#138, #139).
+- Element-wise g1 times map to the nearest grid index; the meshgrid cache no longer
+  returns another time axis's grid and is capped at 256 MiB (#139).
+- Same-named data files sharing a cache folder no longer reuse each other's cache.
+- `update_config` of the data folder or file name changes the file that is loaded (#139).
+- Failed fits report no NRMSE or residual metrics.
+- A bad `--output` is rejected before the fit; result files follow the umask; NPZ saving
+  no longer fails above 1000 chunks (#138).
+- CLI and install: `--threads` no longer aborts XLA, `--quiet` reaches homodyne fits, plot
+  names no longer collide, config writes are atomic, shell activation and uninstall
+  fixes (#80, #138).
+- GUI: event ordering, project switching, killed or dead runs, figure export and integer
+  C2 preview (#80, #138).
 - **`sigma_source` names what hybrid streaming and the adapter divided by** (#110).
   Hybrid-streaming results recorded no `sigma_basis`, so, with stratification
   diagnostics off (the default), a streaming fit that divided by the 0.01 placeholder
@@ -141,6 +177,48 @@ the rendered documentation.
 
 ### Changed
 
+- **Breaking:** `dt` and the gap come only from `analyzer_parameters`, never from the
+  data or the time spacing. `compute_theoretical_fits` requires `config=`;
+  `calculate_diffusion_coefficient` and `calculate_shear_rate` require `dt`. The `t=0`
+  floor is `dt/2`, which moves results when the grid spacing differs from `dt` (#138).
+- **Breaking:** APS-old loading keeps only rows inside the q band (no widening to the 10
+  nearest). Matrix/bin count or shape mismatches, unsafe dtype narrowing and a bad
+  `q_tolerance_fraction` raise. Older caches are rebuilt once (#80, #138).
+- **Breaking:** abbreviated long CLI options and `--multistart-n 0` are parse errors;
+  non-positive iteration, tolerance or thread values and non-finite initial values are
+  rejected (#138, #139).
+- **Breaking:** an unknown homodyne `regularization.mode` (including `tikhonov` and
+  `adaptive`) raises `AntiDegeneracyConfigError`; `null` on `laminar_flow` streaming
+  means `relative` (#139).
+- **Breaking:** unknown `two_component` active/fixed names, string `vary` flags and
+  NaN/inf in `fit_nlsq` data, time or angle arrays raise; `xpcsjax-config --validate`
+  reports empty or non-mapping files as errors (#80).
+- **Breaking:** a wrong-length numeric `x_scale` raises in `two_component` joint solves,
+  which now apply it (it was dropped) (#139).
+- `two_component` `fixed_parameters` holds `contrast`/`offset`; configs that listed them
+  fit differently (#139).
+- `--initial-*` changes only the flagged start value and is ignored, with a warning, for a
+  parameter that is not fitted. A misspelled homodyne name that leaves a parameter
+  without a value raises (#140).
+- `regularization.enable: false` or `mode: "none"` turns Layer 3 off; `two_component`
+  hybrid streaming with template settings now runs it (#81).
+- Uncertainties and reduced chi-squared change: fixed parameters, diagonal rows,
+  zero-weight pixels and Layer 3 penalty rows no longer count, and averaged-mode
+  covariance uses the expanded degrees of freedom (#80, #81, #139).
+- The opt-in `NLSQAdapter` no longer fits `t1 == t2` rows and rejects times beyond its
+  fixed grid (`fit_nlsq_jax` falls back with a warning) (#81, #139).
+- A solver that reports failure is no longer labelled converged (a budget stop is
+  `max_iter`); out-of-memory failures are not retried or sent to a denser tier (#138).
+- QC no longer replaces infinite values by default (`repair_infinite_values: false`).
+- Two-sided `phi_range` windows match across ±180°; an explicit `--phi` subset overrides
+  the configured phi window (#138, #139).
+- An explicit `experimental_data.file_path` wins over the legacy folder/filename pair;
+  `use_caching: false` is honoured; `memory_fraction` affects strategy routing (#80).
+- `diagnostic_covariance` moved from the result JSON to the NPZ; saved parameter names
+  follow solver order (#80).
+- XLA fast-math is no longer enabled on AVX-512 hosts (#139).
+- Config templates list only keys the code reads; static templates drop `execute_layers`
+  and `per_angle_mode` (#136, #139).
 - **Pre-stratified row input is refused by name on two routes** (#109). Hand-built
   rows (`phi_flat`, `t1_flat`, `t2_flat`, `g2_flat`) were misread without an error:
   the out-of-core route read `g2` as a `(n_phi, n_t1, n_t2)` grid in axis order (a
@@ -182,9 +260,9 @@ the rendered documentation.
     configured number of frames, with `t1`/`t2` consistent with `dt`.
   - The closest `wavevector_q` in the file is selected with no distance limit (first on a
     tie) and the difference is logged.
-  Not in this release: fit entry points checking the settings before solver choice, the
-  `sync_time_axis` origin rule, and removal of remaining `dt=0.001`/`0.01` defaults in
-  `service` and `cli/plot_families/simulated.py`; those follow in a second PR.
+  The remaining `dt` defaults in `service` and `cli/plot_families/simulated.py` were
+  removed later (#138). Still open: fit entry points checking the settings before solver
+  choice, and the `sync_time_axis` origin rule.
 - **The stratified solve restarts after a status 2, 3 or 4 stop until a restart gains
   nothing** (#117). NLSQ's trust-region solve can end with a tiny step or cost change
   away from a minimum and report `converged`; on one 1.2 million row `constant` fit

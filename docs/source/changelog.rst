@@ -8,7 +8,28 @@ current release line.
 Unreleased
 ----------
 
-*Nothing yet.*
+* **Breaking:** instrument settings (``dt``, frames, ``q``, gap) come only from
+  the configuration, with no defaults.
+* **Breaking:** stricter inputs. Bad config values, abbreviated CLI options,
+  malformed HDF5 files and non-finite data raise.
+* **Breaking:** unused modules and helpers were removed, and ``xpcsjax.cli``
+  no longer exports ``main``.
+* Unsorted and repeated phi angles are matched to the correct scaling, weights
+  and theory.
+* Uncertainties, reduced chi-squared and convergence status can differ from
+  v0.1.8.
+* Large-data fits are fixed: out-of-core parameters move, more fits stream, and
+  dropped chunks are reported.
+* Equal bounds and fixed parameters, including ``contrast``/``offset``, hold
+  their values.
+* APS-old q selection stays inside the configured band, and stale caches are
+  rebuilt.
+* New advisory far-lag noise diagnostic, plus per-angle scaling and angle labels
+  in saved results.
+* ``PySide6``, ``pyqtgraph`` and ``filelock`` are required, as is
+  ``nlsq>=0.8.1``.
+* ``--initial-*`` changes only the flagged, fitted parameter.
+* Full details in ``CHANGELOG.md``.
 
 v0.1.8 — codebase-review hardening: data-integrity fixes, covariance-contract unification, dead-code cleanup
 --------------------------------------------------------------------------------------------------------------
