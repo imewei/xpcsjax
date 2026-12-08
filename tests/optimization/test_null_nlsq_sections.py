@@ -183,3 +183,28 @@ def test_fit_runs_with_null_initial_values(mode):
     result = fit_nlsq_jax(_synthetic_data(mode), config)
 
     assert np.all(np.isfinite(np.asarray(result.parameters)))
+
+
+@pytest.mark.parametrize(
+    "initial",
+    [
+        {"active_parameters": ["D0"]},
+        {"parameter_names": ["D0"], "values": [1000.0]},
+    ],
+)
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic"])
+def test_fit_runs_when_some_parameters_have_no_value(mode, initial):
+    import argparse
+
+    from xpcsjax.cli.config_handling import apply_cli_overrides
+    from xpcsjax.optimization.nlsq.core import _get_default_initial_params
+
+    config = ConfigManager(config_override=_config(mode, extra_initial={"values": None, **initial}))
+    apply_cli_overrides(config, argparse.Namespace(initial_D0=1000.0))
+
+    result = fit_nlsq_jax(_synthetic_data(mode), config)
+
+    parameters = np.asarray(result.parameters)
+    assert np.all(np.isfinite(parameters))
+    # alpha is not fitted in either case, so it stays at its built-in start.
+    assert _get_default_initial_params(mode)["alpha"] in parameters

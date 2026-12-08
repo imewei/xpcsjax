@@ -1149,15 +1149,8 @@ def _load_initial_params_from_config(
     names = init_params["parameter_names"]
     values = init_params["values"]
 
-    # The templates ship ``values: null``: start from the built-in physics values.
-    if values is None:
-        defaults = _get_default_initial_params(analysis_mode)
-        names = _get_physical_param_names(analysis_mode)
-        values = [defaults[name] for name in names]
-        logger.info(
-            "initial_parameters.values is null; starting from %s",
-            dict(zip(names, values, strict=True)),
-        )
+    if values is None:  # the templates ship ``values: null``
+        names, values = [], []
 
     if len(names) != len(values):
         logger.warning(
@@ -1183,6 +1176,17 @@ def _load_initial_params_from_config(
         params[mapped_name] = coerce_finite_float(
             value, context=f"initial_parameters.values[{name}]"
         )
+
+    # The fit needs every physical parameter, fitted or held, to have a start.
+    defaults = _get_default_initial_params(analysis_mode)
+    missing = {
+        name: defaults[name]
+        for name in _get_physical_param_names(analysis_mode)
+        if name not in params
+    }
+    if missing:
+        params.update(missing)
+        logger.info("No initial value for %s; using the built-in ones", missing)
 
     # Add scaling parameters if missing
     # (config typically only includes physical parameters)
