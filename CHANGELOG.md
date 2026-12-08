@@ -31,7 +31,7 @@ the rendered documentation.
   `ok` / `insufficient` (fewer than 30 finite cells) / `constant` / `degenerate` /
   `unavailable`, with reasons `shape_mismatch`, `memory_guard` (working memory above
   1 GiB, N above about 18,900), `computation_failed`, and for the residual
-  `evaluation_failed`, `pairing_unverified` and `no_finite_residual`. The
+  `fit_failed`, `evaluation_failed`, `pairing_unverified` and `no_finite_residual`. The
   `two_component` residual is reported only when `phi_angles_list` is finite and
   strictly increasing. Advisory and read-only: it is not the fit's sigma, must not
   normalize chi-squared, and changes no weight, sigma, `quality_flag`, `nrmse` or gate.
@@ -48,9 +48,10 @@ the rendered documentation.
 - **Breaking:** unused code: `optimization.numerical_validation`,
   `optimization.batch_statistics`, `optimization.nlsq.jacobian`, `NLSQNumericalError`,
   several `jax_backend` batch/validation/performance helpers, unused parameter
-  validators, and the gradient-monitor reset/response methods and their two settings
-  (#136).
-- `experimental_data.cache_directory` (never read; now warns) and `memory_threshold_gb`
+  validators, and `GradientCollapseMonitor.get_response` / `compute_reset_params` and
+  their two settings (`reset_per_angle_to_mean`, `lambda_multiplier_on_collapse`) (#136).
+- `experimental_data.cache_directory` (never read; warns when `cache_file_path` is
+  not set) and `memory_threshold_gb`
   (only logged) (#81, #138).
 - **Unused code found by the Tier B review** (no fit result changes):
   `xpcsjax.data.config` (no importer in the package; the loader has its own
@@ -59,7 +60,8 @@ the rendered documentation.
   fitted two-time model), `jax_backend.get_device_info`, the write-only QC `_quality_history`
   and its `save_quality_history` option, and from `data/memory_manager.py` the three unused
   exception classes, `MemoryStats.get_pressure_level`, `MemoryPressureMonitor.get_pressure_trend`
-  (with its pressure-history buffer) and `AdvancedMemoryManager._optimize_garbage_collection`.
+  (with its pressure-history buffer) and `AdvancedMemoryManager._optimize_garbage_collection`
+  (#137).
 
 ### Fixed
 
@@ -158,15 +160,16 @@ the rendered documentation.
   `two_component` calls: `fit_nlsq_jax` returns the full physics vector with the
   held entries at zero uncertainty; `fit_nlsq_multi_phi` with every physics parameter
   held in `constant` mode raises a `ValueError` naming the cause. In `two_component`,
-  `ParameterManager.set_bounds` with equal bounds now holds the parameter at that value
-  (it kept varying), and `reseed_initial_values` no longer moves a held parameter
+  `HeterodyneParameterManager.set_bounds` with equal bounds now holds the parameter at
+  that value (it kept varying), and `reseed_initial_values` no longer moves a physics
+  parameter held by equal bounds
   (it logs a warning with the kept and ignored values).
 - `sigma_source` now says what the route divided by, not whether the caller supplied a
   `sigma` (#110, partly). The standard route reports `data_uniform_dropped` for a uniform
   `sigma` it drops before solving; sequential, out-of-core and stratified least-squares
   and CMA-ES fits report `default_constant_0.01` (CMA-ES with shear weighting adds
   `+shear_weights`) for the placeholder they divide by; a route that divides by 1 reports
-  `none_unweighted`. Hybrid-streaming results carry no basis yet. Sequential fits
+  `none_unweighted`. Sequential fits
   record `device_info["quality_flag_basis"] = "angle_success_rate"`: their rating counts
   solved angles and does not read chi-squared. The chi-squared scale differs by route, and
   the rows and fitted parameters can too (see "Which sigma each route divided by" in the
@@ -180,7 +183,7 @@ the rendered documentation.
 - **Breaking:** `dt` and the gap come only from `analyzer_parameters`, never from the
   data or the time spacing. `compute_theoretical_fits` requires `config=`;
   `calculate_diffusion_coefficient` and `calculate_shear_rate` require `dt`. The `t=0`
-  floor is `dt/2`, which moves results when the grid spacing differs from `dt` (#138).
+  floor is `dt/2` (at least 1e-8), which moves results when the grid spacing differs from `dt` (#138).
 - **Breaking:** APS-old loading keeps only rows inside the q band (no widening to the 10
   nearest). Matrix/bin count or shape mismatches, unsafe dtype narrowing and a bad
   `q_tolerance_fraction` raise. Older caches are rebuilt once (#80, #138).
@@ -250,8 +253,9 @@ the rendered documentation.
     given outside `laminar_flow` is ignored. The shared check is
     `xpcsjax.config.require_instrument_settings`, and it runs for dict and JSON
     configurations too. `XPCSJAX_VALIDATE_CONFIG=false` does not skip it.
-  - `xpcsjax-config --validate` prints `VALID`, `INCOMPLETE` (blank keys listed, exit 0, for
-    a draft made from a template) or `INVALID` (exit 1). `generate_config`/the CLI take
+  - `xpcsjax-config --validate` prints `Result: VALID`, `Result: INCOMPLETE` (blank keys
+    listed, exit 0, for a draft made from a template) or one `ERROR:` line per problem
+    (exit 1). `generate_config`/the CLI take
     `--start-frame`, `--frame-step`, `--time-unit` and `--gap`; the interactive builder asks
     for every setting.
   - Caches: `dt` and `wavevector_q` in cache metadata compare exactly; a cache without
@@ -263,8 +267,8 @@ the rendered documentation.
   The remaining `dt` defaults in `service` and `cli/plot_families/simulated.py` were
   removed later (#138). Still open: fit entry points checking the settings before solver
   choice, and the `sync_time_axis` origin rule.
-- **The stratified solve restarts after a status 2, 3 or 4 stop until a restart gains
-  nothing** (#117). NLSQ's trust-region solve can end with a tiny step or cost change
+- **The `laminar_flow` and static stratified solve restarts after a status 2, 3 or 4
+  stop until a restart gains nothing** (#117). NLSQ's trust-region solve can end with a tiny step or cost change
   away from a minimum and report `converged`; on one 1.2 million row `constant` fit
   the cost was 0.2% high. After such a stop the solve restarts from the result and
   keeps a restart only if it succeeded and its cost is lower by more than `ftol` times
@@ -331,8 +335,8 @@ the rendered documentation.
   and in `recovery_actions` an `nlsq_dropped_chunks:` entry for failed chunks
   and one for unusable covariance.
   Fitted parameters and chi-squared do not change.
-  A fixed parameter still reports 0.0 uncertainty on a flagged single fit
-  (multi-start reports `NaN`). Multi-start keeps the flag, and ranks a successful
+  A fixed parameter still reports 0.0 uncertainty on a flagged fit, single or
+  multi-start. Multi-start keeps the flag, and ranks a successful
   start with no dropped chunk above one that dropped some, even with a higher
   chi-squared. When no start succeeds and some dropped chunks, it does not raise
   and returns the best of those. Fits without a dropped chunk are unchanged.
@@ -523,9 +527,11 @@ the rendered documentation.
 - **Masked and equal-weight `two_component` fits work on the streaming tier.**
   NLSQ's streaming optimizer takes no `sigma`, so those fits raised. Masked
   pixels are now left out and a common weight is fitted as plain least squares;
-  uncertainties are NaN (`covariance_is_placeholder`) until the streaming
-  covariance has a rank check. Uneven weights still raise
-  `NotImplementedError`. Values stored in masked pixels take no part in the fit,
+  in `averaged` and `constant` modes uncertainties are NaN
+  (`covariance_is_placeholder`) until the streaming covariance has a rank check,
+  and uneven weights still raise `NotImplementedError` unless a `contrast`/`offset`
+  slot is held. `individual` mode (layer 2) weights every row by its `sigma` and
+  reports a rank-checked covariance. Values stored in masked pixels take no part in the fit,
   its scaling estimate or its gradient monitor.
 - **Large `laminar_flow` fits in `averaged` and `constant` modes now stream**
   (#88). Eligible fits (per-angle scaling on, no custom
@@ -569,8 +575,9 @@ the rendered documentation.
 - A homodyne fit that moved but has a non-finite solver covariance is reported as
   converged with an unknown (`NaN`) covariance instead of failed, after retrying;
   the attempt with the lowest solver cost is kept, also when a later retry raises.
-  With an unusable covariance, a solve the solver reports as unsuccessful,
-  including one that stops at its evaluation limit, is failed. This now also
+  With an unusable covariance, a solve the solver reports as unsuccessful is
+  failed; one that stops at its evaluation limit with a finite candidate and cost
+  is reported `max_iter` before the covariance is checked. This now also
   covers a finite covariance with a zero variance, previously reported as
   converged. An unsuccessful solve with a usable covariance is reported as
   before. `on_iteration` indices stay non-decreasing across those retries.
