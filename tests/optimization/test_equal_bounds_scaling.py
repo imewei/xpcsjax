@@ -109,21 +109,32 @@ def test_both_scaling_bounds_equal_hold_both_values():
 _HELD_TWO = {"contrast": 0.25, "offset": 1.05}  # the fixture simulates 0.3 and 1.0
 
 
-def _two_component_fit(which, per_angle_mode, n_phi=3):
+_VIA = ["bounds", "fixed_parameters"]
+
+
+def _hold(raw, which, value, via):
+    """Hold a two_component scaling value by equal bounds or by ``fixed_parameters``."""
+    if via == "bounds":
+        space = raw.setdefault("parameter_space", {})
+        space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
+    else:
+        raw.setdefault("initial_parameters", {})["fixed_parameters"] = {which: value}
+
+
+def _two_component_fit(which, per_angle_mode, n_phi=3, via="bounds"):
     cfg, data = make_cfgmgr_and_data(n_phi=n_phi, n_t=12)
     raw = copy.deepcopy(cfg.config)
-    value = _HELD_TWO[which]
-    space = raw.setdefault("parameter_space", {})
-    space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
+    _hold(raw, which, _HELD_TWO[which], via)
     nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
     nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
     return fit_nlsq(data, ConfigManager(config_override=raw)), n_phi
 
 
+@pytest.mark.parametrize("via", _VIA)
 @pytest.mark.parametrize("which", ["contrast", "offset"])
 @pytest.mark.parametrize("per_angle_mode", ["averaged", "individual"])
-def test_two_component_equal_scaling_bounds_hold_the_value(per_angle_mode, which):
-    result, n_phi = _two_component_fit(which, per_angle_mode)
+def test_two_component_equal_scaling_bounds_hold_the_value(per_angle_mode, which, via):
+    result, n_phi = _two_component_fit(which, per_angle_mode, via=via)
 
     p = np.asarray(result.parameters)
     n_scaling = 1 if per_angle_mode == "averaged" else n_phi
@@ -139,9 +150,10 @@ def test_two_component_equal_scaling_bounds_hold_the_value(per_angle_mode, which
     assert result.nlsq_diagnostics["covariance_dof"]["n_params"] == n_free
 
 
+@pytest.mark.parametrize("via", _VIA)
 @pytest.mark.parametrize("which", ["contrast", "offset"])
-def test_two_component_constant_mode_freezes_the_held_value(which):
-    result, n_phi = _two_component_fit(which, "constant")
+def test_two_component_constant_mode_freezes_the_held_value(which, via):
+    result, n_phi = _two_component_fit(which, "constant", via=via)
 
     diag = result.nlsq_diagnostics
     frozen = np.asarray(diag[f"{which}_per_angle_fixed"])
@@ -191,16 +203,16 @@ def test_sequential_route_holds_the_scaling_value():
     assert np.all(contrast_unc == 0.0)
 
 
-def _held_two_component(extra_nlsq=None):
+def _held_two_component(extra_nlsq=None, via="bounds"):
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
-    space = raw.setdefault("parameter_space", {})
-    space["bounds"] = [*space.get("bounds", []), {"name": "offset", "min": 1.05, "max": 1.05}]
+    _hold(raw, "offset", 1.05, via)
     raw.setdefault("optimization", {}).setdefault("nlsq", {}).update(extra_nlsq or {})
     return ConfigManager(config_override=raw), data
 
 
-def test_two_component_hybrid_streaming_route_holds_the_scaling_value(monkeypatch):
+@pytest.mark.parametrize("via", _VIA)
+def test_two_component_hybrid_streaming_route_holds_the_scaling_value(monkeypatch, via):
     from xpcsjax.optimization.nlsq import heterodyne_memory
 
     monkeypatch.setattr(
@@ -215,7 +227,7 @@ def test_two_component_hybrid_streaming_route_holds_the_scaling_value(monkeypatc
         "gauss_newton_max_iterations": 10,
         "verbose": 0,
     }
-    cfg, data = _held_two_component({"hybrid_streaming": hybrid})
+    cfg, data = _held_two_component({"hybrid_streaming": hybrid}, via=via)
 
     result = fit_nlsq(data, cfg)
 
@@ -232,13 +244,13 @@ _ESCAPES = {
 }
 
 
+@pytest.mark.parametrize("via", _VIA)
 @pytest.mark.parametrize("per_angle_mode", ["averaged", "individual", "constant"])
 @pytest.mark.parametrize("escape", list(_ESCAPES))
-def test_two_component_global_escapes_hold_the_scaling_value(escape, per_angle_mode):
+def test_two_component_global_escapes_hold_the_scaling_value(escape, per_angle_mode, via):
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
-    space = raw.setdefault("parameter_space", {})
-    space["bounds"] = [*space.get("bounds", []), {"name": "offset", "min": 1.05, "max": 1.05}]
+    _hold(raw, "offset", 1.05, via)
     nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
     nlsq.update(copy.deepcopy(_ESCAPES[escape]))
     nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode

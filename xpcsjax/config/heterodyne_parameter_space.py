@@ -45,8 +45,7 @@ def registry_info(name: str):
 
 
 # Public template names (``v_beta``, ``phi0_het``) disambiguate the heterodyne
-# velocity exponent and flow angle from homodyne's ``beta``/``phi0`` — see the
-# header of ``templates/xpcsjax_two_component.yaml``. The parameter space,
+# velocity exponent and flow angle from homodyne's ``beta``/``phi0``. The parameter space,
 # kernel, and registry-group lookups all use the canonical kernel names, so
 # inbound ``initial_parameters`` names are translated here. Kept heterodyne-
 # local (not added to the global PARAMETER_NAME_MAPPING) so homodyne's distinct
@@ -596,15 +595,17 @@ def _apply_fixed_parameters(space: ParameterSpace, config: dict[str, Any]) -> No
         fixed_value = coerce_finite_float(
             value, context=f"initial_parameters.fixed_parameters[{canonical!r}]"
         )
-        if canonical in ALL_PARAM_NAMES:
-            lower, upper = space.bounds[canonical]
-            if lower == upper and fixed_value != lower:
-                raise ValueError(
-                    f"{canonical!r} has equal min/max bounds ({lower:g}), which fix it, "
-                    f"but fixed_parameters gives {fixed_value:g}. Make them agree."
-                )
+        lower, upper = space.bounds[canonical]
+        if lower == upper and fixed_value != lower:
+            raise ValueError(
+                f"{canonical!r} has equal min/max bounds ({lower:g}), which fix it, "
+                f"but fixed_parameters gives {fixed_value:g}. Make them agree."
+            )
         space.values[canonical] = fixed_value
         space.vary[canonical] = False
+        # The joint solvers ignore vary for scaling; equal bounds are what holds it.
+        if canonical not in ALL_PARAM_NAMES:
+            space.bounds[canonical] = (fixed_value, fixed_value)
         logger.debug("fixed_parameters: fixed %s = %.6g", canonical, value)
 
 
