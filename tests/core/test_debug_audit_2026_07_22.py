@@ -175,3 +175,61 @@ def test_heterodyne_chi_squared_ignores_diagonal_and_frame0_perturbation():
         "corrupting only the excluded (t=0 / diagonal) support must not "
         "change chi-squared once masking matches compute_residuals"
     )
+
+
+def test_heterodyne_chi_squared_masks_nonpositive_and_nonfinite_weights():
+    """chi2 must equal sum(residuals**2) when weights hold 0 / negative / NaN / inf
+    entries: a masked pixel is not an observation on either path."""
+    n_t = 8
+    t = jnp.arange(1, n_t + 1, dtype=jnp.float64) * 0.1
+    q, dt, phi_angle = 0.0054, 0.1, 0.0
+    contrast, offset = 0.18, 1.05
+    params = _het_params()
+    c2_model = compute_c2_heterodyne(params, t, q, dt, phi_angle, contrast, offset)
+    rng = np.random.default_rng(1)
+    c2_data = jnp.asarray(np.asarray(c2_model) + 0.01 * rng.standard_normal((n_t, n_t)))
+    w = np.full((n_t, n_t), 2.0)
+    w[2, 3], w[4, 5], w[5, 2], w[6, 3] = 0.0, -1.0, np.nan, np.inf
+    weights = jnp.asarray(w)
+
+    chi2 = compute_chi_squared_het(params, t, q, dt, phi_angle, c2_data, weights, contrast, offset)
+    residuals = compute_residuals_het(
+        params, t, q, dt, phi_angle, c2_data, weights, contrast, offset
+    )
+    assert jnp.isfinite(chi2)
+    assert jnp.allclose(chi2, jnp.sum(residuals**2), rtol=1e-10)
+
+
+def test_heterodyne_model_from_config_tolerates_null_scaling_section():
+    """``scaling: null`` in YAML must behave like an absent section."""
+    from tests.optimization.test_heterodyne_tied_result_assembly import _tied_config_dict
+    from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
+
+    cfg = _tied_config_dict(np.array([0.0]), "constant")
+    cfg["scaling"] = None
+    model = HeterodyneModel.from_config(cfg)
+    assert model.scaling is not None
+
+
+def test_heterodyne_chi_squared_zero_weight_huge_value_does_not_overflow():
+    """A zero-weight pixel holding 1e200 must not become 0 * inf = NaN."""
+    n_t = 8
+    t = jnp.arange(1, n_t + 1, dtype=jnp.float64) * 0.1
+    q, dt, phi_angle = 0.0054, 0.1, 0.0
+    contrast, offset = 0.18, 1.05
+    params = _het_params()
+    c2_model = np.asarray(compute_c2_heterodyne(params, t, q, dt, phi_angle, contrast, offset))
+    c2_data = c2_model + 0.01
+    c2_data[2, 3] = 1e200
+    w = np.full((n_t, n_t), 2.0)
+    w[2, 3] = 0.0
+    chi2 = compute_chi_squared_het(
+        params, t, q, dt, phi_angle, jnp.asarray(c2_data), jnp.asarray(w), contrast, offset
+    )
+    assert jnp.isfinite(chi2)
+    clean = c2_data.copy()
+    clean[2, 3] = c2_model[2, 3]
+    expected = compute_chi_squared_het(
+        params, t, q, dt, phi_angle, jnp.asarray(clean), jnp.asarray(w), contrast, offset
+    )
+    assert jnp.allclose(chi2, expected, rtol=1e-10)

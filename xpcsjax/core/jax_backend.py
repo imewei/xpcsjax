@@ -77,6 +77,9 @@ logger = get_logger(__name__)
 # Performance Optimization (Spec 001 - FR-002): LRU eviction for better cache utilization
 _meshgrid_cache: OrderedDict[tuple, tuple] = OrderedDict()
 _MESHGRID_CACHE_MAX_SIZE = 64  # Increased for 23-angle datasets
+# Entry count alone is not a memory bound (64 grids of 2000x2000 float64 pairs ~ 4 GB), so
+# the cache is also capped by the total size of the cached grids.
+_MESHGRID_CACHE_MAX_BYTES = 256 * 1024 * 1024
 # Points in the dt-spaced grid the g1 kernels fall back to when the caller passes
 # no ``time_grid``. Times beyond ``(FALLBACK_TIME_GRID_SIZE - 1) * dt`` clamp to its
 # last point, so callers without a grid must reject such data (see NLSQAdapter).
@@ -138,8 +141,7 @@ def get_cached_meshgrid(t1: "jnp.ndarray", t2: "jnp.ndarray") -> tuple:
     # Don't cache large pooled data (element-wise matched, shouldn't mesh)
     # Use safe len check for JAX tracing compatibility
     try:
-        n1 = len(t1)
-        if n1 > 2000:
+        if len(t1) > 2000:
             with _cache_lock:
                 _cache_stats["skipped_large"] += 1  # T041: Track skipped large arrays
             return t1, t2
@@ -176,12 +178,23 @@ def get_cached_meshgrid(t1: "jnp.ndarray", t2: "jnp.ndarray") -> tuple:
     # Create meshgrid outside the lock (pure XLA work — don't serialize it).
     t1_grid, t2_grid = jnp.meshgrid(t1, t2, indexing="ij")
 
+    entry_bytes = int(t1_grid.nbytes) + int(t2_grid.nbytes)
     with _cache_lock:
-        # Performance Optimization (Spec 001 - FR-002, T020): LRU eviction
-        if len(_meshgrid_cache) >= _MESHGRID_CACHE_MAX_SIZE and key not in _meshgrid_cache:
-            # Remove least recently used entry (first in OrderedDict)
-            _meshgrid_cache.popitem(last=False)
-            _cache_stats["evictions"] += 1  # T041: Track evictions
+        if entry_bytes > _MESHGRID_CACHE_MAX_BYTES:
+            _cache_stats["skipped_large"] += 1
+            return t1_grid, t2_grid
+        # Performance Optimization (Spec 001 - FR-002, T020): LRU eviction, bounded by both
+        # entry count and total cached bytes.
+        if key not in _meshgrid_cache:
+            cached_bytes = sum(int(a.nbytes) + int(b.nbytes) for a, b in _meshgrid_cache.values())
+            while _meshgrid_cache and (
+                len(_meshgrid_cache) >= _MESHGRID_CACHE_MAX_SIZE
+                or cached_bytes + entry_bytes > _MESHGRID_CACHE_MAX_BYTES
+            ):
+                # Remove least recently used entry (first in OrderedDict)
+                old1, old2 = _meshgrid_cache.popitem(last=False)[1]
+                cached_bytes -= int(old1.nbytes) + int(old2.nbytes)
+                _cache_stats["evictions"] += 1  # T041: Track evictions
         _meshgrid_cache[key] = (t1_grid, t2_grid)
     return t1_grid, t2_grid
 
@@ -820,6 +833,22 @@ def compute_g1_diffusion(
     ValueError
         If ``dt`` is None — the ``0.5 * q² * dt`` factor is dt-dependent and
         there is no safe default frame rate.
+
+    Notes
+    -----
+    Output layout depends on the time-axis shapes (see :func:`get_cached_meshgrid`):
+
+    * 1-D ``t1``/``t2`` with at most 2000 points are expanded to an ``indexing="ij"``
+      meshgrid, so the result is the matrix ``g1[t1_i, t2_j]``.
+    * 1-D ``t1``/``t2`` with MORE than 2000 points are NOT expanded: they are read as
+      paired element-wise samples (one g1 value per ``(t1[i], t2[i])``), and the
+      result has one entry per pair. Pass ``time_grid`` with the full time axis
+      for such inputs.
+    * 2-D ``t1``/``t2`` are used as given (an explicit meshgrid); callers needing
+      matrix output for more than 2000 times must pass 2-D grids.
+
+    The 2000-point cutoff is a heuristic on the length of the 1-D inputs, not a
+    flag; ``compute_g2_scaled`` additionally rebuilds the meshgrid itself.
     """
     # Handle 1D time arrays by creating meshgrids (cached for performance)
     # The cache avoids recreating the same meshgrid ~23 times per iteration (once per phi)
@@ -902,6 +931,14 @@ def compute_g1_shear(
     -----
     ``dt`` validation is performed by the caller (the residual function)
     before JIT compilation to avoid JAX tracing issues.
+
+    Output layout depends on the time-axis shapes (see :func:`get_cached_meshgrid`):
+    1-D ``t1``/``t2`` with at most 2000 points are expanded to an ``indexing="ij"``
+    meshgrid (matrix output); 1-D inputs with MORE than 2000 points are NOT expanded
+    and are read as paired element-wise samples, one value per ``(t1[i], t2[i])``
+    (pass ``time_grid`` with the full time axis); 2-D inputs are used as given, so
+    callers needing matrix output above 2000 times must pass an explicit 2-D
+    meshgrid. The cutoff is a heuristic on the 1-D length, not a flag.
     """
     # Note: dt validation moved to caller to avoid JAX tracing issues.
     # The residual function validates dt before JIT compilation.
@@ -971,13 +1008,32 @@ def compute_g1_total(
     Returns
     -------
     jnp.ndarray
-        Total g1 correlation function with shape ``(n_phi, n_times, n_times)``.
+        Total g1 correlation function. Matrix mode (1-D inputs of at most 2000
+        points, or explicit 2-D grids) gives ``(n_phi, n_times, n_times)``;
+        element-wise mode (1-D inputs of more than 2000 points) gives one value per
+        paired ``(t1[i], t2[i])`` sample. See Notes.
 
     Raises
     ------
     ValueError
         If ``dt`` is None — physics factors are dt-dependent and there is no
         safe default frame rate.
+
+    Notes
+    -----
+    Output layout depends on the time-axis shapes (see :func:`get_cached_meshgrid`):
+
+    * 1-D ``t1``/``t2`` with at most 2000 points are expanded to an ``indexing="ij"``
+      meshgrid, so the result is the matrix ``g1[t1_i, t2_j]``.
+    * 1-D ``t1``/``t2`` with MORE than 2000 points are NOT expanded: they are read as
+      paired element-wise samples (one g1 value per ``(t1[i], t2[i])``), and the
+      result has one entry per pair. Pass ``time_grid`` with the full time axis
+      for such inputs.
+    * 2-D ``t1``/``t2`` are used as given (an explicit meshgrid); callers needing
+      matrix output for more than 2000 times must pass 2-D grids.
+
+    The 2000-point cutoff is a heuristic on the length of the 1-D inputs, not a
+    flag; ``compute_g2_scaled`` additionally rebuilds the meshgrid itself.
     """
     # Note: dt validation moved to caller to avoid JAX tracing issues.
     # The residual function validates dt before JIT compilation.

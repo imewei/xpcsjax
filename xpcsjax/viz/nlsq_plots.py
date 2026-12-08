@@ -256,6 +256,59 @@ def _homodyne_scaling_arrays(
     return contrasts, offsets, physical_params, names
 
 
+def _homodyne_row_scaling(
+    contrasts: np.ndarray, offsets: np.ndarray, data: dict[str, Any], i: int
+) -> tuple[float, float]:
+    """Return the ``(contrast, offset)`` the fit used for data row ``i`` (homodyne).
+
+    Shared by the surface evaluator and the NPZ/JSON artifact export so the two
+    can never diverge. With the scalar legacy layout (``n_phi == 1``) the single
+    pair applies to every row.
+    """
+    if contrasts.size <= 1:
+        return (
+            float(contrasts[0]) if contrasts.size else 0.0,
+            float(offsets[0]) if offsets.size else 1.0,
+        )
+    # The homodyne fit stores per-angle scaling in SORTED-unique phi
+    # order; ``i`` is a data row. Map row -> sorted slot (identity for
+    # ascending phi). Duplicate-phi CMA-ES fits keep one slot per ROW
+    # (contrasts.size == n_rows > n_unique): keep the row index then.
+    phi_rows = np.asarray(data.get("phi_angles_list", []), dtype=float)
+    if i < phi_rows.size and contrasts.size == np.unique(phi_rows).size:
+        i = int(np.searchsorted(np.unique(phi_rows), phi_rows[i]))
+    return float(contrasts[i]), float(offsets[i])
+
+
+def _per_angle_scaling_rows(
+    model: Any, result: Any, data: dict[str, Any], n_rows: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-surface-row ``(contrast, offset)`` arrays, as used to evaluate each row."""
+    if _is_homodyne_family(model):
+        contrasts, offsets, _, _ = _homodyne_scaling_arrays(model, result)
+        pairs = []
+        for i in range(n_rows):
+            try:
+                pairs.append(_homodyne_row_scaling(contrasts, offsets, data, i))
+            except IndexError:
+                # No fitted pair for this row: the surface loop logs the failed angle and
+                # leaves a NaN gap; export NaN scaling for it rather than failing the export.
+                pairs.append((float("nan"), float("nan")))
+        return (
+            np.array([c for c, _ in pairs], dtype=np.float64),
+            np.array([o for _, o in pairs], dtype=np.float64),
+        )
+    try:
+        contrasts, offsets, _, _ = _unpack_heterodyne_scaling(model, result, n_phi_expected=n_rows)
+    except ValueError:
+        # Same contract as above: the surface loop reports the failure per angle.
+        return np.full(n_rows, np.nan), np.full(n_rows, np.nan)
+    return (
+        np.asarray(contrasts, dtype=np.float64)[:n_rows],
+        np.asarray(offsets, dtype=np.float64)[:n_rows],
+    )
+
+
 def _heterodyne_physics_is_head(diagnostics: dict[str, Any]) -> bool:
     """Whether the heterodyne physics block is the HEAD of the param/uncertainty vector.
 
@@ -279,6 +332,22 @@ def _heterodyne_physics_is_head(diagnostics: dict[str, Any]) -> bool:
     if mode == "constant":
         return True
     return False
+
+
+def _frozen_constant_scaling(diagnostics: dict[str, Any]) -> tuple[Any, Any]:
+    """Return the frozen ``(contrast, offset)`` arrays of a heterodyne 'constant' fit."""
+    try:
+        return (
+            np.asarray(diagnostics["contrast_per_angle_fixed"], dtype=float),
+            np.asarray(diagnostics["offset_per_angle_fixed"], dtype=float),
+        )
+    except KeyError as exc:
+        raise NotImplementedError(
+            f"Heterodyne 'constant' scaling result lacks the frozen-scaling "
+            f"diagnostic {exc.args[0]!r} (needs 'contrast_per_angle_fixed' and "
+            f"'offset_per_angle_fixed'); xpcsjax viz cannot reconstruct the "
+            f"per-angle scaling."
+        ) from None
 
 
 def _unpack_result_params(
@@ -341,8 +410,7 @@ def _unpack_result_params(
         # diagnostics — params[:n_physical] is the entire vector.
         if mode == "constant":
             physical_params = params[:n_physical].copy()
-            c_fixed = np.asarray(diagnostics["contrast_per_angle_fixed"], dtype=float)
-            o_fixed = np.asarray(diagnostics["offset_per_angle_fixed"], dtype=float)
+            c_fixed, o_fixed = _frozen_constant_scaling(diagnostics)
             return (
                 float(c_fixed.mean()),
                 float(o_fixed.mean()),
@@ -468,8 +536,7 @@ def _unpack_heterodyne_scaling(
     # and is carried in diagnostics.
     if mode == "constant":
         physical_params = params[:n_physical].copy()
-        contrasts = np.asarray(diagnostics["contrast_per_angle_fixed"], dtype=float).ravel()
-        offsets = np.asarray(diagnostics["offset_per_angle_fixed"], dtype=float).ravel()
+        contrasts, offsets = (a.ravel() for a in _frozen_constant_scaling(diagnostics))
         if contrasts.size != n_phi_expected or offsets.size != n_phi_expected:
             raise ValueError(
                 f"Constant-mode per-angle scaling has {contrasts.size} contrasts / "
@@ -593,20 +660,8 @@ def _evaluate_c2_per_angle(
         # Per-angle scaling: render THIS angle with its own (contrast, offset),
         # matching upstream homodyne's per-angle plots. With the scalar legacy
         # layout (n_phi == 1) the single pair applies to every angle.
-        if contrasts.size <= 1:
-            contrast = float(contrasts[0]) if contrasts.size else 0.0
-            offset = float(offsets[0]) if offsets.size else 1.0
-        else:
-            i = _resolve_phi_index(data, phi_deg, phi_index)
-            # The homodyne fit stores per-angle scaling in SORTED-unique phi
-            # order; ``i`` is a data row. Map row -> sorted slot (identity for
-            # ascending phi). Duplicate-phi CMA-ES fits keep one slot per ROW
-            # (contrasts.size == n_rows > n_unique): keep the row index then.
-            phi_rows = np.asarray(data.get("phi_angles_list", []), dtype=float)
-            if i < phi_rows.size and contrasts.size == np.unique(phi_rows).size:
-                i = int(np.searchsorted(np.unique(phi_rows), phi_rows[i]))
-            contrast = float(contrasts[i])
-            offset = float(offsets[i])
+        row = _resolve_phi_index(data, phi_deg, phi_index) if contrasts.size > 1 else 0
+        contrast, offset = _homodyne_row_scaling(contrasts, offsets, data, row)
         # HomodyneModel (the stateful wrapper) carries pre-computed grids /
         # physics-factors and exposes a single-angle helper. The bare
         # CombinedModel that ``make_model`` returns for static_*/laminar_flow
@@ -1260,6 +1315,8 @@ def _save_fit_artifacts(
     unidentified: frozenset[str] = frozenset(),
     contrast: float,
     offset: float,
+    contrast_per_angle: np.ndarray | None = None,
+    offset_per_angle: np.ndarray | None = None,
     reduced_chi_squared: float,
     convergence_status: str,
     iterations: int,
@@ -1292,6 +1349,11 @@ def _save_fit_artifacts(
         "offset": np.float64(offset),
         "reduced_chi_squared": np.float64(reduced_chi_squared),
     }
+    # Scalars above are across-angle summaries; the per-angle arrays (surface-row
+    # order) are the pairs that actually produced each c2_fitted[i].
+    if contrast_per_angle is not None and offset_per_angle is not None:
+        arrays["contrast_per_angle"] = np.asarray(contrast_per_angle, dtype=np.float64)
+        arrays["offset_per_angle"] = np.asarray(offset_per_angle, dtype=np.float64)
 
     try:
         _write_npz_compressed(npz_path, arrays, compression=compression)
@@ -1316,6 +1378,15 @@ def _save_fit_artifacts(
             "parameters": fit_parameters,
             "contrast": float(contrast),
             "offset": float(offset),
+            "scalar_scaling_is_summary": "across-angle mean; see *_per_angle",
+            **(
+                {
+                    "contrast_per_angle": [float(v) for v in np.ravel(contrast_per_angle)],
+                    "offset_per_angle": [float(v) for v in np.ravel(offset_per_angle)],
+                }
+                if contrast_per_angle is not None and offset_per_angle is not None
+                else {}
+            ),
             "reduced_chi_squared": float(reduced_chi_squared),
             "convergence_status": str(convergence_status),
             "iterations": int(iterations),
@@ -1795,6 +1866,8 @@ def generate_nlsq_plots(
     contrast, offset, physical_params, parameter_names = _unpack_result_params(
         model, result, config_dict
     )
+    # Per-row pairs via the same lookup the surface evaluator uses.
+    contrast_rows, offset_rows = _per_angle_scaling_rows(model, result, data, int(phi_angles.size))
 
     # Pre-allocate fitted surface with NaN sentinel
     c2_fitted = np.full_like(c2_exp, np.nan, dtype=float)
@@ -1960,6 +2033,8 @@ def generate_nlsq_plots(
         unidentified=unidentified_parameter_names(getattr(result, "nlsq_diagnostics", None)),
         contrast=float(contrast),
         offset=float(offset),
+        contrast_per_angle=contrast_rows,
+        offset_per_angle=offset_rows,
         reduced_chi_squared=chi2_red,
         convergence_status=str(result.convergence_status),
         iterations=int(result.iterations),

@@ -113,6 +113,14 @@ class NLSQPreStratifiedInputError(NLSQOptimizationError):
     """
 
 
+class AntiDegeneracyConfigError(ValueError):
+    """A rejected ``anti_degeneracy`` setting.
+
+    Best-effort solver handlers must re-raise it: falling back would silently
+    run a different fit than the one configured.
+    """
+
+
 class EngineRouteDeclined(NotImplementedError):  # noqa: N818 - a routing signal, not an error
     """The two_component engine route deliberately does not handle this fit.
 

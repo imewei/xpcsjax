@@ -3,8 +3,7 @@ gone from ALL FOUR templates — including the deferred static ones — because 
 fields no longer exist on the dataclasses.
 
 Each template must still LOAD into its ConfigManager without error and
-round-trip. Static modes keep their per_angle_mode pin (isotropic 'constant',
-anisotropic 'auto'); only the dead reparam knobs are removed.
+round-trip.
 
 The removed-key literals are assembled from fragments so this test file does not
 itself contain the whole-word tokens (keeps the section 6 grep-zero gate at

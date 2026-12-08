@@ -1,14 +1,14 @@
 """Parallel chunk accumulation for NLSQ streaming optimizer.
 
-Dispatches chunk computations to a process pool and reduces
-J^T J, J^T r, chi2 accumulators. Falls back to sequential
-when n_chunks < 10 or pool creation fails.
+Reduces per-chunk J^T J, J^T r, chi2 accumulators (in-process, in a fixed
+round-robin partition order). Per-chunk compute is parallelised by
+``OOCComputePool``.
 
 Also provides ``create_ooc_kernels`` factory and ``OOCComputePool``
 for parallelizing the per-chunk JIT compute across persistent workers.
 
-Matrix addition is associative and commutative, so parallel
-accumulation produces identical results to sequential.
+Floating-point addition is not associative: the partitioned reduction can
+differ from the plain sequential sum in the last bits, but is deterministic.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from __future__ import annotations
 import multiprocessing
 import multiprocessing.shared_memory
 import os
-import pickle
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -38,10 +37,28 @@ _MIN_CHUNKS_FOR_PARALLEL_COMPUTE = 10
 _BATCH_TIMEOUT_BASE_S = 300.0
 _BATCH_TIMEOUT_PER_CHUNK_S = 10.0
 
+# Size bound for the workers' persistent JAX compilation cache (JAX default: unbounded).
+_WORKER_JAX_CACHE_MAX_BYTES = 1 << 30
+
 
 def _batch_timeout(n_futures: int) -> float:
     """Return the as_completed() timeout budget for ``n_futures`` chunks."""
     return _BATCH_TIMEOUT_BASE_S + _BATCH_TIMEOUT_PER_CHUNK_S * n_futures
+
+
+def _gather_in_submission_order(futures: list[Any]) -> list[Any]:
+    """Return ``future.result()`` for each future in submission order.
+
+    Waits with the batch timeout via ``as_completed`` (so a hung worker still
+    raises ``TimeoutError`` and worker errors surface promptly), but hands the
+    results back in submission order so floating-point reductions are
+    run-to-run reproducible for a fixed partitioning.
+    """
+    from concurrent.futures import as_completed
+
+    for future in as_completed(futures, timeout=_batch_timeout(len(futures))):
+        future.result()
+    return [future.result() for future in futures]
 
 
 def should_use_parallel_accumulation(n_chunks: int) -> bool:
@@ -107,10 +124,14 @@ def accumulate_chunks_parallel(
     chunks: list[tuple[np.ndarray, np.ndarray, float]],
     n_workers: int = 4,
 ) -> tuple[np.ndarray, np.ndarray, float, int]:
-    """Accumulate chunk results in parallel via process pool.
+    """Accumulate chunk results with a round-robin partitioned reduction.
 
-    Partitions chunks across workers, each computes partial sums,
-    then reduces. Falls back to sequential on failure.
+    The chunk results are small ``(n_params, n_params)`` matrices already in
+    host memory, so summing them costs microseconds; spawning a process pool
+    (and re-importing JAX in each worker) per call cost orders of magnitude
+    more. The partial sums are therefore computed in-process, in round-robin
+    partitions reduced in partition order, so results are run-to-run
+    reproducible. Per-chunk evaluation stays parallel in ``OOCComputePool``.
 
     Parameters
     ----------
@@ -120,7 +141,8 @@ def accumulate_chunks_parallel(
         - Jtr: (n_params,) vector
         - chi2: scalar cost contribution
     n_workers : int
-        Number of parallel workers.
+        Number of partitions for the partial sums (``< 1`` or fewer than
+        ``_MIN_CHUNKS_FOR_PARALLEL`` chunks reduces sequentially).
 
     Returns
     -------
@@ -133,82 +155,18 @@ def accumulate_chunks_parallel(
     count : int
         Number of chunks accumulated.
     """
-    from concurrent.futures import (
-        ProcessPoolExecutor,
-        as_completed,
-    )
-    from concurrent.futures import TimeoutError as FuturesTimeoutError
-
-    if n_workers < 1:
+    if n_workers < 1 or len(chunks) < _MIN_CHUNKS_FOR_PARALLEL:
         return accumulate_chunks_sequential(chunks)
 
-    if len(chunks) < _MIN_CHUNKS_FOR_PARALLEL:
-        return accumulate_chunks_sequential(chunks)
+    # Round-robin partitions; empty ones are skipped (as the pooled path did).
+    partials = [
+        accumulate_chunks_sequential(chunks[w::n_workers])
+        for w in range(n_workers)
+        if chunks[w::n_workers]
+    ]
 
-    # Partition chunks across workers
-    partitions: list[list[tuple[np.ndarray, np.ndarray, float]]] = [[] for _ in range(n_workers)]
-    for i, chunk in enumerate(chunks):
-        partitions[i % n_workers].append(chunk)
-
-    ctx = multiprocessing.get_context("spawn")
-    executor: ProcessPoolExecutor | None = None
-    try:
-        # Deliberately not a `with` block: ProcessPoolExecutor.__exit__ calls
-        # shutdown(wait=True), which would join every worker -- including a
-        # hung one -- before the `except FuturesTimeoutError` fallback below
-        # is ever reached, silently defeating the as_completed() timeout.
-        executor = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
-        futures = [
-            executor.submit(accumulate_chunks_sequential, partition)
-            for partition in partitions
-            if partition
-        ]
-
-        total_JtJ: np.ndarray | None = None
-        total_Jtr: np.ndarray | None = None
-        total_chi2 = 0.0
-        total_count = 0
-
-        # ponytail: timeout must be on as_completed() itself — a per-future
-        # future.result(timeout=...) only bounds an already-completed future;
-        # as_completed() with no timeout blocks forever waiting for a hung one.
-        # ceiling: one hung worker delays the whole batch until the shared
-        # batch-level timeout, even if every other future finished quickly.
-        # upgrade: if that granularity ever matters, track a per-future
-        # deadline off the remaining batch budget instead of one flat timeout.
-        for future in as_completed(futures, timeout=_batch_timeout(len(futures))):
-            JtJ, Jtr, chi2, count = future.result()
-            if total_JtJ is None:
-                total_JtJ = np.zeros_like(JtJ)
-                total_Jtr = np.zeros_like(Jtr)
-            total_JtJ += JtJ
-            total_Jtr += Jtr
-            total_chi2 += chi2
-            total_count += count
-
-        # All futures completed within budget: safe to join workers now.
-        executor.shutdown(wait=True)
-
-        if total_JtJ is None or total_Jtr is None:
-            raise ValueError("No partitions produced results")
-        return total_JtJ, total_Jtr, total_chi2, total_count
-
-    except (OSError, RuntimeError, pickle.PicklingError, FuturesTimeoutError) as e:
-        # Includes as_completed()'s FuturesTimeoutError on a hung worker.
-        # The pool itself is abandoned (non-blocking) by the `finally`
-        # below, not here — degrade to sequential and let it run.
-        logger.warning("Parallel chunk accumulation failed (%s), falling back to sequential", e)
-        return accumulate_chunks_sequential(chunks)
-    finally:
-        # Without the `with` block, any exception NOT in the tuple above
-        # (e.g. a shape-mismatch ValueError from the JtJ/Jtr accumulation,
-        # or a worker-side error re-raised by future.result()) would
-        # otherwise propagate past this function with the pool never shut
-        # down. shutdown(wait=False) on an already-shutdown executor is a
-        # documented no-op, so this is safe to run unconditionally on every
-        # exit path (including the already-shutdown success path above).
-        if executor is not None:
-            executor.shutdown(wait=False, cancel_futures=True)
+    total_JtJ, total_Jtr, total_chi2, _ = accumulate_chunks_sequential([p[:3] for p in partials])
+    return total_JtJ, total_Jtr, total_chi2, len(chunks)
 
 
 # ============================================================================
@@ -396,13 +354,17 @@ def _ooc_worker_init(
 
     jax.config.update("jax_enable_x64", True)
 
-    # Persistent compilation cache (CLAUDE.md rule #9)
+    # Persistent compilation cache. xpcsjax-specific default
+    # dir (never the upstream homodyne package's), JAX's normal min-compile-time
+    # threshold (sub-second compiles are not worth persisting), and a bounded size
+    # unless the user set one explicitly.
     cache_dir = os.environ.get(
         "JAX_COMPILATION_CACHE_DIR",
-        str(Path(os.path.expanduser("~/.cache/homodyne/jax_cache"))),
+        str(Path(os.path.expanduser("~/.cache/xpcsjax/jax_cache"))),
     )
     jax.config.update("jax_compilation_cache_dir", cache_dir)
-    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
+    if "JAX_COMPILATION_CACHE_MAX_SIZE" not in os.environ:
+        jax.config.update("jax_compilation_cache_max_size", _WORKER_JAX_CACHE_MAX_BYTES)
 
     # Attach to shared memory arrays (zero-copy)
     _w_shm_handles = []
@@ -674,20 +636,12 @@ class OOCComputePool:
         -------
         list of (JtJ, Jtr, chi2) tuples, one per chunk.
         """
-        from concurrent.futures import as_completed
-
         futures = [
             self._executor.submit(_ooc_compute_chunk, (params, chunk_id))
             for chunk_id in range(self._n_chunks)
         ]
-
-        results: list[tuple[np.ndarray, np.ndarray, float]] = []
-        # ponytail: timeout belongs on as_completed(), not the per-future
-        # result() — see accumulate_chunks_parallel for why. ceiling/upgrade:
-        # same as accumulate_chunks_parallel's as_completed() note above.
-        for future in as_completed(futures, timeout=_batch_timeout(len(futures))):
-            results.append(future.result())
-        return results
+        # Returned in chunk order so callers' reductions are reproducible.
+        return _gather_in_submission_order(futures)
 
     def compute_chi2(self, params: np.ndarray, stride: int = 1) -> float:
         """Dispatch chi2-only computation across workers (no Jacobian).
@@ -703,16 +657,14 @@ class OOCComputePool:
         -------
         Estimated total chi2 (scaled if stride > 1).
         """
-        from concurrent.futures import as_completed
-
         chunk_ids = list(range(0, self._n_chunks, stride))
         futures = [
             self._executor.submit(_ooc_compute_chi2_chunk, (params, cid)) for cid in chunk_ids
         ]
 
         total_chi2 = 0.0
-        for future in as_completed(futures, timeout=_batch_timeout(len(futures))):
-            total_chi2 += future.result()
+        for chi2 in _gather_in_submission_order(futures):
+            total_chi2 += chi2
 
         if stride > 1 and len(chunk_ids) > 0:
             total_chi2 *= self._n_chunks / len(chunk_ids)

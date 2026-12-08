@@ -30,6 +30,7 @@ from typing import Any, Literal, cast
 import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.adaptive_regularization import (
     AdaptiveRegularizationConfig,
     AdaptiveRegularizer,
@@ -69,6 +70,21 @@ logger = get_logger(__name__)
 _LAYER_GATES: dict[str, frozenset[str]] = {
     "ShearSensitivityWeighting": frozenset({"laminar_flow"}),
 }
+
+
+_VALID_REGULARIZATION_MODES = frozenset({"absolute", "relative", "auto", "none"})
+
+
+def _resolve_regularization_mode(regularization: dict[str, Any]) -> str:
+    """Return the L3 mode; ``enable: false`` -> "none", null -> "relative", unknown -> error."""
+    if regularization.get("enable", True) is False:
+        return "none"
+    mode = regularization.get("mode") or "relative"
+    if mode not in _VALID_REGULARIZATION_MODES:
+        raise AntiDegeneracyConfigError(
+            f"regularization.mode={mode!r} must be one of {sorted(_VALID_REGULARIZATION_MODES)}"
+        )
+    return str(mode)
 
 
 @dataclass
@@ -193,11 +209,7 @@ class AntiDegeneracyConfig:
             # Regularization
             # ``enable: false`` is the documented off switch; it maps onto the
             # existing "none" opt-out so every consumer sees one signal.
-            regularization_mode=(
-                "none"
-                if regularization.get("enable", True) is False
-                else regularization.get("mode", "relative")
-            ),
+            regularization_mode=_resolve_regularization_mode(regularization),
             regularization_lambda=safe_float(regularization.get("lambda"), 1.0),
             regularization_target_cv=safe_float(regularization.get("target_cv"), 0.10),
             regularization_target_contribution=safe_float(

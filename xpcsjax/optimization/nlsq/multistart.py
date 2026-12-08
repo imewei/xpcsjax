@@ -23,6 +23,7 @@ import numpy as np
 from scipy.stats import qmc
 
 from xpcsjax.config.instrument_settings import InstrumentSettingsError
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
@@ -32,9 +33,9 @@ from xpcsjax.optimization.nlsq.progress import MultiStartProgressTracker
 from xpcsjax.optimization.nlsq.recovery import DROPPED_CHUNKS_NOTE
 from xpcsjax.utils.logging import get_logger
 
-# Timeout for individual worker results (seconds)
-# If a worker doesn't return within this time, we fall back to sequential
-_WORKER_TIMEOUT = 1800  # 30 minutes per worker
+# Seconds allowed per round of parallel starts. The batch deadline is this times the
+# number of rounds; when it passes, the starts rerun sequentially.
+_WORKER_TIMEOUT = 1800  # 30 minutes
 
 # Maximum data points for parallel execution
 # Beyond this, sequential execution is used to avoid memory/serialization issues
@@ -893,7 +894,7 @@ def _run_sequential(
         try:
             result = optimize_func(idx, start)
             results.append(result)
-        except InstrumentSettingsError:
+        except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a bad start: every start would fail the same way
         except (ValueError, RuntimeError, OSError) as e:
             logger.warning(f"Start {idx} failed: {e}")
@@ -1284,7 +1285,7 @@ def _run_start_safely(
             wall_time=result.wall_time,
         )
         return result
-    except InstrumentSettingsError:
+    except (InstrumentSettingsError, AntiDegeneracyConfigError):
         raise  # a configuration error, not a bad start: every start would fail the same way
     except (ValueError, RuntimeError, OSError) as e:
         logger.debug(f"Optimization {idx + 1} raised exception: {e}")
@@ -1382,6 +1383,18 @@ def _run_full_strategy(
         return _run_parallel_with_progress(worker, starts, n_workers, progress)
 
 
+def _kill_stalled_pool(executor: ProcessPoolExecutor) -> None:
+    """Kill a timed-out pool so its starts do not run beside the sequential rerun."""
+    if hasattr(executor, "kill_workers"):  # Python 3.14+
+        executor.kill_workers()
+        return
+    # shortcut: 3.12/3.13 have no public kill API; drop this when 3.14 is the floor.
+    workers = list((getattr(executor, "_processes", None) or {}).values())
+    executor.shutdown(wait=False, cancel_futures=True)
+    for worker in workers:
+        worker.kill()
+
+
 def _run_parallel_with_progress(
     optimize_func: Callable[[int, NDArray[np.float64]], SingleStartResult],
     starts: NDArray[np.float64],
@@ -1421,20 +1434,18 @@ def _run_parallel_with_progress(
         logger.info(
             f"Launching parallel execution: {n_workers} workers, {len(starts)} tasks, spawn context"
         )
-        logger.debug(f"Worker timeout: {_WORKER_TIMEOUT}s per task")
+        logger.debug(f"Worker timeout: {_WORKER_TIMEOUT}s per round of {n_workers} starts")
 
         parallel_start_time = time.perf_counter()
 
         # NOTE: deliberately NOT a `with ProcessPoolExecutor(...) as executor:`
         # block. ProcessPoolExecutor.__exit__() unconditionally calls
         # shutdown(wait=True), which blocks until every worker process (even
-        # ones already-running when we time out and can't be force-killed)
-        # actually exits -- defeating the whole point of _WORKER_TIMEOUT if a
+        # a hung one) actually exits -- defeating the whole point of _WORKER_TIMEOUT if a
         # worker hangs/deadlocks. Instead we shut down explicitly on every
-        # path: wait=True only on the clean-completion path below, and
-        # wait=False (non-blocking, cancels only not-yet-started futures) on
-        # every timeout/error path so the sequential fallback below can start
-        # without waiting for the stuck worker.
+        # path: wait=True only on the clean-completion path below; timeouts
+        # kill the workers, and other error paths use wait=False so the
+        # sequential fallback can start without waiting.
         executor = ProcessPoolExecutor(
             max_workers=n_workers,
             mp_context=mp_context,
@@ -1450,7 +1461,9 @@ def _run_parallel_with_progress(
         completed_count = 0
         total_count = len(futures)
 
-        for future in as_completed(futures, timeout=_WORKER_TIMEOUT):
+        # One deadline for the whole batch: starts run in rounds of n_workers.
+        batch_timeout = _WORKER_TIMEOUT * -(-len(starts) // n_workers)
+        for future in as_completed(futures, timeout=batch_timeout):
             idx = futures[future]
             try:
                 # Timeout for individual result retrieval
@@ -1473,13 +1486,9 @@ def _run_parallel_with_progress(
                 logger.info("Falling back to sequential execution")
                 fallback_to_sequential = True
                 fallback_reason = f"Worker {idx} timeout"
-                # Drop pending work and stop dispatching. cancel_futures=True
-                # (Py3.9+) cancels not-yet-started futures; already-running
-                # workers still finish (processes can't be force-killed here),
-                # but no new starts are launched.
-                executor.shutdown(wait=False, cancel_futures=True)
+                _kill_stalled_pool(executor)
                 break
-            except InstrumentSettingsError:
+            except (InstrumentSettingsError, AntiDegeneracyConfigError):
                 raise  # re-raised below the pool; see the outer handler
             except (
                 ValueError,
@@ -1526,17 +1535,19 @@ def _run_parallel_with_progress(
             )
 
     except TimeoutError:
-        logger.warning(f"Parallel execution timed out after {_WORKER_TIMEOUT}s")
+        logger.warning(
+            f"Parallel execution timed out (batch deadline, {_WORKER_TIMEOUT}s per round)"
+        )
         logger.info("Falling back to sequential execution")
         fallback_to_sequential = True
-        fallback_reason = f"Overall timeout ({_WORKER_TIMEOUT}s)"
-        # as_completed() itself timed out waiting for the next future -- shut
-        # down without blocking (see NOTE above); `executor` may be undefined
-        # if construction/submission itself is what raised.
+        fallback_reason = "Overall timeout"
+        # as_completed() itself timed out waiting for the next future -- kill
+        # the pool without blocking (see NOTE above); `executor` may be
+        # undefined if construction/submission itself is what raised.
         if "executor" in locals():
-            executor.shutdown(wait=False, cancel_futures=True)
+            _kill_stalled_pool(executor)
 
-    except InstrumentSettingsError:
+    except (InstrumentSettingsError, AntiDegeneracyConfigError):
         # A missing or invalid instrument setting is not an executor failure: the sequential
         # fallback would only hit it again. The ``finally`` below still cleans up the pool.
         raise

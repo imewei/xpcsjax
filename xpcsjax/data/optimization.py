@@ -132,8 +132,11 @@ class DatasetOptimizer:
         # divides by, raising ZeroDivisionError instead of a clear guard here.
         if memory_usage > self.memory_limit_mb:
             scale_factor = self.memory_limit_mb / memory_usage
-            chunk_size = max(1, int(chunk_size * scale_factor * 0.8))  # 20% safety margin
-            batch_size = max(1, int(batch_size * scale_factor * 0.8))
+            chunk_size = int(chunk_size * scale_factor * 0.8)  # 20% safety margin
+            batch_size = int(batch_size * scale_factor * 0.8)
+        # Floor at 1 on every branch (an empty or <10-point dataset gives 0 above).
+        chunk_size = max(1, chunk_size)
+        batch_size = max(1, batch_size)
 
         dataset_info = DatasetInfo(
             size=size,
@@ -267,6 +270,8 @@ class DatasetOptimizer:
         tuple of numpy.ndarray
             ``(data_chunk, sigma_chunk, t1, t2, phi_chunk)`` for each chunk.
         """
+        if chunk_size < 1:
+            raise ValueError(f"chunk_size must be >= 1, got {chunk_size}")
         n_data = len(data)
         n_chunks = (n_data + chunk_size - 1) // chunk_size
 
@@ -379,13 +384,16 @@ class DatasetOptimizer:
             # until it is consumed downstream, so there is no preprocessing cost to
             # time here. preprocessing_time stays 0.0 by design rather than recording
             # the (meaningless) generator-object construction time.
+            # strategy.chunk_size counts scalar points; the iterator slices axis 0,
+            # so convert to rows (identical for 1-D data).
+            points_per_row = max(1, data.size // max(1, len(data)))
             optimization_config["chunked_iterator"] = self.create_chunked_iterator(
                 data,
                 sigma,
                 t1,
                 t2,
                 phi,
-                strategy.chunk_size,
+                max(1, strategy.chunk_size // points_per_row),
             )
 
         return optimization_config

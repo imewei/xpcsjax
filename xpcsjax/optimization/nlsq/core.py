@@ -51,9 +51,10 @@ import numpy as np
 
 from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, InstrumentSettingsError
 from xpcsjax.config.types import coerce_finite_float, dict_section
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
-from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
+from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -243,6 +244,15 @@ class NLSQResult:
 
 
 @log_performance(threshold=1.0)
+def _check_regularization_mode(config: Any) -> None:
+    """Reject a bad ``regularization.mode`` before any route or fallback handler runs."""
+    from xpcsjax.optimization.nlsq.anti_degeneracy_controller import _resolve_regularization_mode
+
+    settings = extract_nlsq_settings(config.config if hasattr(config, "config") else config)
+    anti_degeneracy = dict_section(settings, "anti_degeneracy")
+    _resolve_regularization_mode(dict_section(anti_degeneracy, "regularization"))
+
+
 def fit_nlsq_jax(
     data: dict[str, Any],
     config: ConfigManager,
@@ -331,6 +341,8 @@ def fit_nlsq_jax(
         physical parameters (see
         :func:`~xpcsjax.optimization.nlsq.parameter_utils.resolve_optimized_physical_parameters`).
     """
+    _check_regularization_mode(config)
+
     # Determine which backend to use
     _use_adapter = use_adapter and HAS_NLSQ_ADAPTER
 
@@ -640,6 +652,8 @@ def fit_nlsq_jax(
             else:
                 logger.info("NLSQWrapper optimization succeeded")
 
+        except AntiDegeneracyConfigError:
+            raise  # configuration error, not a solver failure
         except (
             ValueError,
             RuntimeError,
@@ -1075,7 +1089,8 @@ def _is_nlsq_diagnostics_enabled(config: ConfigManager | dict[str, Any]) -> bool
         return False
 
     nlsq_section = extract_nlsq_settings(config_dict)
-    return bool(dict_section(nlsq_section, "diagnostics").get("enabled", False))
+    diagnostics = dict_section(nlsq_section, "diagnostics")
+    return diagnostics_flag(diagnostics, False)
 
 
 def _extract_shear_transform_config(
@@ -1121,11 +1136,11 @@ def _load_initial_params_from_config(
         return None, None
 
     config_dict = config.config
-    if "initial_parameters" not in config_dict:
+    init_params = config_dict.get("initial_parameters")
+    if not init_params:
         return None, None
 
-    init_params = config_dict["initial_parameters"]
-    if "parameter_names" not in init_params or "values" not in init_params:
+    if init_params.get("parameter_names") is None or "values" not in init_params:
         logger.warning(
             "Initial parameters in config missing 'parameter_names' or 'values'",
         )
@@ -1133,6 +1148,16 @@ def _load_initial_params_from_config(
 
     names = init_params["parameter_names"]
     values = init_params["values"]
+
+    # The templates ship ``values: null``: start from the built-in physics values.
+    if values is None:
+        defaults = _get_default_initial_params(analysis_mode)
+        names = _get_physical_param_names(analysis_mode)
+        values = [defaults[name] for name in names]
+        logger.info(
+            "initial_parameters.values is null; starting from %s",
+            dict(zip(names, values, strict=True)),
+        )
 
     if len(names) != len(values):
         logger.warning(
@@ -1155,7 +1180,9 @@ def _load_initial_params_from_config(
     params = {}
     for name, value in zip(names, values, strict=False):
         mapped_name = NAME_MAP.get(name, name)
-        params[mapped_name] = float(value)
+        params[mapped_name] = coerce_finite_float(
+            value, context=f"initial_parameters.values[{name}]"
+        )
 
     # Add scaling parameters if missing
     # (config typically only includes physical parameters)
@@ -1589,7 +1616,7 @@ class _SingleFitWorker:
                 covariance=result.covariance if hasattr(result, "covariance") else None,
                 recovery_actions=list(result.recovery_actions),
             )
-        except InstrumentSettingsError:
+        except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a failed start
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:
             return SingleStartResult(
@@ -1679,6 +1706,7 @@ def fit_nlsq_multistart(
             "Multi-start optimization is not enabled. "
             "Set optimization.nlsq.multi_start.enable: true in config."
         )
+    _check_regularization_mode(config)
 
     from xpcsjax.optimization.nlsq.config import NLSQConfig
 
@@ -2005,6 +2033,7 @@ def fit_nlsq_cmaes(
             "CMA-ES optimization is not enabled. "
             "Set optimization.nlsq.cmaes.enable: true in config."
         )
+    _check_regularization_mode(config)
 
     from xpcsjax.optimization.nlsq.config import NLSQConfig
 
@@ -3186,7 +3215,7 @@ def fit_nlsq_cmaes(
         if cmaes_result.diagnostics.get("selected") == "start":
             quality_flag = "poor"
 
-    except InstrumentSettingsError:
+    except (InstrumentSettingsError, AntiDegeneracyConfigError):
         raise  # configuration error, not a solver failure
     except ValueError as e:
         if (

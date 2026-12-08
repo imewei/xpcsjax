@@ -16,7 +16,12 @@ from xpcsjax.config.types import dict_section
 if TYPE_CHECKING:
     from xpcsjax.config.parameter_registry import AnalysisMode
 
-__all__ = ["extract_nlsq_settings", "get_physical_param_names"]
+__all__ = ["diagnostics_flag", "extract_nlsq_settings", "get_physical_param_names"]
+
+
+def diagnostics_flag(section: dict[str, Any], default: bool) -> bool:
+    """Read the diagnostics switch: ``enabled`` (template spelling) beats legacy ``enable``."""
+    return bool(section.get("enabled", section.get("enable", default)))
 
 
 def get_physical_param_names(analysis_mode: AnalysisMode) -> list[str]:

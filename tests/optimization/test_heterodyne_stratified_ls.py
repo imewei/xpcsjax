@@ -1151,3 +1151,66 @@ def test_dispatcher_routes_constant_to_stratified_ls_at_1m(monkeypatch):
     res = nlsq_pkg._fit_nlsq_heterodyne(data, cfg)
     assert called.get("strat") is True, "constant >=1M must route to stratified-LS"
     assert res.nlsq_diagnostics["per_angle_mode"] == "constant"
+
+
+from xpcsjax.optimization.nlsq.parameter_utils import (  # noqa: E402
+    compute_quantile_per_angle_scaling as _real_quantile,
+)
+
+
+class _StopAfterQuantileError(Exception):
+    pass
+
+
+def _stratified_quantile_seeds(monkeypatch, c2, phi, weights, mode):
+    """Run the driver only as far as the quantile scaling and return its output."""
+    import numpy as np
+
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import parameter_utils
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import (
+        fit_heterodyne_stratified_least_squares,
+    )
+
+    seen = {}
+    real = _real_quantile
+
+    def _spy(*args, **kwargs):
+        seen["out"] = tuple(np.array(x) for x in real(*args, **kwargs))
+        raise _StopAfterQuantileError
+
+    monkeypatch.setattr(parameter_utils, "compute_quantile_per_angle_scaling", _spy)
+    model, _, _ = make_synthetic_two_component(n_phi=len(phi), n_t=c2.shape[-1])
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": mode})
+    with pytest.raises(_StopAfterQuantileError):
+        fit_heterodyne_stratified_least_squares(
+            model=model, c2=c2, phi=phi, config=cfg, weights=weights, shuffle=False
+        )
+    return seen["out"]
+
+
+@pytest.mark.parametrize("mode", ["constant", "averaged", "individual"])
+def test_stratified_ls_quantile_scaling_ignores_masked_pixels(monkeypatch, mode):
+    """A zero-weight pixel is not an observation: perturbing ONLY masked pixels
+    must leave the quantile seeds (frozen scales / initial scaling) unchanged."""
+    import numpy as np
+
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+
+    _, c2, phi = make_synthetic_two_component(n_phi=3, n_t=20)
+    weights = np.ones_like(c2)
+    weights[:, 2:9, 10:19] = 0.0  # masked block (off-diagonal)
+    c2_pert = c2.copy()
+    c2_pert[:, 2:9, 10:19] = 50.0  # wildly wrong values, masked only
+
+    base = _stratified_quantile_seeds(monkeypatch, c2, phi, weights, mode)
+    pert = _stratified_quantile_seeds(monkeypatch, c2_pert, phi, weights, mode)
+    np.testing.assert_array_equal(base[0], pert[0])
+    np.testing.assert_array_equal(base[1], pert[1])
+
+    # Control: the same perturbation with NO mask does move the seeds.
+    unmasked = _stratified_quantile_seeds(monkeypatch, c2_pert, phi, None, mode)
+    assert not (np.array_equal(unmasked[0], base[0]) and np.array_equal(unmasked[1], base[1])), (
+        "perturbation must be able to move the seeds when unmasked"
+    )

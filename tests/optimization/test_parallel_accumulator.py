@@ -111,8 +111,8 @@ def test_parallel_zero_workers_falls_back() -> None:
 
 
 def test_parallel_matches_sequential_bit_exact() -> None:
-    # >= threshold so the real process-pool path runs; integer values make the
-    # commutative/associative reduction bit-exact regardless of worker order.
+    # >= threshold so the partitioned path runs; integer values make the
+    # reduction bit-exact regardless of summation order.
     chunks = _int_chunks(16)
     par = pa.accumulate_chunks_parallel(chunks, n_workers=2)
     seq = pa.accumulate_chunks_sequential(chunks)
@@ -122,19 +122,47 @@ def test_parallel_matches_sequential_bit_exact() -> None:
     assert par[3] == seq[3] == 16
 
 
-def test_parallel_fallback_on_worker_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Force the pool path to raise -> the except clause falls back to sequential.
+def test_parallel_spawns_no_process_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The reduction sums tiny host arrays: it must never create a process pool.
     import concurrent.futures
 
     class _BoomExecutor:
         def __init__(self, *a: object, **k: object) -> None:
-            raise OSError("simulated pool creation failure")
+            raise AssertionError("accumulate_chunks_parallel must not spawn a pool")
 
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", _BoomExecutor)
     chunks = _int_chunks(12)
     out = pa.accumulate_chunks_parallel(chunks, n_workers=2)
     expected = pa.accumulate_chunks_sequential(chunks)
     np.testing.assert_array_equal(out[0], expected[0])
+
+
+@pytest.mark.parametrize("n_workers", [2, 3, 4])
+def test_parallel_bitwise_equals_partitioned_reduction(n_workers: int) -> None:
+    # Non-integer data: float summation order matters, so this pins the exact
+    # round-robin partition + partition-order reduction of the former pool path.
+    rng = np.random.default_rng(0)
+    chunks = [
+        (
+            rng.normal(size=(3, 3)) * 10.0 ** rng.integers(-8, 8),
+            rng.normal(size=3),
+            float(rng.random()),
+        )
+        for _ in range(23)
+    ]
+    parts = [pa.accumulate_chunks_sequential(chunks[w::n_workers]) for w in range(n_workers)]
+    jtj = np.zeros((3, 3))
+    jtr = np.zeros(3)
+    chi2 = 0.0
+    for pj, pr, pc, _ in parts:
+        jtj += pj
+        jtr += pr
+        chi2 += pc
+    out = pa.accumulate_chunks_parallel(chunks, n_workers=n_workers)
+    assert out[0].tobytes() == jtj.tobytes()
+    assert out[1].tobytes() == jtr.tobytes()
+    assert out[2] == chi2
+    assert out[3] == 23
 
 
 # ---------------------------------------------------------------------------

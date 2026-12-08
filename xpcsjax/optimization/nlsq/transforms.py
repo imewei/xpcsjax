@@ -97,6 +97,7 @@ def build_per_parameter_x_scale(
     physical_param_names: list[str],
     analysis_mode: AnalysisMode,
     override_map: dict[str, float],
+    scaling_head_size: int | None = None,
 ) -> np.ndarray | None:
     """Build per-parameter scale array for optimization.
 
@@ -112,6 +113,11 @@ def build_per_parameter_x_scale(
         Analysis mode ("static_anisotropic", "static_isotropic", or "laminar_flow").
     override_map : dict[str, float]
         User overrides for parameter scales.
+    scaling_head_size : int | None, optional
+        Actual length of the scaling head of the optimizer vector (contrast and
+        offset slots together). ``None`` keeps the legacy dense layout
+        (``2 * n_angles`` per-angle, ``2`` otherwise). Compressed modes pass
+        2 (averaged) or 0 (constant).
 
     Returns
     -------
@@ -144,8 +150,9 @@ def build_per_parameter_x_scale(
     if per_angle_scaling:
         if n_angles <= 0:
             return None
-        scales.extend([contrast_scale] * n_angles)
-        scales.extend([offset_scale] * n_angles)
+        n_slots = n_angles if scaling_head_size is None else scaling_head_size // 2
+        scales.extend([contrast_scale] * n_slots)
+        scales.extend([offset_scale] * n_slots)
     else:
         scales.extend([contrast_scale, offset_scale])
 

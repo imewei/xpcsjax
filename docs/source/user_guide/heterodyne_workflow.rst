@@ -89,7 +89,8 @@ hard-coding ``14`` or ``16``.
 the fourteen physics parameters or narrow which of them vary, and are
 honored on every heterodyne execution tier (in-memory joint fit,
 hybrid-streaming, and stratified-LS). They compose with ``tied_parameters``
-below.
+below. ``fixed_parameters`` also accepts ``contrast`` and ``offset`` here and
+holds the value for every angle; ``active_parameters`` does not hold scaling.
 
 Per-angle reparameterisation for multi-angle fits
 -------------------------------------------------

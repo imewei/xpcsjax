@@ -27,6 +27,8 @@ def test_fixed_contrast_is_honored():
     pm = ParameterManager.from_config(_config(fixed_parameters={"contrast": 0.42}))
     assert pm.space.values["contrast"] == 0.42
     assert pm.space.vary["contrast"] is False
+    # The joint solvers hold a scaling value only through equal bounds.
+    assert pm.space.bounds["contrast"] == (0.42, 0.42)
 
 
 def test_fixed_offset_is_honored():
@@ -122,3 +124,19 @@ def test_fixed_parameters_alias_canonical_collision_rejected():
     config = _config(fixed_parameters={"beta": 0.5, "v_beta": 0.9})
     with pytest.raises(ValueError, match="alias and its canonical name"):
         ParameterManager.from_config(config)
+
+
+def test_fixed_scaling_that_disagrees_with_equal_bounds_raises():
+    config = _config({"contrast": 0.42})
+    config["parameter_space"] = {"bounds": [{"name": "contrast", "min": 0.3, "max": 0.3}]}
+
+    with pytest.raises(ValueError, match="equal min/max bounds"):
+        ParameterManager.from_config(config)
+
+
+def test_active_parameters_alone_does_not_hold_scaling():
+    config = _config(None, active_parameters=["D0_ref"])
+
+    lower, upper = ParameterManager.from_config(config).space.bounds["contrast"]
+
+    assert lower < upper

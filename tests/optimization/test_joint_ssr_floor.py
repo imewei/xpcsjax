@@ -23,6 +23,7 @@ import logging
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
 from xpcsjax.optimization.nlsq import heterodyne_core as hc
@@ -535,3 +536,89 @@ def test_warm_start_probe_demotes_floor_revert_to_debug(monkeypatch, caplog):
     assert probe and probe[0].levelno == logging.DEBUG, (
         "warm-start probe must demote the expected floor revert to DEBUG"
     )
+
+
+# ===========================================================================
+# A pure keep-better floor revert is not a global escape: it reports its own
+# reason and flags its dropped covariance as a placeholder; a tagged escape
+# keeps the ``global_escape`` label and the exemption. Diagnostics only.
+# ===========================================================================
+def _force_floor_revert(monkeypatch):
+    monkeypatch.setattr(
+        hc, "_apply_joint_keep_better_floor", lambda _f, x0, solved, *a, **k: (np.asarray(x0), True)
+    )
+
+
+def _revert_cfg(mode):
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": mode})
+    cfg.enable_gradient_monitoring = False
+    return cfg
+
+
+def _assert_pure_revert(res):
+    diag = res.nlsq_diagnostics
+    assert diag["convergence_reason"] == "keep_better_floor_revert"
+    assert diag["covariance_is_placeholder"] is True
+    assert "global_escape" not in diag
+    assert np.all(np.isnan(np.asarray(res.uncertainties)))
+    assert res.success is False
+
+
+def test_pure_floor_revert_is_not_labelled_a_global_escape_averaged(monkeypatch):
+    _force_floor_revert(monkeypatch)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=16)
+    res = hc._fit_joint_averaged_multi_phi(model, c2, phi, _revert_cfg("averaged"), None)
+    _assert_pure_revert(res)
+
+
+def test_pure_floor_revert_is_not_labelled_a_global_escape_constant(monkeypatch):
+    from xpcsjax.optimization.nlsq.heterodyne_constant_mode import _fit_joint_constant_multi_phi
+
+    _force_floor_revert(monkeypatch)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=16)
+    res = _fit_joint_constant_multi_phi(model, c2, phi, _revert_cfg("constant"), None)
+    _assert_pure_revert(res)
+
+
+def test_pure_floor_revert_is_not_labelled_a_global_escape_individual(monkeypatch):
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=16)
+    cfg = _individual_cfg()
+    prob = hc._build_joint_problem(model, c2, phi, cfg, weights=None)
+    x0 = np.asarray(prob.x0, dtype=np.float64)
+    base = prob.meta["base_residual_fn"]
+
+    def _ssr(x):
+        return float(np.sum(np.asarray(base(x), dtype=np.float64) ** 2))
+
+    degraded = np.clip(x0 + 0.5 * (prob.ub - prob.lb), prob.lb, prob.ub)
+    monkeypatch.setattr(hc, "NLSQAdapter", _degraded_adapter(degraded, _ssr(degraded)))
+
+    res = hc._fit_joint_multi_phi(model, c2, phi, cfg, None)
+
+    _assert_pure_revert(res)
+    # Parameters and SSR are the reverted x0's, unchanged by the relabel.
+    assert res.chi_squared == pytest.approx(_ssr(x0), rel=1e-9, abs=1e-12)
+
+
+def test_tagged_escape_keeps_label_and_placeholder_exemption():
+    """Control: a kept global escape still reports ``global_escape`` and is exempt."""
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=16)
+    cfg = _individual_cfg()
+    prob = hc._build_joint_problem(model, c2, phi, cfg, weights=None)
+
+    res = hc._build_joint_result(
+        model,
+        prob,
+        c2,
+        np.asarray(prob.x0, dtype=np.float64),
+        phi,
+        cfg,
+        None,
+        joint_result=None,
+        global_escape="cmaes_warmstart_kept",
+    )
+
+    diag = res.nlsq_diagnostics
+    assert diag["convergence_reason"] == "global_escape"
+    assert diag["global_escape"] == "cmaes_warmstart_kept"
+    assert diag["covariance_is_placeholder"] is False

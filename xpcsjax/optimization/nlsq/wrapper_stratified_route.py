@@ -34,7 +34,7 @@ import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import dict_section
-from xpcsjax.optimization.exceptions import NLSQTimeAxisError
+from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError, NLSQTimeAxisError
 from xpcsjax.optimization.nlsq.config import safe_positive_int
 from xpcsjax.optimization.nlsq.data_prep import same_time_axis
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, config_memory_fraction
@@ -575,6 +575,8 @@ def run_stratified_ls_route(
 
                 return result
 
+            except AntiDegeneracyConfigError:
+                raise
             except (ValueError, RuntimeError, MemoryError, OSError) as e:
                 logger.warning(
                     f"Hybrid streaming optimization failed: {e}\n"
@@ -744,6 +746,8 @@ def run_stratified_ls_route(
         # Jacobian) -- falling through here only guarantees a second,
         # worse OOM. Propagate instead of masking it as recoverable.
         raise
+    except AntiDegeneracyConfigError:
+        raise  # configuration error, not a solver failure
     except (ValueError, RuntimeError, OSError) as e:
         logger.error(
             f"Stratified least_squares failed: {e}\n"

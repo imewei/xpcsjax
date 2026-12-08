@@ -10,7 +10,7 @@ fitting of heterodyne XPCS correlation functions:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Any, Literal, get_args
 
 import numpy as np
@@ -380,6 +380,37 @@ class StratificationConfig:
 # ---------------------------------------------------------------------------
 
 
+def joint_x_scale(
+    x_scale: Any, n_params: int, *, scaling_tail: int = 0, head_phi: Any = None
+) -> Any:
+    """Lay ``config.x_scale`` out for a direct joint solve.
+
+    A numeric vector is given in the canonical scaling-first order
+    ``[scaling | physics]``. ``scaling_tail`` is the number of scaling slots a
+    physics-first solve keeps at its tail. ``head_phi`` are the caller's angles
+    for a ``[contrast | offset]`` per-angle head, whose entries are given in
+    ascending-phi order (the engine route and stratified-LS sort their angles).
+
+    Raises
+    ------
+    ValueError
+        If a numeric vector does not have one entry per joint parameter.
+    """
+    if isinstance(x_scale, str) or np.ndim(x_scale) == 0:
+        return x_scale
+    values = np.array(x_scale, dtype=np.float64)  # a copy: reordered in place below
+    if values.shape != (n_params,):
+        raise ValueError(
+            f"x_scale has {values.size} entries but the joint solve has {n_params} parameters"
+        )
+    if head_phi is not None:
+        n_phi = np.size(head_phi)
+        rank = np.argsort(np.argsort(head_phi, kind="stable"))
+        values[:n_phi] = values[:n_phi][rank]
+        values[n_phi : 2 * n_phi] = values[n_phi : 2 * n_phi][rank]
+    return np.roll(values, -scaling_tail)
+
+
 def regularization_strength_error(value: Any) -> str | None:
     """Return a field error unless ``group_variance_lambda`` is a finite number >= 0 (0 is valid)."""
     try:
@@ -492,8 +523,8 @@ class NLSQConfig:
         Apply anti-degeneracy constraints to prevent parameter collapse (e.g.
         two identical relaxation modes).
     x_scale_map : dict of str to float
-        Per-parameter scale overrides keyed by parameter name. Entries here are
-        merged into (and override) the default Jacobian-based scaling.
+        Parsed but ignored by every ``two_component`` solver; a non-empty map
+        logs a warning.
     loss_weights : list of float or None
         Per-data-point loss weights. ``None`` uses uniform weighting.
     loss_scale : float
@@ -1184,6 +1215,7 @@ class NLSQConfig:
                 logger.warning("NLSQConfig.from_dict: unrecognised key %r — ignoring", key)
 
         kwargs: dict[str, Any] = {}
+        _field_defaults = {f.name: f.default for f in fields(cls) if f.default is not MISSING}
 
         # --- Parse scalar fields -----------------------------------------
         for field_name, kind in known_scalar_fields.items():
@@ -1209,18 +1241,21 @@ class NLSQConfig:
             if raw is None and kind in ("int", "float", "bool", "str"):
                 continue  # use dataclass default
 
+            # An unparseable / non-finite value falls back to the field's own
+            # dataclass default, never a fixed 0 / 0.0 / False.
+            fb: Any = _field_defaults.get(field_name)
             if kind == "float":
-                kwargs[field_name] = safe_float(raw, 0.0)
+                kwargs[field_name] = safe_float(raw, fb)
             elif kind == "int":
-                kwargs[field_name] = safe_int(raw, 0)
+                kwargs[field_name] = safe_int(raw, fb)
             elif kind == "bool":
-                kwargs[field_name] = safe_bool(raw, False)
+                kwargs[field_name] = safe_bool(raw, fb)
             elif kind == "str":
                 kwargs[field_name] = str(raw)
             elif kind == "float_or_none":
-                kwargs[field_name] = None if raw is None else safe_float(raw, 0.0)
+                kwargs[field_name] = None if raw is None else safe_float(raw, fb)
             elif kind == "int_or_none":
-                kwargs[field_name] = None if raw is None else safe_int(raw, 0)
+                kwargs[field_name] = None if raw is None else safe_int(raw, fb)
             elif kind == "str_or_none":
                 kwargs[field_name] = None if raw is None else str(raw)
             elif kind == "passthrough":

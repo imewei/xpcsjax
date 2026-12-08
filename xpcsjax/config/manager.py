@@ -19,6 +19,7 @@ xpcsjax.config.parameter_manager.ParameterManager : Resolves active parameters
     and bounds for a given mode; constructed and cached by :class:`ConfigManager`.
 """
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -188,7 +189,9 @@ class ConfigManager:
         self.config_validation_error: Exception | None = None
 
         if config_override is not None:
-            self.config = config_override.copy()
+            # Deep copy: normalization mutates nested sections in place and must not
+            # write a derived file_path back into the caller's dict.
+            self.config = copy.deepcopy(config_override)
             logger.info("Configuration loaded from override data")
         else:
             self.load_config()
@@ -512,6 +515,21 @@ class ConfigManager:
                 )
             config_ref = config_ref[k]
 
+        # Last write wins: the loader prefers file_path, so it must not outlive a
+        # new folder or name. Done before the write, while the old values agree.
+        if keys in (
+            ["experimental_data", "data_folder_path"],
+            ["experimental_data", "data_file_name"],
+        ):
+            stale = config_ref.pop("file_path", None)
+            if isinstance(stale, str) and stale:
+                folder = config_ref.get("data_folder_path")
+                name = config_ref.get("data_file_name")
+                # A pair that does not spell file_path was never read: replace it.
+                if folder is None or name is None or Path(folder) / name != Path(stale):
+                    config_ref["data_folder_path"] = str(Path(stale).parent)
+                    config_ref["data_file_name"] = Path(stale).name
+
         # Set the value
         config_ref[keys[-1]] = value
 
@@ -520,7 +538,7 @@ class ConfigManager:
         # this, self.analysis_mode (strict AnalysisMode(value)) and
         # _get_parameter_manager()'s hand-rolled synonym matching can disagree
         # on the same unnormalized string (e.g. "HETERODYNE").
-        if keys == ["analysis_mode"]:
+        if keys == ["analysis_mode"] or keys[0] == "experimental_data":
             self._normalize_schema()
 
         # Invalidate cached ParameterManager — config mutations may change
@@ -1154,6 +1172,12 @@ class ConfigManager:
             "output",
             "validation",
             "config_version",
+            # Optional sections read by the data loader
+            "data_filtering",
+            "preprocessing",
+            "v2_features",
+            "memory",
+            "q_tolerance_fraction",
             # Heterodyne grouped config format (two_component)
             "parameters",
             "temporal",

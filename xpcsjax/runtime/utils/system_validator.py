@@ -51,6 +51,7 @@ REQUIRED_DEPENDENCIES: tuple[tuple[str, str, str], ...] = (
     ("evosax", "0.2.0", "evosax"),
     ("h5py", "3.15", "h5py"),
     ("pyyaml", "6.0.3", "yaml"),
+    ("filelock", "3.12", "filelock"),
     ("psutil", "7.2", "psutil"),
     ("tqdm", "4.67.1", "tqdm"),
     ("matplotlib", "3.10", "matplotlib"),

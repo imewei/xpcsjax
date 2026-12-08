@@ -156,7 +156,9 @@ def test_direct_stratified_ls_averaged_mode_holds_a_slot_held_on_every_angle():
 _TC_HELD = {"contrast": 0.28, "offset": 1.05}
 
 
-def _two_component_fit(monkeypatch, which, per_angle_mode, *, held=True, big=True, extra=None):
+def _two_component_fit(
+    monkeypatch, which, per_angle_mode, *, held=True, big=True, extra=None, via="bounds"
+):
     import copy
 
     from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
@@ -165,10 +167,12 @@ def _two_component_fit(monkeypatch, which, per_angle_mode, *, held=True, big=Tru
 
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
-    if held:
+    if held and via == "bounds":
         value = _TC_HELD[which]
         space = raw.setdefault("parameter_space", {})
         space["bounds"] = [*space.get("bounds", []), {"name": which, "min": value, "max": value}]
+    elif held:
+        raw.setdefault("initial_parameters", {})["fixed_parameters"] = {which: _TC_HELD[which]}
     nlsq = raw.setdefault("optimization", {}).setdefault("nlsq", {})
     nlsq.setdefault("anti_degeneracy", {})["per_angle_mode"] = per_angle_mode
     nlsq.update(extra or {})
@@ -226,6 +230,15 @@ def test_two_component_stratified_ls_holds_the_scaling_value(monkeypatch, which,
         assert ls.reduced_chi_squared == pytest.approx(mem.reduced_chi_squared, rel=1e-2)
     # A held value can only constrain the solve.
     assert ls.chi_squared >= free.chi_squared * (1 - 1e-6)
+
+
+@pytest.mark.parametrize("per_angle_mode", ["averaged", "individual"])
+def test_two_component_stratified_ls_holds_a_fixed_parameters_scaling(monkeypatch, per_angle_mode):
+    result = _two_component_fit(monkeypatch, "contrast", per_angle_mode, via="fixed_parameters")
+
+    n_scaling = 1 if per_angle_mode == "averaged" else 3
+    assert np.all(np.asarray(result.parameters)[:n_scaling] == _TC_HELD["contrast"])
+    assert np.all(np.asarray(result.uncertainties)[:n_scaling] == 0.0)
 
 
 def test_two_component_stratified_ls_skips_the_layers_that_need_every_scaling_slot(monkeypatch):

@@ -119,7 +119,7 @@ from xpcsjax.utils.logging import get_logger
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import coerce_finite_float, dict_section
-from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
+from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.adapter_base import (
     PER_ANGLE_SCALING_REMOVED_MSG,
@@ -967,9 +967,7 @@ class NLSQWrapper(NLSQAdapterBase):
         x_scale_value = x_scale_override if x_scale_override is not None else "jac"
         x_scale_map_config = normalize_x_scale_map(nlsq_settings.get("x_scale_map"))
         diagnostics_cfg = nlsq_settings.get("diagnostics") or {}
-        diagnostics_enabled = diagnostics_enabled or bool(
-            diagnostics_cfg.get("enable", False),
-        )
+        diagnostics_enabled = diagnostics_enabled or diagnostics_flag(diagnostics_cfg, False)
         diagnostics_sample_size = safe_int(diagnostics_cfg.get("sample_size"), 2048)
         diagnostics_payload = (
             {"solver_settings": {"loss": loss_name}} if diagnostics_enabled else None
@@ -1445,6 +1443,9 @@ class NLSQWrapper(NLSQAdapterBase):
                 and per_angle_contrast_override is None
                 and per_angle_offset_override is None
                 and n_phi > 3  # Only for many angles where absorption is a problem
+                # the helper needs chunk-backed or flat stratified data; plain grid data
+                # would only hit its AttributeError fallback (same uniform replication)
+                and (hasattr(stratified_data, "chunks") or hasattr(stratified_data, "phi_flat"))
             )
 
             if use_consistent_init:
@@ -1655,8 +1656,14 @@ class NLSQWrapper(NLSQAdapterBase):
             physical_param_names,
             analysis_mode,
             x_scale_map_config,
+            scaling_head_size=_scaling_head_size,
         )
         if per_param_x_scale is not None:
+            if len(per_param_x_scale) != len(validated_params):
+                raise ValueError(
+                    f"x_scale length {len(per_param_x_scale)} does not match "
+                    f"optimizer vector length {len(validated_params)}"
+                )
             x_scale_value = per_param_x_scale
 
         # trust_region_scale (config knob, previously computed and never used):
@@ -2089,6 +2096,7 @@ class NLSQWrapper(NLSQAdapterBase):
             fast_mode=self.fast_mode,
             callback=callback,
             sigma=sigma,
+            convergence=getattr(self, "_recovery_convergence", None),
         )
 
     @staticmethod

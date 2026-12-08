@@ -83,7 +83,9 @@ def test_r2_a6_fixed_slot_does_not_consume_dof():
             config_override=_config(mode, fixed_parameters={"D_offset": 37.5}, extra_top=extra)
         )
         r = fit_nlsq_jax(data, cfg, use_adapter=adapter)
-        expected_dof = data["g2"].size - len(r.parameters) + 1
+        # The adapter drops the t1 == t2 diagonal rows (n_phi * n_t of them) before fitting.
+        n_rows = data["g2"].size - (data["g2"].shape[0] * data["g2"].shape[1] if adapter else 0)
+        expected_dof = n_rows - len(r.parameters) + 1
         np.testing.assert_allclose(
             r.reduced_chi_squared, r.chi_squared / expected_dof, rtol=1e-13, atol=0
         )

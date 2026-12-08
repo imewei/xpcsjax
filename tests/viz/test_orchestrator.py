@@ -59,6 +59,8 @@ def test_orchestrator_npz_shapes_consistent(
     assert npz["c2_exp"].shape == (n_phi, n, n)
     assert npz["c2_fitted"].shape == (n_phi, n, n)
     assert npz["residuals"].shape == (n_phi, n, n)
+    assert npz["contrast_per_angle"].shape == (n_phi,)
+    assert npz["offset_per_angle"].shape == (n_phi,)
     assert float(npz["t1"][0]) == pytest.approx(0.0)
 
 

@@ -996,7 +996,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # covariance_is_placeholder=True (the result builder reports unknown
         # uncertainties). n_data <= n_params is guarded against division-by-zero
         # with max(..., 1), as laminar does.
-        n_hier_data = len(y_data)
+        # Zero-weight pixels are not observations: use the contributing-row count.
+        n_hier_data = int(meta.get("n_contributing_points", len(y_data)))
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
         covariance_is_placeholder = False
         try:
@@ -1145,6 +1146,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # Masked down to no data dof: the optimizer's covariance describes nothing.
         pcov = np.full_like(np.asarray(pcov, dtype=np.float64), np.nan)
         info["covariance_is_placeholder"] = True
+        # The nested streaming block was recorded before this check; keep it consistent.
+        info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] = True
 
     # ------------------------------------------------------------------
     # SSR + frozen baseline (Task 2)

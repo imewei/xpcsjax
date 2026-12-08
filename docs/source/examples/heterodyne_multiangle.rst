@@ -42,7 +42,6 @@ shear exponent ``beta`` and flow angle ``phi0``.
       data_folder_path: ./data/
       data_file_name: example_c2_het.npz
       phi_angles_path: ./data/
-      phi_angles_file: phi_angles.txt
 
     analyzer_parameters:
       dt: 0.05

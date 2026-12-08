@@ -36,6 +36,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from xpcsjax.optimization.nlsq.adaptive_regularization import AdaptiveRegularizer
+from xpcsjax.optimization.nlsq.anti_degeneracy_controller import _resolve_regularization_mode
 from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.gradient_monitor import (
     GradientCollapseMonitor,
@@ -381,7 +382,7 @@ def configure_streaming_layers(
 
     # Layer 3: Adaptive Relative Regularization Configuration
     # Replaces/enhances the basic group variance regularization with CV-based approach
-    regularization_mode = regularization_config.get("mode", "relative")
+    regularization_mode = _resolve_regularization_mode(regularization_config)
     regularization_lambda = safe_float(regularization_config.get("lambda"), 1.0)
     target_cv = safe_float(regularization_config.get("target_cv"), 0.10)
     target_contribution = safe_float(regularization_config.get("target_contribution"), 0.10)

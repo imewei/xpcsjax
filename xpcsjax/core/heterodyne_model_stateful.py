@@ -113,7 +113,7 @@ class HeterodyneModel:
         # Priority: parameters.scaling values (via ParameterSpace) > scaling
         # section > registry defaults.  This ensures YAML parameter overrides
         # propagate to the PerAngleScaling object (homodyne parity).
-        scaling_cfg = config.get("scaling", {})
+        scaling_cfg = config.get("scaling") or {}
         space_scaling = param_manager.space.scaling_values
         grouped = (config.get("parameters") or {}).get("scaling") or {}
 

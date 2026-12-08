@@ -22,6 +22,7 @@ Phase 6 Sub-PR B contract.
 
 from __future__ import annotations
 
+import copy
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +37,7 @@ from xpcsjax.core.heterodyne_scaling_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, joint_x_scale
 from xpcsjax.optimization.nlsq.heterodyne_results import is_budget_stop
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
 from xpcsjax.optimization.nlsq.results import (
@@ -69,6 +70,13 @@ try:
 except ImportError:  # pragma: no cover — backend always present
     NLSQAdapter = None  # type: ignore[assignment,misc]
     NLSQWrapper = None  # type: ignore[assignment,misc]
+
+
+def replaced_solve_labels(pure_revert: bool) -> tuple[str, str]:
+    """``(convergence_reason, message)`` when the kept vector did not come from the solve."""
+    if pure_revert:
+        return "keep_better_floor_revert", "keep-better floor revert"
+    return "global_escape", "global escape"
 
 
 def _fit_joint_constant_multi_phi(
@@ -253,6 +261,7 @@ def _fit_joint_constant_multi_phi(
         max_nfev=(config.max_nfev * n_phi if config.max_nfev is not None else None),
         loss=config.loss,
         use_nlsq_library=config.use_nlsq_library,
+        x_scale=joint_x_scale(config.x_scale, n_physics),
         n_params=n_physics,
     )
 
@@ -348,6 +357,14 @@ def _fit_joint_constant_multi_phi(
         # skip). Build as a plain result for stats; the ``global_escape`` tag is
         # set independently below, so the skip is still recorded.
         is_escape = False
+    # A pure revert carries no escape tag: label it as such and flag its dropped
+    # covariance as a placeholder (only a tagged escape is exempt).
+    pure_revert = is_escape and global_escape_tag is None
+    solve_reason, solve_message = (
+        replaced_solve_labels(pure_revert)
+        if is_escape
+        else (nlsq_result.convergence_reason, str(nlsq_result.message))
+    )
 
     full_fitted = param_manager.expand_varying_to_full(fitted_physics)
     model.set_params(full_fitted)
@@ -470,20 +487,20 @@ def _fit_joint_constant_multi_phi(
         # heterodyne_core.py for the same convention (constant -> physics
         # names as-is, no scaling head).
         "parameter_names": list(ALL_PARAM_NAMES),
-        "convergence_reason": ("global_escape" if is_escape else nlsq_result.convergence_reason),
+        "convergence_reason": solve_reason,
         "n_function_evals": (0 if is_escape else int(nlsq_result.n_function_evals or 0)),
         "n_iterations": (0 if is_escape else int(nlsq_result.n_iterations or 0)),
         "wall_time_seconds": wall_time,
-        "message": ("global escape" if is_escape else str(nlsq_result.message)),
+        "message": solve_message,
     }
     if global_escape_tag is not None:
         diagnostics["global_escape"] = global_escape_tag
     # True when the reported covariance is NOT a measured estimate (all-NaN
     # from a singular / absent solver covariance, or no data dof); escapes
     # with dof left carry their own ``global_escape`` marker instead.
-    diagnostics["covariance_is_placeholder"] = (not is_escape or n_valid <= n_physics) and not bool(
-        np.all(np.isfinite(uncertainties))
-    )
+    diagnostics["covariance_is_placeholder"] = (
+        not is_escape or pure_revert or n_valid <= n_physics
+    ) and not bool(np.all(np.isfinite(uncertainties)))
     diagnostics["covariance_dof"] = {
         "n_rows_solver": int(final_residual.size),
         "n_valid": n_valid,
@@ -577,6 +594,12 @@ def l2_stage1_physics_warm_start(
         n_physics_varying,
         final_scaling_dof + n_physics_varying,
     )
+    if np.ndim(config.x_scale) > 0:
+        # Stage 1 solves physics only: give it the physics slots of the joint vector.
+        n_joint = final_scaling_dof + n_physics_varying
+        physics_scale = joint_x_scale(config.x_scale, n_joint)[final_scaling_dof:]
+        config = copy.copy(config)
+        config.x_scale = physics_scale
     stage1_result = _fit_joint_constant_multi_phi(
         model=model,
         c2_data=c2_data,

@@ -24,7 +24,6 @@ A minimal homodyne configuration, following the shape of the shipped
      data_folder_path: "./data/"
      data_file_name: "experiment.h5"
      phi_angles_path: "./data/"
-     phi_angles_file: "phi_list.txt"
 
    analyzer_parameters:
      dt: 0.05
@@ -103,7 +102,8 @@ Top-level keys
 Beyond these sections, additional top-level blocks — ``metadata``,
 ``analysis_settings``, ``phi_filtering``, ``noise_estimation``,
 ``performance``, ``logging``, ``quality_control``, ``plotting``,
-``output``, ``validation`` — are recognised and merged in by
+``output``, ``validation``, ``data_filtering``, ``preprocessing``,
+``v2_features``, ``memory``, ``q_tolerance_fraction`` — are recognised and merged in by
 :class:`xpcsjax.config.ConfigManager`. The schema is checked at load
 time; unknown top-level keys are not rejected but are logged as a
 warning (possible typo).
@@ -301,18 +301,21 @@ Equal bounds
     stratified least-squares route, and so does ``NLSQAdapter.fit``. Layers 2-4
     address the full per-angle scaling head, so they are skipped on the hybrid
     streaming and stratified least-squares routes while a head slot is held.
-    ``fixed_parameters`` still takes physical parameters only.
+    In ``two_component``, ``fixed_parameters: {contrast: 0.25}`` holds a scaling
+    value the same way; in ``laminar_flow`` and the static modes
+    ``fixed_parameters`` takes physical parameters only.
 
     Calling ``NLSQAdapter.fit`` or ``NLSQWrapper.fit`` directly applies the same
     rules as ``fit_nlsq_jax``, including ``fixed_parameters`` / ``active_parameters``
     and their name validation.
 
-Both keys are **physical-parameter-only** and validated at fit time:
+In ``laminar_flow`` and the static modes both keys are
+**physical-parameter-only**. Both are validated at fit time:
 
-* Naming a scaling parameter (``contrast`` / ``offset``, or a per-angle
-  ``contrast_N`` / ``offset_N``) in ``fixed_parameters`` raises
-  ``ValueError`` — freeze scaling via ``per_angle_scaling`` initial values
-  instead.
+* In those modes, naming a scaling parameter (``contrast`` / ``offset``, or a
+  per-angle ``contrast_N`` / ``offset_N``) in ``fixed_parameters`` raises
+  ``ValueError`` — hold scaling with equal ``min`` and ``max`` bounds instead.
+  ``two_component`` accepts ``contrast`` and ``offset`` and holds the value.
 * An unrecognized name in either key (a typo) raises ``ValueError`` rather
   than silently narrowing the free set to whatever names did match.
 * Leaving zero free physical parameters (``fixed_parameters``,

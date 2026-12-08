@@ -22,6 +22,7 @@ writing the canonical ``initial_parameters`` block).
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 
@@ -39,10 +40,35 @@ def positive_int(value: str) -> int:
 _VALID_MODES = ("static_anisotropic", "static_isotropic", "laminar_flow", "two_component")
 
 
+def positive_float(value: str) -> float:
+    """Argparse ``type=`` for a finite float strictly greater than 0."""
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive number, got {value!r}") from None
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError(f"expected a positive finite number, got {value!r}")
+    return number
+
+
+def finite_float(value: str) -> float:
+    """Argparse ``type=`` for a finite float (rejects nan/inf)."""
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from None
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError(f"expected a finite number, got {value!r}")
+    return number
+
+
 def create_parser() -> argparse.ArgumentParser:
     """Build the xpcsjax CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="xpcsjax",
+        # _bootstrap_xla_env pre-scans argv for exact --threads/--no-jit tokens;
+        # prefix abbreviations (--threa=4) would parse here but skip the bootstrap.
+        allow_abbrev=False,
         description=("xpcsjax — JAX-native NLSQ fitting for homodyne / heterodyne XPCS."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -144,19 +170,19 @@ Exit codes:
     )
     nlsq_group.add_argument(
         "--multistart-n",
-        type=int,
+        type=positive_int,
         default=None,
         help="Number of multistart restarts (default: from config, else 10).",
     )
     nlsq_group.add_argument(
         "--max-iterations",
-        type=int,
+        type=positive_int,
         default=None,
         help="Maximum trust-region iterations (overrides config).",
     )
     nlsq_group.add_argument(
         "--tolerance",
-        type=float,
+        type=positive_float,
         default=None,
         help="NLSQ convergence tolerance (overrides config).",
     )
@@ -175,21 +201,21 @@ Exit codes:
     # Core transport (all modes)
     param_group.add_argument(
         "--initial-D0",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Diffusion prefactor D0 [Å²/s^α].",
     )
     param_group.add_argument(
         "--initial-alpha",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Transport exponent alpha.",
     )
     param_group.add_argument(
         "--initial-D-offset",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Transport offset D_offset [Å²/s].",
@@ -197,42 +223,42 @@ Exit codes:
     # Laminar flow / two-component velocity
     param_group.add_argument(
         "--initial-gamma-dot-t0",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Shear rate prefactor (laminar_flow).",
     )
     param_group.add_argument(
         "--initial-gamma-dot-t-offset",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Shear rate offset (laminar_flow).",
     )
     param_group.add_argument(
         "--initial-beta",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Velocity exponent beta (laminar_flow).",
     )
     param_group.add_argument(
         "--initial-v-beta",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Velocity exponent v_beta (two_component).",
     )
     param_group.add_argument(
         "--initial-v0",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Velocity prefactor v0 (two_component).",
     )
     param_group.add_argument(
         "--initial-v-offset",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Velocity offset v_offset (two_component).",
@@ -240,7 +266,7 @@ Exit codes:
     # Angle parameters
     param_group.add_argument(
         "--initial-phi0",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Flow angle offset phi0 [degrees].",
@@ -248,28 +274,28 @@ Exit codes:
     # Two-component Fourier amplitudes (per-angle fraction)
     param_group.add_argument(
         "--initial-f0",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Sample fraction amplitude f0 (two_component).",
     )
     param_group.add_argument(
         "--initial-f1",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Fourier coefficient f1 (two_component).",
     )
     param_group.add_argument(
         "--initial-f2",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Fourier coefficient f2 (two_component).",
     )
     param_group.add_argument(
         "--initial-f3",
-        type=float,
+        type=finite_float,
         default=None,
         metavar="VAL",
         help="Fourier coefficient f3 (two_component).",
@@ -366,13 +392,13 @@ Exit codes:
     )
     parser.add_argument(
         "--contrast",
-        type=float,
+        type=finite_float,
         default=0.3,
         help="Contrast for simulated data (default: %(default)s; requires --plot-simulated-data).",
     )
     parser.add_argument(
         "--offset-sim",
-        type=float,
+        type=finite_float,
         default=1.0,
         help="Offset for simulated data (default: %(default)s; requires --plot-simulated-data).",
     )

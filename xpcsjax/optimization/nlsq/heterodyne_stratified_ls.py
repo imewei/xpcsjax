@@ -129,6 +129,12 @@ def _emit_anti_degeneracy_parity_banners(
         # contradicting the honest [AS EXECUTED] summary at fit end.
         _hlog.log_configured_layers_preamble()
 
+        # The controller does not know two_component's "adaptive"/"tikhonov" names.
+        reg = anti_degeneracy_dict.get("regularization")
+        if isinstance(reg, dict) and reg.get("mode") in ("adaptive", "tikhonov"):
+            mode = "relative" if reg["mode"] == "adaptive" else "absolute"
+            anti_degeneracy_dict = {**anti_degeneracy_dict, "regularization": {**reg, "mode": mode}}
+
         phi_rad = np.deg2rad(np.asarray(phi_deg, dtype=np.float64))
         return AntiDegeneracyController.from_config(
             config_dict=anti_degeneracy_dict,
@@ -691,8 +697,14 @@ def fit_heterodyne_stratified_least_squares(
     # narrow custom ``parameter_space.bounds`` and get shoved to an edge by
     # the later clip, a worse starting point than the bounds' center.
     _cb, _ob = model.param_manager.get_bounds_as_tuples(["contrast", "offset"])
+    # A masked pixel (non-finite / non-positive sigma) is not an observation;
+    # sigma=None (unweighted) keeps observed=None so those fits are unchanged.
+    _observed = None
+    if strat.sigma is not None:
+        _sig_flat = np.asarray(strat.sigma, dtype=np.float64).reshape(-1)
+        _observed = np.isfinite(_sig_flat) & (_sig_flat > 0)
     contrast_pa, offset_pa = compute_quantile_per_angle_scaling(
-        strat, contrast_bounds=_cb, offset_bounds=_ob
+        strat, contrast_bounds=_cb, offset_bounds=_ob, observed=_observed
     )
     contrast_pa = np.asarray(contrast_pa, dtype=np.float64)
     offset_pa = np.asarray(offset_pa, dtype=np.float64)

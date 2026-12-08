@@ -488,7 +488,10 @@ class XPCSDataLoader:
         self._process_v2_config_enhancements()
 
         # Extract main configuration sections
-        self.exp_config = self.config.get("experimental_data", {})
+        # Blank (null) sections read as absent; store back so exp_config stays the live section.
+        self.config["experimental_data"] = self.exp_config = dict_section(
+            self.config, "experimental_data"
+        )
         # An explicit, truthy ``file_path`` wins over the legacy
         # ``data_folder_path`` + ``data_file_name`` pair: derive the pair from it.
         _file_path = self.exp_config.get("file_path")
@@ -504,7 +507,7 @@ class XPCSDataLoader:
         _folder = self.exp_config.get("data_folder_path")
         if isinstance(_folder, str) and _folder:
             self.exp_config["data_folder_path"] = os.path.expanduser(os.path.expandvars(_folder))
-        self.analyzer_config = self.config.get("analyzer_parameters", {})
+        self.analyzer_config = dict_section(self.config, "analyzer_parameters")
         self.v2_config = self.config.get("v2_features", {})
 
         # Initialize performance optimization components
@@ -988,10 +991,8 @@ class XPCSDataLoader:
 
             # Generate quality report only when explicitly requested (--plot-experimental-data)
             # Do NOT generate reports during normal optimization runs
-            if self.generate_quality_reports and self.v2_config.get(
-                "quality_control",
-                {},
-            ).get("generate_reports", True):
+            # Gate on the controller's parsed ``quality_control.reporting`` flag.
+            if self.generate_quality_reports and quality_controller.quality_config.generate_reports:
                 quality_report = quality_controller.generate_quality_report(
                     quality_results,
                     self._get_quality_report_path(),
@@ -1173,7 +1174,7 @@ class XPCSDataLoader:
             from xpcsjax.data.filtering_utils import DataFilteringError, XPCSDataFilter
 
             # Check if filtering is enabled
-            filtering_config = self.config.get("data_filtering", {})
+            filtering_config = dict_section(self.config, "data_filtering")
             if not filtering_config.get("enabled", False):
                 logger.debug("Data filtering disabled in configuration")
                 return None
@@ -1305,8 +1306,8 @@ class XPCSDataLoader:
                 return selected_indices
 
             # Check for legacy phi filtering configuration
-            optimization_config = self.config.get("optimization_config", {})
-            angle_filtering = optimization_config.get("angle_filtering", {})
+            optimization_config = dict_section(self.config, "optimization_config")
+            angle_filtering = dict_section(optimization_config, "angle_filtering")
 
             if not angle_filtering.get("enabled", False):
                 logger.debug("Legacy phi filtering not enabled")
@@ -1618,7 +1619,7 @@ class XPCSDataLoader:
     def _initialize_quality_control(self) -> Any | None:
         """Initialize quality control system if enabled."""
         try:
-            quality_config = self.config.get("quality_control", {})
+            quality_config = dict_section(self.config, "quality_control")
             if not quality_config.get("enabled", False):
                 logger.debug("Quality control disabled in configuration")
                 return None
@@ -1652,9 +1653,8 @@ class XPCSDataLoader:
         data_file = self.exp_config.get("data_file_name", "unknown")
         data_file_base = os.path.splitext(data_file)[0]
 
-        # Create quality reports subdirectory
+        # The directory is created by generate_quality_report, only when it writes.
         quality_dir = os.path.join(data_folder, "quality_reports")
-        os.makedirs(quality_dir, exist_ok=True)
 
         # Generate filename with timestamp
         timestamp = int(time.time())
@@ -1688,7 +1688,7 @@ class XPCSDataLoader:
         """
         try:
             # Check if preprocessing is enabled
-            preprocessing_config = self.config.get("preprocessing", {})
+            preprocessing_config = dict_section(self.config, "preprocessing")
             if not preprocessing_config.get("enabled", False):
                 logger.debug("Preprocessing pipeline disabled in configuration")
                 return data
@@ -1768,7 +1768,7 @@ class XPCSDataLoader:
         except ImportError as e:
             logger.warning(f"Preprocessing pipeline not available: {e}.")
             # Check fallback setting (same gate as the other two error paths above).
-            preprocessing_config = self.config.get("preprocessing", {})
+            preprocessing_config = dict_section(self.config, "preprocessing")
             if preprocessing_config.get("fallback_on_failure", True):
                 self._record_degradation(
                     f"preprocessing pipeline unavailable ({e}); fell back to original data"
@@ -1786,7 +1786,7 @@ class XPCSDataLoader:
             logger.error(f"Unexpected error in preprocessing pipeline: {e}")
 
             # Check fallback setting
-            preprocessing_config = self.config.get("preprocessing", {})
+            preprocessing_config = dict_section(self.config, "preprocessing")
             if preprocessing_config.get("fallback_on_failure", True):
                 # DATA-1: degraded path — record and tag so it is detectable.
                 self._record_degradation(

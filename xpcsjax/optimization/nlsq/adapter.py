@@ -954,12 +954,19 @@ class NLSQAdapter(NLSQAdapterBase):
         # Store experimental parameters for closure
         q_val = float(q)
 
-        def model_func(xdata: np.ndarray, *params: float) -> np.ndarray:
-            """Model function compatible with NLSQ curve_fit."""
-            params_array = np.array(params)
-            n_params = len(params_array)
+        import jax.numpy as jnp
 
-            # Extract per-angle scaling parameters if present
+        phi_unique_jax = jnp.asarray(phi_unique, dtype=jnp.float64)
+
+        def model_func(xdata: np.ndarray, *params: float) -> np.ndarray:
+            """Model function compatible with NLSQ curve_fit.
+
+            JAX-traceable (jnp only): ``NLSQAdapter.fit`` passes it through
+            ``CurveFit``'s JAX trace, so no NumPy conversion of params/outputs.
+            ``xdata[:, 2]`` holds precomputed phi indices (see ``_flatten_xpcs_data``).
+            """
+            params_array = jnp.stack(params)
+            n_params = len(params)
             n_physical = 3 if "static" in model_mode else 7
             if per_angle_scaling and n_params >= n_physical + 2 * n_phi:
                 contrast_vals = params_array[:n_phi]
@@ -967,56 +974,24 @@ class NLSQAdapter(NLSQAdapterBase):
                 physical_params = params_array[2 * n_phi :]
             else:
                 # Legacy scalar mode (for backward compatibility)
-                c0 = params_array[0] if len(params_array) > 0 else 0.5
-                o0 = params_array[1] if len(params_array) > 1 else 1.0
-                contrast_vals = np.full(n_phi, c0)
-                offset_vals = np.full(n_phi, o0)
-                default_phys = np.array([1000.0, 0.5, 10.0])
-                physical_params = params_array[2:] if len(params_array) > 2 else default_phys
-
-            # Vectorized g2 computation (single JAX dispatch)
-            import jax.numpy as jnp
-
-            params_jax = jnp.asarray(physical_params, dtype=jnp.float64)
-            t1_all = xdata[:, 0]
-            t2_all = xdata[:, 1]
-            phi_all = xdata[:, 2]
-
-            # xdata[:, 2] holds precomputed phi INDICES (see
-            # _flatten_xpcs_data), exactly as the cached branch consumes them
-            # (``xdata[:, 2].astype(int32)``). Treat them as integer indices,
-            # not raw angle values — running searchsorted on an index column
-            # maps an index into an index and mis-associates points with
-            # angles.
-            phi_idx_all = phi_all.astype(np.int64)
-            n_phi_oob = int(np.sum((phi_idx_all < 0) | (phi_idx_all >= len(phi_unique))))
-            if n_phi_oob > 0:
-                logger.warning(
-                    "%d phi index/indices lie outside the fitted angle grid; "
-                    "clipped to the valid range. Check data/config alignment.",
-                    n_phi_oob,
+                contrast_vals = jnp.full(n_phi, params_array[0] if n_params > 0 else 0.5)
+                offset_vals = jnp.full(n_phi, params_array[1] if n_params > 1 else 1.0)
+                physical_params = (
+                    params_array[2:] if n_params > 2 else jnp.array([1000.0, 0.5, 10.0])
                 )
-            phi_idx_all = np.clip(phi_idx_all, 0, len(phi_unique) - 1)
 
-            # Point-wise g1 via vmap (mirrors the cached branch). compute_g1
-            # meshgrids t1/t2 into an (n,n) grid, so feeding per-point arrays
-            # to it returns a time x time grid — NOT the (n_points,) per-point
-            # g1 this path needs. compute_g1_batch evaluates each point with
-            # its OWN phi angle (phi_unique[phi_idx_all]).
-            phi_per_point = jnp.asarray(phi_unique, dtype=jnp.float64)[phi_idx_all]
-            g1_per_point = np.asarray(
-                model.compute_g1_batch(
-                    params_jax,
-                    jnp.asarray(t1_all, dtype=jnp.float64),
-                    jnp.asarray(t2_all, dtype=jnp.float64),
-                    phi_per_point,
-                    q_val,
-                    L_val,
-                    dt_val,
-                )
+            xdata_jax = jnp.asarray(xdata)
+            phi_idx = xdata_jax[:, 2].astype(jnp.int32)
+            g1_per_point = model.compute_g1_batch(
+                physical_params,
+                xdata_jax[:, 0],
+                xdata_jax[:, 1],
+                phi_unique_jax[phi_idx],
+                q_val,
+                L_val,
+                dt_val,
             )
-
-            return offset_vals[phi_idx_all] + contrast_vals[phi_idx_all] * g1_per_point**2
+            return offset_vals[phi_idx] + contrast_vals[phi_idx] * g1_per_point**2
 
         return model_func, False, False
 
@@ -1272,7 +1247,8 @@ class NLSQAdapter(NLSQAdapterBase):
             convergence_status = "max_iter"
 
         # Iterations
-        iterations = info.get("nfev", info.get("iterations", 0))
+        # Solver iterations (``nit``) first; ``nfev`` counts function evaluations.
+        iterations = int(info.get("nit", info.get("iterations", info.get("nfev", 0))))
 
         # Quality flag based on reduced chi-squared. Use the same 1.5/3.0 bands as
         # the homodyne wrapper path (wrapper.py:895/1187/3838) so the adapter and
@@ -1407,6 +1383,28 @@ class NLSQAdapter(NLSQAdapterBase):
 
         # Flatten XPCS data
         xdata, ydata, n_phi = self._flatten_xpcs_data(data)
+
+        # The t1==t2 samples are the excluded zero-lag self-correlation spike; every
+        # other homodyne route corrects or masks that diagonal, but this pointwise model
+        # would compare it with raw theory. Drop those rows (the 1e-6*dt tolerance of the
+        # wrapper's per-point branch) before counting n_data so the reduced-chi2 DOF matches the rows fitted.
+        # dt is an instrument setting from the config only; it is never defaulted.
+        from xpcsjax.optimization.nlsq.core import _resolve_dt_for_local_fit
+
+        dt_diag = _resolve_dt_for_local_fit(config, self._get_attr(data, "dt"))
+        off_diag = np.abs(xdata[:, 0] - xdata[:, 1]) > 1e-6 * dt_diag
+        if not off_diag.any():
+            raise ValueError(
+                "NLSQAdapter.fit: every data point lies on the t1 == t2 diagonal; "
+                "no off-diagonal points are left to fit"
+            )
+        if not off_diag.all():
+            logger.info(
+                "NLSQAdapter.fit: dropped %d t1==t2 diagonal points of %d",
+                int((~off_diag).sum()),
+                off_diag.size,
+            )
+            xdata, ydata = xdata[off_diag], np.asarray(ydata)[off_diag]
         n_data = len(ydata)
         n_params = len(initial_params)
 

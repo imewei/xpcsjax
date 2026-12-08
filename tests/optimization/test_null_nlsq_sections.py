@@ -28,6 +28,29 @@ def test_diagnostics_flag_still_reads_enabled():
     assert _is_nlsq_diagnostics_enabled(cfg) is True
 
 
+def test_diagnostics_flag_accepts_legacy_enable_spelling():
+    cfg = {"optimization": {"nlsq": {"diagnostics": {"enable": True}}}}
+    assert _is_nlsq_diagnostics_enabled(cfg) is True
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "nan"])
+def test_initial_parameter_values_reject_non_finite(bad):
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.core import _load_initial_params_from_config
+
+    cfg = SimpleNamespace(
+        config={
+            "initial_parameters": {
+                "parameter_names": ["D0", "alpha", "D_offset"],
+                "values": [1000.0, bad, 0.0],
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="initial_parameters.values"):
+        _load_initial_params_from_config(cfg, "static_isotropic", None)
+
+
 _BAD_ANTI_DEGENERACY = [
     {"optimization": "auto"},
     {"optimization": {"nlsq": "auto"}},
@@ -88,3 +111,75 @@ def test_stratified_route_tolerates_blank_sections(monkeypatch, key):
     config = ConfigManager(config_override=_config(extra_top={"optimization": optimization}))
     result = fit_nlsq(_synthetic_data("laminar_flow"), config)
     assert result.recovery_actions == ["stratified_least_squares_method"]
+
+
+@pytest.mark.parametrize(
+    ("diagnostics", "expected"),
+    [
+        ({"enabled": False}, False),
+        ({"enabled": True}, True),
+        ({"enable": False}, False),
+        ({"enabled": False, "enable": True}, False),  # ``enabled`` wins
+        ({}, True),  # dataclass default
+    ],
+)
+def test_nlsq_config_from_dict_reads_both_diagnostics_spellings(diagnostics, expected):
+    from xpcsjax.optimization.nlsq.config import NLSQConfig
+
+    cfg = NLSQConfig.from_dict({"diagnostics": diagnostics})
+    assert cfg.enable_diagnostics is expected
+    # The serialized form round-trips.
+    assert NLSQConfig.from_dict(cfg.to_dict()).enable_diagnostics is expected
+
+
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic", "static_isotropic"])
+def test_shipped_template_with_null_values_gives_a_full_start(mode):
+    from pathlib import Path
+
+    import xpcsjax
+    from xpcsjax.optimization.nlsq.core import (
+        _get_param_names,
+        _load_initial_params_from_config,
+    )
+
+    template = Path(xpcsjax.__file__).parent / "config" / "templates" / f"xpcsjax_{mode}.yaml"
+    config = ConfigManager(str(template))
+    assert config.config["initial_parameters"]["values"] is None
+
+    params, _ = _load_initial_params_from_config(config, mode, None)
+
+    assert sorted(params) == sorted(_get_param_names(mode))
+
+
+def test_null_values_still_apply_per_angle_scaling():
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.core import _load_initial_params_from_config
+
+    scaling = {"contrast": [0.2, 0.3], "offset": [0.9, 1.0]}
+    initial = {"parameter_names": ["D0"], "values": None, "per_angle_scaling": scaling}
+    cfg = SimpleNamespace(config={"initial_parameters": initial})
+
+    _, per_angle = _load_initial_params_from_config(cfg, "static_isotropic", None)
+
+    assert per_angle == scaling
+
+
+@pytest.mark.parametrize("section", [None, {"parameter_names": None, "values": [1.0]}])
+def test_null_initial_parameters_fall_back(section):
+    from types import SimpleNamespace
+
+    from xpcsjax.optimization.nlsq.core import _load_initial_params_from_config
+
+    cfg = SimpleNamespace(config={"initial_parameters": section})
+
+    assert _load_initial_params_from_config(cfg, "static_isotropic", None) == (None, None)
+
+
+@pytest.mark.parametrize("mode", ["laminar_flow", "static_anisotropic"])
+def test_fit_runs_with_null_initial_values(mode):
+    config = ConfigManager(config_override=_config(mode, extra_initial={"values": None}))
+
+    result = fit_nlsq_jax(_synthetic_data(mode), config)
+
+    assert np.all(np.isfinite(np.asarray(result.parameters)))

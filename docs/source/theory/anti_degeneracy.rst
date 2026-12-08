@@ -490,14 +490,12 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
        lambda: 1.0                        # regularization_lambda
        target_cv: 0.10                    # regularization_target_cv
        target_contribution: 0.10          # regularization_target_contribution
-       max_cv: 0.20                       # regularization_max_cv
        auto_tune_lambda: true             # regularization_auto_tune_lambda
 
      gradient_monitoring:                 # -> gradient_* fields
        enable: true                       # gradient_monitoring_enable
        ratio_threshold: 0.01              # gradient_ratio_threshold
        consecutive_triggers: 5            # gradient_consecutive_triggers
-       response: "hierarchical"           # gradient_response_mode -- see the Layer 4 note above: not currently wired to change the running solve
 
      shear_weighting:                     # -> shear_weighting_* fields (laminar_flow only)
        enable: true

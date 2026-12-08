@@ -152,6 +152,19 @@ def test_end_frame_beyond_the_file_is_an_error_not_a_clamp(tmp_path):
     ],
 )
 def test_laminar_streaming_layer_builder_honours_the_l3_off_switch(regularization, l3_on):
+    setup = _build_streaming_layers(regularization)
+    assert (setup.adaptive_regularizer is not None) is l3_on
+
+
+def test_laminar_streaming_reads_the_mode_as_the_controller_does():
+    from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
+
+    assert _build_streaming_layers({"mode": None}).adaptive_regularizer.config.mode == "relative"
+    with pytest.raises(AntiDegeneracyConfigError):
+        _build_streaming_layers({"mode": "Relative"})
+
+
+def _build_streaming_layers(regularization):
     from xpcsjax.optimization.nlsq.adaptive_regularization import AdaptiveRegularizationConfig
     from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
     from xpcsjax.optimization.nlsq.shear_weighting import ShearSensitivityWeighting
@@ -161,7 +174,7 @@ def test_laminar_streaming_layer_builder_honours_the_l3_off_switch(regularizatio
 
     n_phi, names = 4, ["D0", "alpha", "D_offset"]
     x0 = np.concatenate([np.full(n_phi, 0.3), np.full(n_phi, 1.0), [100.0, 0.5, 1.0]])
-    setup = configure_streaming_layers(
+    return configure_streaming_layers(
         per_angle_mode_actual="individual",
         constant_scaling_threshold=3,
         per_angle_scaling=True,
@@ -188,7 +201,6 @@ def test_laminar_streaming_layer_builder_honours_the_l3_off_switch(regularizatio
         ShearSensitivityWeighting=ShearSensitivityWeighting,
         compute_quantile_per_angle_scaling=None,
     )
-    assert (setup.adaptive_regularizer is not None) is l3_on
 
 
 def test_nested_l3_off_switch_warns_when_it_overrides_a_flat_mode(caplog):

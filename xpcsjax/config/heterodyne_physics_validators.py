@@ -147,8 +147,12 @@ PHYSICS_CONSTRAINTS: dict[str, list[ConstraintRule]] = {
     "f0": [
         ConstraintRule(lambda v: not (0 <= v <= 1), "must be in [0, 1]", ConstraintSeverity.ERROR),
     ],
+    # f3 is a signed baseline offset inside the kernel's clip to [0, 1]; the registry
+    # window is [-1, 1].
     "f3": [
-        ConstraintRule(lambda v: not (0 <= v <= 1), "must be in [0, 1]", ConstraintSeverity.ERROR),
+        ConstraintRule(
+            lambda v: not (-1 <= v <= 1), "must be in [-1, 1]", ConstraintSeverity.ERROR
+        ),
     ],
     "f1": [
         ConstraintRule(
@@ -201,11 +205,15 @@ def validate_single_parameter(
     # rules below accept NaN silently, since NaN compares False to everything.
     if _is_non_finite(value):
         if SEVERITY_PRIORITY[ConstraintSeverity.ERROR] >= min_level:
+            try:
+                shown = f"{value:.3e}"
+            except (OverflowError, TypeError, ValueError):  # e.g. an int beyond float range
+                shown = repr(value)
             violations.append(
                 PhysicsViolation(
                     param=param,
                     value=value,
-                    message=f"{param}={value:.3e}: non-finite value "
+                    message=f"{param}={shown}: non-finite value "
                     "(NaN or infinity is physically impossible)",
                     severity=ConstraintSeverity.ERROR,
                 )
@@ -215,7 +223,11 @@ def validate_single_parameter(
     for rule in rules:
         if SEVERITY_PRIORITY[rule.severity] < min_level:
             continue
-        if rule.condition(value):
+        try:
+            triggered = rule.condition(value)
+        except (TypeError, ValueError):  # non-numeric value: skip the rule (homodyne parity)
+            continue
+        if triggered:
             violations.append(
                 PhysicsViolation(
                     param=param,
@@ -250,7 +262,8 @@ def validate_cross_parameter_constraints(
     -----
     The cross-parameter checks are:
 
-    - ``f0 + f3 > 1`` (``error``): total fraction exceeds unity.
+    - ``f0 + f3 > 1`` (``warning``): the unclipped fraction saturates at 1 (the kernel
+      clips it to ``[0, 1]``, so this is not an impossible state).
     - ``|D_offset_ref / D0_ref| > 0.5`` (``warning``): offset dominates diffusion.
     - ``|D_offset_sample / D0_sample| > 0.5`` (``warning``): offset dominates
       diffusion.
@@ -263,13 +276,13 @@ def validate_cross_parameter_constraints(
     # f0 + f3 > 1
     if "f0" in params and "f3" in params:
         total = params["f0"] + params["f3"]
-        if total > 1.0 and SEVERITY_PRIORITY[ConstraintSeverity.ERROR] >= min_level:
+        if total > 1.0 and SEVERITY_PRIORITY[ConstraintSeverity.WARNING] >= min_level:
             violations.append(
                 PhysicsViolation(
                     param="f0+f3",
                     value=total,
-                    message=f"f0 + f3 = {total:.3f} > 1; total fraction exceeds unity",
-                    severity=ConstraintSeverity.ERROR,
+                    message=f"f0 + f3 = {total:.3f} > 1; sample fraction saturates at 1 (clipped)",
+                    severity=ConstraintSeverity.WARNING,
                 )
             )
 

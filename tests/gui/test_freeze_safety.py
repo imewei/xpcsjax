@@ -54,7 +54,7 @@ def test_pyinstaller_spec_covers_runtime_deps():
     ALIAS = {"pyyaml": "yaml", "pillow": "pil"}
     # covered without an explicit collect_all entry (pure-python, or pulled in
     # transitively by an already-listed compiled package like scipy/jax)
-    COVERED = {"numpy", "yaml", "psutil", "tqdm", "packaging"}
+    COVERED = {"numpy", "yaml", "filelock", "psutil", "tqdm", "packaging"}
     # test/build-only deps that live in a runtime extra but must NEVER be frozen
     # into the binary: `pytest-qt` is in the `dev` extra (PySide6 is a core
     # dependency, so the plugin always finds a Qt binding). It is

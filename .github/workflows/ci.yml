@@ -183,12 +183,14 @@ jobs:
             --deselect "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
             --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+            --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
             --splits 4 --group ${{ matrix.shard }}
           if [ "${{ matrix.shard }}" = "1" ]; then
             uv run pytest -v -p no:xdist \
               "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
               "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-              "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit"
+              "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+              "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
           fi
       # Retry the entire Test step once if the runner-side cancellation was
       # the cause. CI infra occasionally cancels jobs in-flight with no test
@@ -251,12 +253,14 @@ jobs:
             --deselect "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
             --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+            --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
             --splits 4 --group ${{ matrix.shard }}
           if [ "${{ matrix.shard }}" = "1" ]; then
             uv run pytest -v -p no:xdist \
               "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
               "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-              "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit"
+              "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+              "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
           fi
 
   # macos-latest/windows-latest: never observed hit by the runner-shutdown
@@ -342,11 +346,13 @@ jobs:
           uv run pytest -v -n 2 \
             --deselect "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-            --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit"
+            --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+            --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
           uv run pytest -v -p no:xdist \
             "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-            "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit"
+            "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+            "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
       # See test-ubuntu's "Retry Test on runner-cancel flake" step above
       # for the full rationale (why `cancelled()` is required, and why this
       # is scoped to `push` events only) -- identical logic applies here.
@@ -365,8 +371,10 @@ jobs:
           uv run pytest -v -n 2 \
             --deselect "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-            --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit"
+            --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+            --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
           uv run pytest -v -p no:xdist \
             "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-            "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit"
+            "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
+            "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
