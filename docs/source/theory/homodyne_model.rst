@@ -180,8 +180,8 @@ In :eq:`hm_sinc2` and :eq:`hm_c2_laminar`, :math:`\mathrm{sinc}` is the
 normalised function :math:`\mathrm{sinc}(x) = \sin(\pi x)/(\pi x)`, so
 :math:`\mathrm{sinc}(0) = 1` and
 :math:`\mathrm{sinc}^2\!\bigl(y/(2\pi)\bigr) = \bigl[\sin(y/2)/(y/2)\bigr]^2`
-with :math:`y = q h \cos\phi\,\Gamma`. The implemented kernel does not use
-this function; see :ref:`hm_as_implemented`.
+with :math:`y = q h \cos\phi\,\Gamma`. ``safe_sinc`` in
+:mod:`xpcsjax.core.physics_utils` is this function.
 
 Full laminar-flow kernel
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -215,47 +215,6 @@ where:
    different mean velocities, use the heterodyne kernel in
    :doc:`heterodyne_model`.
 
-.. _hm_as_implemented:
-
-What the kernel computes
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-Equation :eq:`hm_c2_laminar` is the result of the derivation above. The
-JAX kernel (``compute_g2_scaled`` in :mod:`xpcsjax.core.jax_backend` and in
-:mod:`xpcsjax.core.physics_nlsq`, also used by
-:meth:`xpcsjax.core.HomodyneModel.compute_c2`) evaluates a different
-expression:
-
-.. math::
-   :label: hm_c2_laminar_impl
-
-   c_2^\mathrm{kernel}(\phi, t_1, t_2)
-   \;=\; c_\mathrm{offset}(\phi)
-   \;+\; \beta(\phi)\,
-       \exp\!\left(-q^2\!\int_{t_1}^{t_2} J(t')\,dt'\right)
-       \left[\frac{\sin\Phi}{\Phi}\right]^{4},
-   \qquad
-   \Phi \;=\; \frac{q h \cos(\phi_0 - \phi)\,\Gamma(t_1, t_2)}{2\pi}.
-
-The code builds :math:`g_1 = e^{-\frac{q^2}{2}\int J}\,[\sin\Phi/\Phi]^2`
-(``safe_sinc`` is the *unnormalised* :math:`\sin x / x`) and returns
-:math:`c_\mathrm{offset} + \beta\, g_1^2`. Two things differ from
-:eq:`hm_c2_laminar`:
-
-* the argument: :math:`\sin\Phi/\Phi` with :math:`\Phi = y/(2\pi)`, where
-  the derivation gives :math:`\sin(y/2)/(y/2) = \sin(\pi\Phi)/(\pi\Phi)`;
-* the power: 4 instead of 2.
-
-The two agree only where :math:`\Phi = 0` (no shear, or
-:math:`\cos(\phi - \phi_0) = 0`). The diffusion factor matches
-:eq:`hm_c2_laminar` exactly. A fitted :math:`\dot{\gamma}_0` therefore
-depends on which expression is used. For small :math:`\Phi`,
-:math:`[\sin\Phi/\Phi]^4 \approx 1 - \tfrac{2}{3}\Phi^2` and
-:math:`\mathrm{sinc}^2(\Phi) \approx 1 - \tfrac{\pi^2}{3}\Phi^2`, so the
-kernel's shear amplitude corresponds to the derivation's with
-:math:`\Gamma` scaled by :math:`\sqrt{2}/\pi \approx 0.45`. This is a
-confirmed bug in the code; a fix is to follow.
-
 Shear-rate parameterisation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -286,8 +245,7 @@ The :math:`\cos(\phi - \phi_0)` factor makes the laminar-flow kernel
 strongly angle-dependent:
 
 * :math:`\phi = \phi_0 \pm \pi/2` (scattering vector perpendicular to flow):
-  :math:`\cos = 0`, the shear factor equals one (in both
-  :eq:`hm_c2_laminar` and :eq:`hm_c2_laminar_impl`) and only the diffusive
+  :math:`\cos = 0`, the shear factor equals one and only the diffusive
   decay contributes.
 * :math:`\phi = \phi_0` or :math:`\phi = \phi_0 + \pi` (parallel/anti-parallel
   to flow): :math:`|\cos| = 1`, the shear modulation is maximal. The two

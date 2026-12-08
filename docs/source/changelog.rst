@@ -8,6 +8,9 @@ current release line.
 Unreleased
 ----------
 
+* **Breaking:** the ``laminar_flow`` shear factor was wrong and is fixed (see
+  :eq:`hm_c2_laminar`). Refit earlier ``laminar_flow`` data: fitted shear
+  parameters change, by about 2.2 times in ``gamma_dot_t0`` at weak shear.
 * **Breaking:** instrument settings (``dt``, frames, ``q``, gap) come only from
   the configuration, with no defaults.
 * **Breaking:** stricter inputs. Bad config values, abbreviated CLI options,

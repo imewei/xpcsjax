@@ -36,10 +36,6 @@ At a single angle :math:`\phi_k` the laminar-flow kernel
        \exp\!\left(-q^2\!\int_{t_1}^{t_2} J(t')\,dt'\right)
        \mathrm{sinc}^2\!\left(\tfrac{q h \cos(\phi - \phi_0)\,\Gamma(t_1, t_2)}{2\pi}\right).
 
-(This is the derived form. The kernel evaluates
-:eq:`hm_c2_laminar_impl` instead; the shear factor differs, but the
-argument below does not depend on it.)
-
 If :math:`\beta(\phi_k)` and :math:`c_\mathrm{offset}(\phi_k)` are treated as
 separate free parameters per angle, the optimisation landscape has a
 **nearly flat direction**:

@@ -11,6 +11,17 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking:** the `laminar_flow` shear factor in c2 is now `[sin x / x]^2`,
+  `x = q h cos(phi0 - phi) Gamma / 2` (He et al. 2024, Eq. 13; He et al. 2025, Eq. 1).
+  Earlier versions, including v0.1.8, evaluated `[sin(x/pi) / (x/pi)]^4`. Fitted
+  shear parameters change and earlier `laminar_flow` results should be refitted: at
+  weak shear the old `gamma_dot_t0` is about `pi / sqrt(2)` (2.2) times too large;
+  at stronger shear no single factor converts it. `safe_sinc` is now the normalised
+  sinc, and the shear part of `g1` is `|sinc|`. Static and `two_component` results
+  are unchanged. The upstream `homodyne` package still has the old form.
+
 ### Added
 
 - `filelock>=3.12` is a runtime dependency; without it, normal installs lost the
