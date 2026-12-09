@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from xpcsjax.cli.args_parser import positive_float
+from xpcsjax.cli.args_parser import positive_float, positive_int
 from xpcsjax.cli.config_template import (
     _MODE_TO_TEMPLATE,  # noqa: F401 — re-exported for callers of this facade
     _VALID_MODES,
@@ -47,6 +47,14 @@ __all__ = [
 # -----------------------------------------------------------------------------
 # Argparse entry point
 # -----------------------------------------------------------------------------
+def _frame_step_one(value: str) -> int:
+    """Argparse ``type=`` for ``--frame-step``: the fit-time validator only accepts 1."""
+    step = positive_int(value)
+    if step != 1:
+        raise argparse.ArgumentTypeError(f"frame step must be 1, got {step}")
+    return step
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the ``xpcsjax-config`` console script.
 
@@ -97,19 +105,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--time-length",
-        type=int,
+        type=positive_int,
         default=None,
         help="Last frame, inclusive (injected as end_frame)",
     )
     parser.add_argument(
         "--start-frame",
-        type=int,
+        type=positive_int,
         default=None,
         help="First frame, 1-indexed (injected as start_frame)",
     )
     parser.add_argument(
         "--frame-step",
-        type=int,
+        type=_frame_step_one,
         default=None,
         help="Frame step (injected as frame_step; must be 1)",
     )

@@ -1746,8 +1746,14 @@ class XPCSDataLoader:
 
                 # Save provenance if requested
                 if preprocessing_config.get("save_provenance", False):
-                    provenance_path = self._get_provenance_path()
-                    pipeline.save_provenance(result.provenance, provenance_path)
+                    # The audit trail is a side output: never abort a load that succeeded.
+                    try:
+                        provenance_path = self._get_provenance_path()
+                        pipeline.save_provenance(result.provenance, provenance_path)
+                    except (OSError, TypeError, ValueError) as exc:
+                        logger.warning(
+                            f"Could not save preprocessing provenance (non-fatal): {exc}"
+                        )
 
                 # Log warnings if any
                 if result.provenance.warnings:

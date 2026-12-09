@@ -1025,8 +1025,8 @@ class ConfigManager:
         """
         param_manager = self._get_parameter_manager()
 
-        # Get active parameter names (already excludes fixed parameters)
-        active_params = param_manager.get_active_parameters()
+        # Optimizable = active minus fixed (get_active_parameters alone keeps fixed ones)
+        active_params = param_manager.get_optimizable_parameters()
 
         # Get bounds for active parameters
         bounds_list = param_manager.get_parameter_bounds(active_params)

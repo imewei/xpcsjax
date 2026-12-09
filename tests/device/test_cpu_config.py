@@ -229,3 +229,15 @@ def test_configure_jax_cpu_never_adds_fast_math_on_avx512(
     added = set(os.environ["XLA_FLAGS"].split()) - set(caller_flags.split())
     assert added == {"--xla_cpu_multi_thread_eigen=true"}
     assert set(caller_flags.split()) <= set(os.environ["XLA_FLAGS"].split())
+
+
+def test_omp_binding_only_set_for_a_lone_process(monkeypatch):
+    import os
+
+    env = {k: v for k, v in os.environ.items() if k not in ("OMP_PROC_BIND", "OMP_PLACES")}
+    monkeypatch.setattr(os, "environ", env)
+    info = {"optimization_flags": [], "numa_nodes": 1}
+    device_cpu._set_cpu_environment_variables(2, info, "local", "standard", concurrency=4)
+    assert "OMP_PROC_BIND" not in env and "OMP_PLACES" not in env
+    device_cpu._set_cpu_environment_variables(2, info, "local", "standard", concurrency=1)
+    assert env["OMP_PROC_BIND"] == "true" and env["OMP_PLACES"] == "cores"

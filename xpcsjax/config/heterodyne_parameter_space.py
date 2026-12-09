@@ -323,6 +323,10 @@ class HeterodyneParameterSpace:
 
         # --- Grouped format: parameters.{group}.{param} (primary) -----------
         params_config = config.get("parameters") or {}
+        if not isinstance(params_config, dict):
+            raise ValueError(
+                f"'parameters' must be a mapping of groups, got {type(params_config).__name__}"
+            )
 
         group_map = {
             "reference": ["D0_ref", "alpha_ref", "D_offset_ref"],
@@ -351,7 +355,12 @@ class HeterodyneParameterSpace:
             # config supplying both spellings of the same parameter was
             # structurally impossible -- don't let this fix silently start
             # dropping one of them.
-            raw_group_config = params_config.get(group_name) or {}
+            raw_group_config: dict[str, Any] = params_config.get(group_name) or {}
+            if not isinstance(raw_group_config, dict):
+                raise ValueError(
+                    f"parameters.{group_name} must be a mapping of parameter names, "
+                    f"got {type(raw_group_config).__name__}"
+                )
             group_config: dict[str, Any] = {}
             for k, v in raw_group_config.items():
                 canon = _INBOUND_NAME_ALIAS.get(k, k)

@@ -239,18 +239,28 @@ class JSONFormatter(logging.Formatter):
 class _ContextAdapter(logging.LoggerAdapter[logging.Logger]):
     """Logger adapter that prefixes messages with structured context."""
 
-    def process(self, msg: str, kwargs: Any) -> tuple[str, Any]:
+    def _prefixed(self, msg: Any, escape: bool) -> Any:
         if not self.extra:
-            return msg, kwargs
+            return msg
 
         context_parts = [
             f"{key}={value}"
             for key, value in self.extra.items()
             if value is not None and value != ""
         ]
-        if context_parts:
-            msg = f"[{' '.join(context_parts)}] {msg}"
-        return msg, kwargs
+        if not context_parts:
+            return msg
+        prefix = f"[{' '.join(context_parts)}] "
+        # With args the message is a %-template, so a literal '%' in a value must be doubled.
+        return f"{prefix.replace('%', '%%') if escape else prefix}{msg}"
+
+    def process(self, msg: str, kwargs: Any) -> tuple[str, Any]:
+        return self._prefixed(msg, escape=False), kwargs
+
+    def log(self, level: int, msg: Any, *args: Any, **kwargs: Any) -> None:
+        if self.isEnabledFor(level):
+            msg = self._prefixed(msg, escape=bool(args))
+            self.logger.log(level, msg, *args, **kwargs)
 
 
 @dataclass

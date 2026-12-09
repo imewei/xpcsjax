@@ -192,6 +192,32 @@ class QualityControlResult:
         }
 
 
+_AUTO_REPAIR_LEVELS = ("disabled", "conservative", "aggressive")
+_AUTO_REPAIR_OFF_ALIASES = ("off", "false", "no", "none")
+
+
+def _normalize_auto_repair(value: Any) -> str:
+    """Map the YAML spellings of ``auto_repair`` onto the three known levels.
+
+    An unquoted ``false``/``off`` parses to a bool and ``null`` to ``None``; all mean "off".
+    ``true`` means the default ``conservative``. An unknown string warns and keeps the default.
+    """
+    if value is False or value is None:
+        return "disabled"
+    if value is True:
+        return "conservative"
+    level = str(value).strip().lower()
+    if level in _AUTO_REPAIR_OFF_ALIASES:
+        return "disabled"
+    if level not in _AUTO_REPAIR_LEVELS:
+        logger.warning(
+            f"Unknown quality_control.auto_repair {value!r}; "
+            f"expected one of {_AUTO_REPAIR_LEVELS}. Using 'conservative'."
+        )
+        return "conservative"
+    return level
+
+
 @dataclass
 class QualityControlConfig:
     """Configuration for quality control system."""
@@ -249,7 +275,7 @@ class QualityControlConfig:
         return cls(
             enabled=quality_config.get("enabled", True),
             validation_level=quality_config.get("validation_level", "standard"),
-            auto_repair=quality_config.get("auto_repair", "conservative"),
+            auto_repair=_normalize_auto_repair(quality_config.get("auto_repair", "conservative")),
             pass_threshold=quality_config.get("pass_threshold", 50.0),
             warn_threshold=quality_config.get("warn_threshold", 70.0),
             excellent_threshold=quality_config.get("excellent_threshold", 85.0),

@@ -33,6 +33,7 @@ import numpy as np
 
 # Note: JAX is not used in this module. Data filtering is numpy-only
 # for simplicity and compatibility. See jax_backend.py for JAX operations.
+from xpcsjax.config.types import dict_section
 from xpcsjax.core.physics import PhysicsConstants
 from xpcsjax.data.angle_filtering import (
     angle_mask_in_range,
@@ -92,12 +93,12 @@ class XPCSDataFilter:
             config: Configuration dictionary containing data_filtering parameters
         """
         self.config = config or {}
-        self.filtering_config = self.config.get("data_filtering", {})
+        self.filtering_config = dict_section(self.config, "data_filtering")
         self.enabled = self.filtering_config.get("enabled", False)
         self.validation_level = self.filtering_config.get("validation_level", "basic")
         self.fallback_on_empty = self.filtering_config.get("fallback_on_empty", True)
         self.combine_criteria = FilterCriteria(
-            self.filtering_config.get("combine_criteria", "AND"),
+            self.filtering_config.get("combine_criteria") or "AND",
         )
 
         logger.debug(
