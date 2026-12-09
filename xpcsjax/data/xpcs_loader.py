@@ -514,9 +514,12 @@ class XPCSDataLoader:
         # expandvars/expanduser are no-ops on plain absolute paths, so this cannot
         # perturb any existing config or the rtol=1e-10 parity baselines. The
         # traversal/security checks downstream run on the *expanded* value.
-        _folder = self.exp_config.get("data_folder_path")
-        if isinstance(_folder, str) and _folder:
-            self.exp_config["data_folder_path"] = os.path.expanduser(os.path.expandvars(_folder))
+        # ``cache_file_path`` / ``phi_angles_path`` get the same expansion as
+        # ConfigManager gives them, so a direct loader call agrees with it.
+        for _key in ("data_folder_path", "cache_file_path", "phi_angles_path"):
+            _value = self.exp_config.get(_key)
+            if isinstance(_value, str) and _value:
+                self.exp_config[_key] = os.path.expanduser(os.path.expandvars(_value))
         self.analyzer_config = dict_section(self.config, "analyzer_parameters")
         self.v2_config = self.config.get("v2_features", {})
 

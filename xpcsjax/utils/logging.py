@@ -617,6 +617,9 @@ class MinimalLogger:
         """Apply the logging configuration (called under the instance lock)."""
         root_logger = logging.getLogger(self._root_logger_name)
 
+        cleared_managed = force and any(
+            getattr(h, "_xpcsjax_managed", False) for h in root_logger.handlers
+        )
         if force:
             self._clear_managed_handlers(root_logger)
 
@@ -756,6 +759,10 @@ class MinimalLogger:
             # force propagate=True in the no-handler path — that would duplicate
             # records for users who already configure the stdlib root logger.
             root_logger.propagate = False
+        elif cleared_managed:
+            # The reset removed the handlers that justified propagate=False; with none
+            # left, records would otherwise skip the user's root handlers for lastResort.
+            root_logger.propagate = True
 
         # Phase 1b wiring: env/YAML format selection, context filter install,
         # and env DEBUG override. ``root_logger`` and ``console_handler`` are

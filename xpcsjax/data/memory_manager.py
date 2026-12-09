@@ -185,7 +185,9 @@ class _GCThresholdOwner:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Reentrant: a cyclic-GC pass inside request()/release() can finalize another
+        # manager whose __del__ calls release() on this same thread.
+        self._lock = threading.RLock()
         self._baseline: tuple[int, ...] | None = None
         self._divisors: dict[int, float] = {}
 
