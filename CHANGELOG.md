@@ -65,6 +65,10 @@ the rendered documentation.
 
 ### Fixed
 
+- Hybrid streaming failed with `TypeError` on `nlsq` 0.8.2, which removed the
+  unused `warmup_lr_refinement` and `warmup_lr_careful` settings. They are no
+  longer passed on; the config keys are still accepted and have no effect.
+  The minimum is now `nlsq>=0.8.2`.
 - **Breaking:** the `laminar_flow` shear factor in c2 is now `[sin x / x]^2`,
   `x = q h cos(phi0 - phi) Gamma / 2` (He et al. 2024, Eq. 13; He et al. 2025, Eq. 1).
   Earlier versions, including v0.1.8, evaluated `[sin(x/pi) / (x/pi)]^4`. Fitted

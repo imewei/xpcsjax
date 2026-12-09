@@ -15,7 +15,7 @@ anti-degeneracy controller.
 Division of labour with the upstream NLSQ library
 -------------------------------------------------
 
-xpcsjax depends on the upstream ``nlsq>=0.8.1`` package. The split of
+xpcsjax depends on the upstream ``nlsq>=0.8.2`` package. The split of
 responsibilities is non-negotiable:
 
 NLSQ owns

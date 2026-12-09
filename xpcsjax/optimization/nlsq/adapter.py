@@ -774,7 +774,7 @@ class NLSQAdapter(NLSQAdapterBase):
         if not NLSQ_CURVEFIT_AVAILABLE:
             raise ImportError(
                 "NLSQ CurveFit class not available. "
-                "Please install NLSQ >= 0.8.1: pip install nlsq>=0.8.1"
+                "Please install NLSQ >= 0.8.2: pip install nlsq>=0.8.2"
             )
 
         self.config = config or AdapterConfig()

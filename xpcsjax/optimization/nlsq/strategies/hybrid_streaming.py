@@ -180,8 +180,6 @@ def fit_with_hybrid_streaming_optimizer(
             enable_warm_start_detection=nlsq_config.hybrid_enable_warm_start_detection,
             warm_start_threshold=nlsq_config.hybrid_warm_start_threshold,
             enable_adaptive_warmup_lr=nlsq_config.hybrid_enable_adaptive_warmup_lr,
-            warmup_lr_refinement=nlsq_config.hybrid_warmup_lr_refinement,
-            warmup_lr_careful=nlsq_config.hybrid_warmup_lr_careful,
             enable_cost_guard=nlsq_config.hybrid_enable_cost_guard,
             cost_increase_tolerance=nlsq_config.hybrid_cost_increase_tolerance,
             enable_step_clipping=nlsq_config.hybrid_enable_step_clipping,
@@ -201,8 +199,6 @@ def fit_with_hybrid_streaming_optimizer(
             enable_warm_start_detection=True,
             warm_start_threshold=0.01,
             enable_adaptive_warmup_lr=True,
-            warmup_lr_refinement=1e-6,
-            warmup_lr_careful=1e-5,
             enable_cost_guard=True,
             cost_increase_tolerance=0.05,
             enable_step_clipping=True,
@@ -237,19 +233,17 @@ def fit_with_hybrid_streaming_optimizer(
             return ydata - residuals
 
     # T029/T030: progressive-recovery retry. On failure, retry up to
-    # ``max_retries`` times with a more conservative config (reduced learning
-    # rate, increased regularization, smaller trust region) before giving up
+    # ``max_retries`` times with a more conservative config (increased
+    # regularization, smaller trust region) before giving up
     # and raising to trigger the caller's fallback to basic streaming.
     #
     # ``get_retry_settings(attempt)`` returns multipliers relative to the
-    # ORIGINAL config (e.g. attempt=2 -> lr_decay**2), so each retry must be
+    # ORIGINAL config (e.g. attempt=2 -> trust_decay**2), so each retry must be
     # applied fresh from the snapshotted base values below — not accumulated
     # in place onto the already-adjusted config from the previous attempt
     # (that would compound quadratically: base**(1+2+...+attempt)).
     recovery_config = HybridRecoveryConfig()
     recoverable_errors = (ValueError, RuntimeError, TypeError, AttributeError, OSError, MemoryError)
-    base_warmup_lr_refinement = config.warmup_lr_refinement
-    base_warmup_lr_careful = config.warmup_lr_careful
     base_regularization_factor = config.regularization_factor
     base_trust_region_initial = config.trust_region_initial
     attempt_errors: list[str] = []
@@ -257,8 +251,6 @@ def fit_with_hybrid_streaming_optimizer(
     for attempt in range(recovery_config.max_retries + 1):
         if attempt > 0:
             settings = recovery_config.get_retry_settings(attempt)
-            config.warmup_lr_refinement = base_warmup_lr_refinement * settings["lr_multiplier"]
-            config.warmup_lr_careful = base_warmup_lr_careful * settings["lr_multiplier"]
             config.regularization_factor = (
                 base_regularization_factor * settings["lambda_multiplier"]
             )
@@ -267,7 +259,6 @@ def fit_with_hybrid_streaming_optimizer(
                 logger.warning(
                     f"Retrying hybrid streaming optimizer "
                     f"(attempt {attempt}/{recovery_config.max_retries}): "
-                    f"lr×{settings['lr_multiplier']:.3g}, "
                     f"lambda×{settings['lambda_multiplier']:.3g}, "
                     f"trust×{settings['trust_multiplier']:.3g}"
                 )
@@ -663,8 +654,6 @@ def fit_with_stratified_hybrid_streaming(
     warm_start_threshold = float(config_dict.get("warm_start_threshold", 0.01))
     # Layer 2: Adaptive Learning Rate - scale LR based on initial loss quality
     enable_adaptive_warmup_lr = config_dict.get("enable_adaptive_warmup_lr", True)
-    warmup_lr_refinement = float(config_dict.get("warmup_lr_refinement", 1e-6))
-    warmup_lr_careful = float(config_dict.get("warmup_lr_careful", 1e-5))
     # Layer 3: Cost-Increase Guard - abort if loss increases during warmup
     enable_cost_guard = config_dict.get("enable_cost_guard", True)
     cost_increase_tolerance = float(config_dict.get("cost_increase_tolerance", 0.05))
@@ -982,8 +971,6 @@ def fit_with_stratified_hybrid_streaming(
         enable_warm_start_detection=enable_warm_start_detection,
         warm_start_threshold=warm_start_threshold,
         enable_adaptive_warmup_lr=enable_adaptive_warmup_lr,
-        warmup_lr_refinement=warmup_lr_refinement,
-        warmup_lr_careful=warmup_lr_careful,
         enable_cost_guard=enable_cost_guard,
         cost_increase_tolerance=cost_increase_tolerance,
         enable_step_clipping=enable_step_clipping,

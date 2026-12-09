@@ -466,12 +466,12 @@ def build_heterodyne_pointwise_model(
 def _build_hybrid_streaming_config(nested: dict[str, Any]) -> Any:
     """Build a HybridStreamingConfig from a nested override dict.
 
-    All 24 keys confirmed present in nlsq.HybridStreamingConfig.
+    Every default key is a field of nlsq.HybridStreamingConfig.
     """
     if HybridStreamingConfig is None:
         raise ImportError(
             "nlsq.HybridStreamingConfig not available. "
-            "Install nlsq>=0.8.1 to use heterodyne hybrid streaming."
+            "Install nlsq>=0.8.2 to use heterodyne hybrid streaming."
         )
 
     defaults: dict[str, Any] = {
@@ -493,8 +493,6 @@ def _build_hybrid_streaming_config(nested: dict[str, Any]) -> Any:
         "enable_warm_start_detection": True,
         "warm_start_threshold": 0.01,
         "enable_adaptive_warmup_lr": True,
-        "warmup_lr_refinement": 1e-6,
-        "warmup_lr_careful": 1e-5,
         "enable_cost_guard": True,
         "cost_increase_tolerance": 0.05,
         "enable_step_clipping": True,
@@ -566,7 +564,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     if AdaptiveHybridStreamingOptimizer is None:
         raise ImportError(
             "AdaptiveHybridStreamingOptimizer not available. "
-            "Install nlsq>=0.8.1 to use heterodyne hybrid streaming."
+            "Install nlsq>=0.8.2 to use heterodyne hybrid streaming."
         )
 
     # ------------------------------------------------------------------

@@ -67,8 +67,6 @@ def _fake_hybrid_streaming_config(**kw: Any) -> Any:
     # ``nlsq_config is None`` branch doesn't pass (e.g. regularization_factor,
     # trust_region_initial) still resolve via the dataclass's own defaults.
     defaults = {
-        "warmup_lr_refinement": 1e-6,
-        "warmup_lr_careful": 1e-5,
         "regularization_factor": 1e-10,
         "trust_region_initial": 1.0,
     }
@@ -146,19 +144,17 @@ def test_config_multipliers_apply_from_original_each_attempt(
 ) -> None:
     """Regression: retry settings must apply fresh from the ORIGINAL config each
     attempt, not compound onto the already-adjusted config from the previous
-    attempt (that bug made later retries collapse the trust region/learning
-    rate far faster than HybridRecoveryConfig's own documented schedule)."""
+    attempt (that bug made later retries collapse the trust region far faster
+    than HybridRecoveryConfig's own documented schedule)."""
     _FlakyOptimizer.calls = []
     # ``config`` is a single mutable object reused/mutated across attempts, so
     # capture a POINT-IN-TIME snapshot of the fields at construction — storing
     # the live object reference would just record 4 pointers to the same
     # final (fully-mutated) state.
-    snapshots: list[tuple[float, float, float]] = []
+    snapshots: list[tuple[float, float]] = []
 
     def factory(config: Any) -> _FlakyOptimizer:
-        snapshots.append(
-            (config.trust_region_initial, config.warmup_lr_refinement, config.regularization_factor)
-        )
+        snapshots.append((config.trust_region_initial, config.regularization_factor))
         return _FlakyOptimizer(config, fail_count=3)
 
     _enable(monkeypatch, factory)
@@ -177,13 +173,11 @@ def test_config_multipliers_apply_from_original_each_attempt(
     assert len(snapshots) == 4
 
     trust = [s[0] for s in snapshots]
-    lr = [s[1] for s in snapshots]
-    reg = [s[2] for s in snapshots]
+    reg = [s[1] for s in snapshots]
 
-    # trust_decay=0.5, lr_decay=0.5, lambda_growth=2.0 (HybridRecoveryConfig
+    # trust_decay=0.5, lambda_growth=2.0 (HybridRecoveryConfig
     # defaults) applied as base * factor**attempt, NOT compounded.
     np.testing.assert_allclose(trust, [1.0, 0.5, 0.25, 0.125])
-    np.testing.assert_allclose(lr, [1e-6, 5e-7, 2.5e-7, 1.25e-7])
     np.testing.assert_allclose(reg, [1e-10, 2e-10, 4e-10, 8e-10])
 
 

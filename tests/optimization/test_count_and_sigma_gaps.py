@@ -690,7 +690,7 @@ def test_missing_nlsq_internals_raise_and_are_not_retried(monkeypatch, missing, 
     truth = np.array([0.3, 1.0, *physical])
     width = 0.5 * np.abs(truth) + 1e-3
 
-    with pytest.raises(recovery.NLSQInternalsError, match="nlsq 0.8.1"):
+    with pytest.raises(recovery.NLSQInternalsError, match="nlsq 0.8.2"):
         wrapper_module.NLSQWrapper().fit(
             data,
             config,
