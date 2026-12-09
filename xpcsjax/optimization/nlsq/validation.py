@@ -89,11 +89,17 @@ class FitQualityConfig:
         """
         if validation_config is None:
             return cls()
+
+        def _get(key: str, default: float) -> Any:
+            # An explicit YAML null means "unset", not None.
+            value = validation_config.get(key)
+            return default if value is None else value
+
         return cls(
-            chi2_good_threshold=validation_config.get("chi2_good_threshold", 2.0),
-            chi2_acceptable_threshold=validation_config.get("chi2_acceptable_threshold", 5.0),
-            min_parameter_significance=validation_config.get("min_parameter_significance", 2.0),
-            max_condition_number=validation_config.get("max_condition_number", 1e12),
+            chi2_good_threshold=_get("chi2_good_threshold", 2.0),
+            chi2_acceptable_threshold=_get("chi2_acceptable_threshold", 5.0),
+            min_parameter_significance=_get("min_parameter_significance", 2.0),
+            max_condition_number=_get("max_condition_number", 1e12),
         )
 
 

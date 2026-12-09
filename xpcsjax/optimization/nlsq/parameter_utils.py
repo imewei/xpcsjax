@@ -1051,19 +1051,12 @@ def compute_quantile_per_angle_scaling(
         n_phi = len(phi_unique)
 
         # Collect all data into flat arrays
-        g2_list = []
-        t1_list = []
-        t2_list = []
-        phi_list = []
-        for chunk in stratified_data.chunks:
-            g2_list.extend(chunk.g2.tolist())
-            t1_list.extend(chunk.t1.tolist())
-            t2_list.extend(chunk.t2.tolist())
-            phi_list.extend(chunk.phi.tolist())
-        g2_flat = np.array(g2_list)
-        t1_flat = np.array(t1_list)
-        t2_flat = np.array(t2_list)
-        phi_flat = np.array(phi_list)
+        # float64 cast keeps the dtype the former list round-trip produced.
+        chunks = stratified_data.chunks
+        g2_flat = np.concatenate([np.asarray(c.g2, dtype=np.float64).ravel() for c in chunks])
+        t1_flat = np.concatenate([np.asarray(c.t1, dtype=np.float64).ravel() for c in chunks])
+        t2_flat = np.concatenate([np.asarray(c.t2, dtype=np.float64).ravel() for c in chunks])
+        phi_flat = np.concatenate([np.asarray(c.phi, dtype=np.float64).ravel() for c in chunks])
     elif hasattr(stratified_data, "phi_flat"):
         # StratifiedData format with flat per-point arrays
         phi_unique = np.unique(stratified_data.phi_flat)

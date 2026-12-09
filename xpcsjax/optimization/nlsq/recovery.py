@@ -290,6 +290,9 @@ def execute_with_recovery(
         unknown = np.full_like(np.asarray(pcov, dtype=float), np.nan)
         return popt, unknown, info, recovery_actions, "converged"
 
+    # The solvers reject ``bounds=None``; "unbounded" is spelled (-inf, inf).
+    _solver_bounds = bounds if bounds is not None else (-np.inf, np.inf)
+
     # Determine if we should use large dataset functions
     use_large = strategy != OptimizationStrategy.STANDARD
     show_progress = strategy in [
@@ -332,7 +335,7 @@ def execute_with_recovery(
                         ydata,
                         p0=current_params.tolist(),
                         sigma=sigma,
-                        bounds=bounds,
+                        bounds=_solver_bounds,
                         loss=loss_name,
                         x_scale=x_scale_large,
                         verbose=_solver_verbose,
@@ -372,7 +375,7 @@ def execute_with_recovery(
 
                 _std_kwargs: dict = dict(
                     sigma=sigma,
-                    bounds=bounds,
+                    bounds=_solver_bounds,
                     loss=loss_name,
                     x_scale=x_scale_array,
                     verbose=_solver_verbose,

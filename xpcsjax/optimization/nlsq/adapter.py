@@ -62,6 +62,7 @@ References
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -193,6 +194,35 @@ _model_cache: OrderedDict[ModelCacheKey, CachedModel] = OrderedDict()
 _cache_stats: dict[str, int] = {"hits": 0, "misses": 0}
 _CACHE_MAX_SIZE: int = 64  # LRU eviction threshold
 _model_cache_lock = RLock()
+
+
+def _log_injected_callbacks(curve_fit: Callable[..., Any], callbacks: dict[str, Any]) -> None:
+    """Report which anti-degeneracy kwargs ``curve_fit`` actually accepts.
+
+    ``CurveFit.curve_fit`` warns about and drops keyword arguments it does not
+    name, so a key without a matching named parameter has no effect on the solve.
+
+    Parameters
+    ----------
+    curve_fit : Callable
+        The solver entry point the kwargs are forwarded to.
+    callbacks : dict
+        Keyword arguments produced by ``create_nlsq_callbacks()``.
+    """
+    try:
+        accepted = set(inspect.signature(curve_fit).parameters)
+    except (TypeError, ValueError):
+        accepted = set(callbacks)  # signature unavailable: cannot tell, assume accepted
+    dropped = [k for k in callbacks if k not in accepted]
+    if dropped:
+        logger.warning(
+            "Anti-degeneracy callback kwargs %s are not supported by the installed nlsq "
+            "curve_fit and are ignored; the corresponding L3/L4 behaviour is NOT applied.",
+            dropped,
+        )
+    kept = [k for k in callbacks if k in accepted]
+    if kept:
+        logger.debug("Injected anti-degeneracy callbacks: %s", kept)
 
 
 # =============================================================================
@@ -1505,7 +1535,7 @@ class NLSQAdapter(NLSQAdapterBase):
                 callbacks = anti_degeneracy_controller.create_nlsq_callbacks()
                 if callbacks:
                     fit_kwargs.update(callbacks)
-                    logger.debug("Injected anti-degeneracy callbacks: %s", list(callbacks.keys()))
+                    _log_injected_callbacks(self._fitter.curve_fit, callbacks)
 
         # Run optimization via CurveFit.
         # nlsq's own input validators disagree on 2-D xdata orientation: the

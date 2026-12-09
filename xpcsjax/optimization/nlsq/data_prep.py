@@ -537,6 +537,13 @@ def validate_bounds(
             f"got lower={len(lower)}, upper={len(upper)}"
         )
 
+    # NaN passes every ordering comparison below, so reject it explicitly.
+    if (
+        np.isnan(np.asarray(lower, dtype=float)).any()
+        or np.isnan(np.asarray(upper, dtype=float)).any()
+    ):
+        raise ValueError("Bounds contain NaN")
+
     # Check for invalid bounds (lower > upper); equal bounds are allowed
     # for parameters that are fixed (lower == upper == fixed_value).
     invalid_mask = lower > upper
@@ -572,6 +579,8 @@ def validate_initial_params(
         Validated parameters, clipped to bounds if needed.
     """
     params = np.asarray(params, dtype=float)
+    if not np.all(np.isfinite(params)):
+        raise ValueError("Initial parameters must be finite (got NaN or inf)")
 
     if bounds is None:
         return params
