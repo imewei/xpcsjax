@@ -257,7 +257,18 @@ def normalize_nlsq_result(
         info = {}
         if pcov_raw is None:  # missing covariance is UNKNOWN (all-NaN + flag)
             info["covariance_is_placeholder"] = True
-        for attr in ["message", "success", "nfev", "njev", "fun", "jac", "optimality"]:
+        for attr in (
+            "message",
+            "success",
+            "nfev",
+            "nit",
+            "njev",
+            "fun",
+            "cost",
+            "status",
+            "jac",
+            "optimality",
+        ):
             if hasattr(result, attr):
                 info[attr] = getattr(result, attr)
 

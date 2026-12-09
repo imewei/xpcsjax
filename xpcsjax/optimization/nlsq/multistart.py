@@ -1280,6 +1280,10 @@ def _pool_worker_init_concurrency(n_workers: int) -> None:
     """
     from xpcsjax.optimization.nlsq.memory import set_fit_concurrency_env
 
+    # The parent binds OpenMP at concurrency 1 and spawned workers inherit it;
+    # N workers pinned to the same cores would serialize. Mirrors parallel_accumulator.
+    os.environ.pop("OMP_PROC_BIND", None)
+    os.environ.pop("OMP_PLACES", None)
     set_fit_concurrency_env(n_workers)
 
 

@@ -264,6 +264,22 @@ def _resolve_recovery_convergence(nlsq_settings: Mapping[str, Any]) -> dict[str,
     return resolved
 
 
+def _resolve_recovery_max_attempts(nlsq_settings: Mapping[str, Any]) -> int | None:
+    """Return ``recovery.max_attempts`` from raw config, or ``None`` when unset or invalid.
+
+    An invalid value (non-numeric, non-finite) is dropped with a warning, never raised.
+    """
+    recovery = nlsq_settings.get("recovery")
+    raw = recovery.get("max_attempts") if isinstance(recovery, Mapping) else None
+    if raw is None:
+        return None
+    try:
+        return int(coerce_finite_float(raw, context="nlsq.recovery.max_attempts"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        _memory_logger.warning("Ignoring invalid nlsq.recovery.max_attempts=%r (%s)", raw, exc)
+        return None
+
+
 def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
     """Read the homodyne L4 gradient-monitoring gate from the config.
 
@@ -959,6 +975,7 @@ class NLSQWrapper(NLSQAdapterBase):
         # byte-identical to before.
         _recovery_convergence = _resolve_recovery_convergence(nlsq_settings)
         self._recovery_convergence = _recovery_convergence
+        self._recovery_max_attempts = _resolve_recovery_max_attempts(nlsq_settings)
         self._recovery_progress = nlsq_settings.get("progress")
         trust_region_scale = safe_float(nlsq_settings.get("trust_region_scale"), 1.0)
         if trust_region_scale <= 0:
@@ -2467,6 +2484,7 @@ class NLSQWrapper(NLSQAdapterBase):
             convergence=getattr(self, "_recovery_convergence", None),
             progress=getattr(self, "_recovery_progress", None),
             sigma=sigma,
+            max_attempts=getattr(self, "_recovery_max_attempts", None),
         )
 
     def _prepare_xy_data(self, data: Any) -> tuple[np.ndarray, np.ndarray]:

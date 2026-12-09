@@ -185,6 +185,7 @@ def execute_with_recovery(
     convergence: dict[str, float] | None = None,
     sigma: np.ndarray | None = None,
     progress: dict | None = None,
+    max_attempts: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict, list[str], str]:
     """Execute optimization with automatic error recovery (T022-T024).
 
@@ -223,6 +224,10 @@ def execute_with_recovery(
         Per-iteration L4 monitor callback (strictly observational).
     sigma : np.ndarray | None, optional
         Per-point uncertainty forwarded to ``curve_fit_fn``/``curve_fit_large_fn``.
+    progress : dict | None, optional
+        User progress controls (``optimization.nlsq.progress``).
+    max_attempts : int | None, optional
+        Total solve attempts (``recovery.max_attempts``, floored at 1); ``None`` keeps 3.
 
     Returns
     -------
@@ -236,7 +241,6 @@ def execute_with_recovery(
         diagnosed as unrecoverable.
     """
     recovery_actions: list[str] = []
-    max_retries = 3
     current_params = initial_params.copy()
 
     # Resolve solver tolerances from the caller's NLSQ config when supplied,
@@ -244,6 +248,8 @@ def execute_with_recovery(
     # makes the recovery executor honor user ftol/gtol/xtol/max_iterations instead
     # of always hard-coding 1e-6 / 5000.
     _conv = convergence or {}
+    # ``recovery.max_attempts`` (floor of 1); unset keeps the historical 3.
+    max_retries = 3 if max_attempts is None else max(1, int(max_attempts))
     _tol_kwargs: dict[str, float] = {
         "gtol": float(_conv.get("gtol", 1e-6)),
         "ftol": float(_conv.get("ftol", 1e-6)),

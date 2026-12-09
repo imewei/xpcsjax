@@ -174,6 +174,11 @@ def safe_int_or_none(value: Any) -> int | None:
         return None
 
 
+def safe_str(value: Any, default: str) -> str:
+    """Return ``value`` unchanged, or ``default`` when it is ``None`` (a YAML null means "unset")."""
+    return default if value is None else value  # type: ignore[no-any-return]
+
+
 def safe_positive_int(value: Any, default: int) -> int:
     """Convert ``value`` to an int of at least 1, returning ``default`` otherwise.
 
@@ -525,10 +530,10 @@ class NLSQConfig:
 
         config = cls(
             # NLSQ Workflow Settings
-            workflow=config_dict.get("workflow", "auto"),
-            goal=config_dict.get("goal", "quality"),
+            workflow=safe_str(config_dict.get("workflow"), "auto"),
+            goal=safe_str(config_dict.get("goal"), "quality"),
             # Loss function
-            loss=config_dict.get("loss", "soft_l1"),
+            loss=safe_str(config_dict.get("loss"), "soft_l1"),
             trust_region_scale=safe_float(config_dict.get("trust_region_scale"), 1.0),
             # Convergence
             max_iterations=safe_int(config_dict.get("max_iterations"), 1000),
@@ -556,7 +561,9 @@ class NLSQConfig:
             # Hybrid streaming
             enable_hybrid_streaming=_flag(hybrid_streaming, "enable", True),
             hybrid_normalize=_flag(hybrid_streaming, "normalize", True),
-            hybrid_normalization_strategy=hybrid_streaming.get("normalization_strategy", "auto"),
+            hybrid_normalization_strategy=safe_str(
+                hybrid_streaming.get("normalization_strategy"), "auto"
+            ),
             hybrid_warmup_iterations=safe_int(hybrid_streaming.get("warmup_iterations"), 200),
             hybrid_max_warmup_iterations=safe_int(
                 hybrid_streaming.get("max_warmup_iterations"), 500
@@ -609,7 +616,9 @@ class NLSQConfig:
             enable_multi_start=_flag(multi_start, "enable", False),
             multi_start_n_starts=safe_int(multi_start.get("n_starts"), 10),
             multi_start_seed=safe_int(multi_start.get("seed"), 42),
-            multi_start_sampling_strategy=multi_start.get("sampling_strategy", "latin_hypercube"),
+            multi_start_sampling_strategy=safe_str(
+                multi_start.get("sampling_strategy"), "latin_hypercube"
+            ),
             multi_start_n_workers=safe_int(multi_start.get("n_workers"), 0),
             multi_start_use_screening=_flag(multi_start, "use_screening", True),
             multi_start_screen_keep_fraction=safe_float(
@@ -622,7 +631,7 @@ class NLSQConfig:
             ),
             # Anti-Degeneracy Defense System
             # Layer 1: Per-Angle Reparameterization (scaling mode)
-            per_angle_mode=anti_degeneracy.get("per_angle_mode", "auto"),
+            per_angle_mode=safe_str(anti_degeneracy.get("per_angle_mode"), "auto"),
             constant_scaling_threshold=safe_int(
                 anti_degeneracy.get("constant_scaling_threshold"),
                 DEFAULT_CONSTANT_SCALING_THRESHOLD,
@@ -639,7 +648,7 @@ class NLSQConfig:
                 hierarchical.get("per_angle_max_iterations"), 50
             ),
             # Layer 3: Adaptive Relative Regularization
-            regularization_mode=regularization.get("mode", "relative"),
+            regularization_mode=safe_str(regularization.get("mode"), "relative"),
             group_variance_lambda=safe_float(regularization.get("lambda"), 1.0),
             regularization_target_cv=safe_float(regularization.get("target_cv"), 0.10),
             regularization_target_contribution=safe_float(
@@ -653,10 +662,12 @@ class NLSQConfig:
             gradient_consecutive_triggers=safe_int(
                 gradient_monitoring.get("consecutive_triggers"), 5
             ),
-            gradient_collapse_response=gradient_monitoring.get("response", "hierarchical"),
+            gradient_collapse_response=safe_str(
+                gradient_monitoring.get("response"), "hierarchical"
+            ),
             # CMA-ES Global Optimization
             enable_cmaes=_flag(cmaes, "enable", False),
-            cmaes_preset=cmaes.get("preset", "cmaes"),
+            cmaes_preset=safe_str(cmaes.get("preset"), "cmaes"),
             cmaes_max_generations=safe_int_or_none(cmaes.get("max_generations")),  # None = adaptive
             cmaes_popsize=safe_int_or_none(cmaes.get("popsize")),  # None = auto
             cmaes_seed=safe_int_or_none(cmaes.get("seed")),  # None = nondeterministic (default)
@@ -666,7 +677,7 @@ class NLSQConfig:
             cmaes_warmstart_skip_threshold=safe_float(cmaes.get("warmstart_skip_threshold"), 5.0),
             cmaes_tol_fun=safe_float(cmaes.get("tol_fun"), 1e-8),
             cmaes_tol_x=safe_float(cmaes.get("tol_x"), 1e-8),
-            cmaes_restart_strategy=cmaes.get("restart_strategy", "bipop"),
+            cmaes_restart_strategy=safe_str(cmaes.get("restart_strategy"), "bipop"),
             cmaes_max_restarts=safe_int(cmaes.get("max_restarts"), 9),
             cmaes_n_seeds=safe_int(cmaes.get("n_seeds"), 1),
             cmaes_population_batch_size=safe_int_or_none(cmaes.get("population_batch_size")),
@@ -676,12 +687,12 @@ class NLSQConfig:
             cmaes_scale_threshold=safe_float(cmaes.get("scale_threshold"), 1000.0),
             cmaes_memory_limit_gb=safe_float(cmaes.get("memory_limit_gb"), 8.0),
             # Post-CMA-ES NLSQ TRF refinement settings
-            cmaes_refinement_workflow=cmaes.get("refinement_workflow", "auto"),
+            cmaes_refinement_workflow=safe_str(cmaes.get("refinement_workflow"), "auto"),
             cmaes_refinement_ftol=safe_float(cmaes.get("refinement_ftol"), 1e-10),
             cmaes_refinement_xtol=safe_float(cmaes.get("refinement_xtol"), 1e-10),
             cmaes_refinement_gtol=safe_float(cmaes.get("refinement_gtol"), 1e-10),
             cmaes_refinement_max_nfev=safe_int(cmaes.get("refinement_max_nfev"), 500),
-            cmaes_refinement_loss=cmaes.get("refinement_loss", "linear"),
+            cmaes_refinement_loss=safe_str(cmaes.get("refinement_loss"), "linear"),
             # CMA-ES Parameter Normalization
             cmaes_normalize=_flag(cmaes, "normalize", True),
             cmaes_normalization_epsilon=safe_float(cmaes.get("normalization_epsilon"), 1e-12),
