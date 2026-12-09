@@ -698,7 +698,8 @@ class XPCSDataLoader:
         required_exp_data = ["data_folder_path", "data_file_name"]
 
         for key in required_exp_data:
-            if key not in self.exp_config:
+            value = self.exp_config.get(key)
+            if not isinstance(value, str) or not value:
                 raise XPCSConfigurationError(
                     f"Missing required experimental_data parameter: {key}",
                 )

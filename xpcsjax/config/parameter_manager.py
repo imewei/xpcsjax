@@ -470,6 +470,12 @@ class ParameterManager:
                     if name not in SCALING_PARAM_NAMES
                     and self._extract_base_param_name(name) is None
                 ]
+                dupes = sorted({n for n in active_params if active_params.count(n) > 1})
+                if dupes:
+                    raise ValueError(
+                        f"initial_parameters.active_parameters lists {dupes} more than once "
+                        "(duplicate or alias collision)"
+                    )
                 # NOTE: unlike the parameter_names fallback branch below, a
                 # stale-mode/typo'd name here is deliberately NOT silently
                 # corrected to mode defaults. PR #63's

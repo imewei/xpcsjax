@@ -645,9 +645,14 @@ class AdvancedMemoryManager:
         self.memory_config = self.config.get("memory") or {}
 
         # Memory pressure monitoring
-        warning_threshold = self.memory_config.get("warning_threshold", 0.75)
-        critical_threshold = self.memory_config.get("critical_threshold", 0.9)
-        monitoring_interval = self.memory_config.get("monitoring_interval", 1.0)
+        # Explicit YAML nulls fall back to the defaults (``.get(k, d)`` only covers missing keys).
+        def _cfg(key: str, default: float) -> float:
+            value = self.memory_config.get(key)
+            return default if value is None else value
+
+        warning_threshold = _cfg("warning_threshold", 0.75)
+        critical_threshold = _cfg("critical_threshold", 0.9)
+        monitoring_interval = _cfg("monitoring_interval", 1.0)
 
         self.pressure_monitor = MemoryPressureMonitor(
             warning_threshold,
@@ -692,9 +697,7 @@ class AdvancedMemoryManager:
         # GC is actually freeing anything. Baseline -inf so the FIRST clear is
         # always allowed (monotonic() can be < cooldown on a freshly booted box).
         self._last_jax_cache_clear: float = float("-inf")
-        self._jax_cache_clear_cooldown_s: float = float(
-            self.memory_config.get("jax_cache_clear_cooldown_s", 60.0)
-        )
+        self._jax_cache_clear_cooldown_s: float = float(_cfg("jax_cache_clear_cooldown_s", 60.0))
 
         # Start monitoring
         if self.memory_config.get("enable_monitoring", True):

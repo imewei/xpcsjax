@@ -559,7 +559,7 @@ class MinimalLogger:
         file_path: str | Path | None = None,
         file_level: str | int | None = None,
         file_format: str = "detailed",
-        max_size_mb: int = 10,
+        max_size_mb: float = 10,
         backup_count: int = 5,
         module_levels: Mapping[str, str | int] | None = None,
         force: bool = False,
@@ -603,7 +603,7 @@ class MinimalLogger:
         file_path: str | Path | None = None,
         file_level: str | int | None = None,
         file_format: str = "detailed",
-        max_size_mb: int = 10,
+        max_size_mb: float = 10,
         backup_count: int = 5,
         module_levels: Mapping[str, str | int] | None = None,
         force: bool = False,
@@ -836,7 +836,7 @@ class MinimalLogger:
             file_path=file_path,
             file_level=file_cfg.get("level", "DEBUG"),
             file_format=file_cfg.get("format", "detailed"),
-            max_size_mb=int(
+            max_size_mb=float(
                 file_cfg["max_size_mb"] if file_cfg.get("max_size_mb") is not None else 10
             ),
             backup_count=int(
