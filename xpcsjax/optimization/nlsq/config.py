@@ -141,7 +141,8 @@ class HybridRecoveryConfig:
     max_retries : int
         Maximum retry attempts. Default: 3.
     lr_decay : float
-        Learning rate multiplier per retry. Default: 0.5.
+        Accepted for compatibility; no retry applies it. nlsq never read the
+        warmup learning rates it used to scale. Default: 0.5.
     lambda_growth : float
         Regularization multiplier per retry. Default: 2.0.
     trust_decay : float
@@ -286,8 +287,9 @@ class NLSQConfig:
     #
     # Layer 2: Adaptive Learning Rate - scale LR based on initial loss quality
     hybrid_enable_adaptive_warmup_lr: bool = True
-    hybrid_warmup_lr_refinement: float = 1e-6  # LR for good starts (relative_loss < 0.1)
-    hybrid_warmup_lr_careful: float = 1e-5  # LR for moderate starts (relative_loss < 1.0)
+    # Accepted but without effect: nlsq never read them and 0.8.2 removed them.
+    hybrid_warmup_lr_refinement: float = 1e-6
+    hybrid_warmup_lr_careful: float = 1e-5
     #
     # Layer 3: Cost-Increase Guard - abort if loss increases during warmup
     hybrid_enable_cost_guard: bool = True

@@ -61,7 +61,7 @@ def safe_uncertainties_from_pcov(pcov: np.ndarray, n_params: int) -> np.ndarray:
 
 
 DROPPED_CHUNKS_NOTE = "nlsq_dropped_chunks"  # prefix of the recovery_actions entries
-_FINALIZE = "_finalize_chunked_results"  # nlsq 0.8.1, LargeDatasetFitter
+_FINALIZE = "_finalize_chunked_results"  # nlsq 0.8.1 and 0.8.2, LargeDatasetFitter
 _wrap_lock = threading.Lock()
 _capture = threading.local()  # .sink: the calling thread's open capture
 
@@ -80,7 +80,7 @@ class _Sink(list[str]):
 
 def _internals_error(what: str) -> NLSQInternalsError:
     return NLSQInternalsError(
-        f"Cannot detect dropped chunks: {what}. xpcsjax reads internals of nlsq 0.8.1 "
+        f"Cannot detect dropped chunks: {what}. xpcsjax reads internals of nlsq 0.8.2 "
         f"(LargeDatasetFitter.{_FINALIZE}); install that version."
     )
 

@@ -30,7 +30,7 @@ Unreleased
 * New advisory far-lag noise diagnostic, plus per-angle scaling and angle labels
   in saved results.
 * ``PySide6``, ``pyqtgraph`` and ``filelock`` are required, as is
-  ``nlsq>=0.8.1``.
+  ``nlsq>=0.8.2``.
 * ``--initial-*`` changes only the flagged, fitted parameter.
 * Full details in ``CHANGELOG.md``.
 
