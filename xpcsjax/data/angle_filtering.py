@@ -209,7 +209,7 @@ def apply_angle_filtering(
     - Angles matching multiple ranges are only included once
     """
     # Get phi_filtering configuration
-    phi_filtering_config = config.get("phi_filtering", {})
+    phi_filtering_config = config.get("phi_filtering") or {}
 
     if not phi_filtering_config.get("enabled", False):
         # Filtering disabled - return all angles
@@ -331,7 +331,7 @@ def apply_angle_filtering_for_optimization(
     config_dict = config.get_config() if hasattr(config, "get_config") else config
 
     # Check if filtering is enabled
-    phi_filtering_config = config_dict.get("phi_filtering", {})
+    phi_filtering_config = config_dict.get("phi_filtering") or {}
     if not phi_filtering_config.get("enabled", False):
         logger.debug("Phi filtering not enabled, using all angles for optimization")
         # Return data with normalized angles even when filtering disabled
@@ -455,7 +455,7 @@ def apply_angle_filtering_for_plot(
     # on raw (possibly >180 deg or negative-wrapped) angle values.
     normalized_phi_angles = np.asarray(normalize_angle_to_symmetric_range(np.asarray(phi_angles)))
 
-    phi_filtering_config = config.get("phi_filtering", {})
+    phi_filtering_config = config.get("phi_filtering") or {}
     target_ranges = phi_filtering_config.get("target_ranges", [])
     if target_ranges:
         normalized_ranges = [

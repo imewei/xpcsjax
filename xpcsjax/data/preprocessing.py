@@ -56,6 +56,7 @@ import numpy as np
 from scipy import signal
 from scipy.ndimage import gaussian_filter, median_filter
 
+from xpcsjax.config.types import dict_section
 from xpcsjax.core.diagonal_correction import apply_diagonal_correction
 from xpcsjax.utils.logging import get_logger, log_calls, log_performance, log_phase
 
@@ -236,7 +237,7 @@ class PreprocessingPipeline:
             )
 
         # Validate stage configurations
-        stages_config = self.preprocessing_config.get("stages", {})
+        stages_config = dict_section(self.preprocessing_config, "stages")
         for stage_name, stage_config in stages_config.items():
             if stage_name not in [s.value for s in PreprocessingStage]:
                 logger.warning(f"Unknown preprocessing stage: {stage_name}")
@@ -247,22 +248,14 @@ class PreprocessingPipeline:
                 )
 
         # Validate normalization method
-        norm_method = (
-            self.preprocessing_config.get("stages", {})
-            .get("normalize_data", {})
-            .get("method", "baseline")
-        )
+        norm_method = dict_section(stages_config, "normalize_data").get("method", "baseline")
         if norm_method not in [m.value for m in NormalizationMethod]:
             raise PreprocessingConfigurationError(
                 f"Unknown normalization method: {norm_method}",
             )
 
         # Validate noise reduction method
-        noise_method = (
-            self.preprocessing_config.get("stages", {})
-            .get("reduce_noise", {})
-            .get("method", "none")
-        )
+        noise_method = dict_section(stages_config, "reduce_noise").get("method", "none")
         if noise_method not in [m.value for m in NoiseReductionMethod]:
             raise PreprocessingConfigurationError(
                 f"Unknown noise reduction method: {noise_method}",
@@ -278,12 +271,12 @@ class PreprocessingPipeline:
         if not self.preprocessing_config.get("enabled", True):
             return []
 
-        stages_config = self.preprocessing_config.get("stages", {})
+        stages_config = dict_section(self.preprocessing_config, "stages")
         enabled_stages = []
 
         # Check each stage
         for stage in PreprocessingStage:
-            stage_config = stages_config.get(stage.value, {})
+            stage_config = dict_section(stages_config, stage.value)
 
             # Default to enabled for most stages, disabled for optional ones
             default_enabled = stage not in [PreprocessingStage.REDUCE_NOISE]
@@ -428,7 +421,7 @@ class PreprocessingPipeline:
         input_shape = self._get_data_shape(data)
 
         # Get stage configuration
-        stage_config = self.preprocessing_config.get("stages", {}).get(stage.value, {})
+        stage_config = dict_section(dict_section(self.preprocessing_config, "stages"), stage.value)
 
         # Execute stage based on type
         if stage == PreprocessingStage.CORRECT_DIAGONAL:

@@ -1629,7 +1629,8 @@ class DataQualityController:
                 if arr.dtype == object:
                     raise TypeError
                 digest.update(f"{arr.dtype.str}{arr.shape}".encode())
-                digest.update(np.ascontiguousarray(arr).tobytes())
+                # uint8 view: hashlib reads the buffer without the .tobytes() copy.
+                digest.update(np.ascontiguousarray(arr).reshape(-1).view(np.uint8))
             except (AttributeError, TypeError, ValueError):
                 digest.update(repr(value)[:200].encode())
         context: list[Any] = [self._prefilter_matrix_count]

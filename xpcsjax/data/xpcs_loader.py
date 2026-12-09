@@ -338,6 +338,14 @@ def _assert_safe_cache_filename(name: str) -> None:
         raise ValueError(f"Unsafe cache filename from template: {name!r}")
 
 
+def _require_mapping(config: Any, config_path: Path) -> None:
+    """Raise ``XPCSConfigurationError`` unless the parsed file is a mapping."""
+    if not isinstance(config, dict):
+        raise XPCSConfigurationError(
+            f"Configuration file {config_path} must contain a mapping at top level"
+        )
+
+
 def load_xpcs_config(config_path: str | Path) -> dict[str, Any]:
     """Load an XPCS configuration from a YAML or JSON file.
 
@@ -379,6 +387,7 @@ def load_xpcs_config(config_path: str | Path) -> dict[str, Any]:
             # Native YAML loading
             with open(config_path, encoding="utf-8") as f:
                 config: dict[str, Any] = yaml.safe_load(f)
+            _require_mapping(config, config_path)
             # A09-1: basename only at INFO; full path at DEBUG (no dir-layout disclosure).
             logger.info(f"Loaded YAML configuration: {Path(config_path).name}")
             logger.debug(f"Config full path: {config_path}")
@@ -388,6 +397,7 @@ def load_xpcs_config(config_path: str | Path) -> dict[str, Any]:
             # JSON loading with structure conversion
             with open(config_path, encoding="utf-8") as f:
                 json_config: dict[str, Any] = json.load(f)
+            _require_mapping(json_config, config_path)
 
             logger.info(f"Loaded JSON configuration (converted to YAML): {Path(config_path).name}")
             logger.debug(f"Config full path: {config_path}")

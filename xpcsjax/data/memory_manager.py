@@ -642,7 +642,7 @@ class AdvancedMemoryManager:
             Memory management configuration.
         """
         self.config = config or {}
-        self.memory_config = self.config.get("memory", {})
+        self.memory_config = self.config.get("memory") or {}
 
         # Memory pressure monitoring
         warning_threshold = self.memory_config.get("warning_threshold", 0.75)
