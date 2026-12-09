@@ -1333,7 +1333,7 @@ def _save_fit_artifacts(
 ) -> None:
     """Serialize fitted artifacts: NPZ (numerical) + JSON (metadata + strings).
 
-    LZMA OSError/MemoryError automatically falls back to DEFLATE-9 with a
+    LZMA OSError/MemoryError/RuntimeError (codec unavailable) automatically falls back to DEFLATE-9 with a
     logged warning. JSON is written atomically (tmp + rename) to mirror the
     NPZ guarantee that mid-write failures leave no stale files.
     """
@@ -1363,7 +1363,8 @@ def _save_fit_artifacts(
 
     try:
         _write_npz_compressed(npz_path, arrays, compression=compression)
-    except (OSError, MemoryError) as e:
+    except (OSError, MemoryError, RuntimeError) as e:
+        # RuntimeError: zipfile's error when the interpreter lacks the lzma module.
         if compression == "lzma":
             logger.warning("LZMA compression failed (%s); falling back to DEFLATE-9", e)
             _write_npz_compressed(npz_path, arrays, compression="deflate")

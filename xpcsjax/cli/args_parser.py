@@ -140,7 +140,7 @@ Exit codes:
     )
     parser.add_argument(
         "--phi",
-        type=float,
+        type=finite_float,
         nargs="+",
         default=None,
         help="Phi angles to analyze, in degrees (overrides config).",

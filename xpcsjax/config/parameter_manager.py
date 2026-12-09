@@ -450,6 +450,8 @@ class ParameterManager:
             # Check for explicit active_parameters list
             active_params_config = initial_params.get("active_parameters")
             if active_params_config is not None and isinstance(active_params_config, list):
+                if not all(isinstance(n, str) for n in active_params_config):
+                    raise ValueError("initial_parameters.active_parameters entries must be strings")
                 # Apply name mapping. ``.get(name, name)`` returns the mapped
                 # name when present, the original ``name`` otherwise — never
                 # None. mypy can't see the fallback guarantee through

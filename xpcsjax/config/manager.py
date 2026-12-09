@@ -834,6 +834,11 @@ class ConfigManager:
         # Get parameter names from config
         param_names_config = initial_params.get("parameter_names")
         if not param_names_config or not isinstance(param_names_config, list):
+            if initial_params.get("values") is not None:
+                logger.warning(
+                    "initial_parameters.values is ignored because parameter_names is "
+                    "missing or not a list; using mid-point defaults"
+                )
             if not use_midpoint_defaults:
                 raise ValueError(
                     "No parameter_names in initial_parameters and use_midpoint_defaults is False"
@@ -871,6 +876,11 @@ class ConfigManager:
         for param_name, value in zip(param_names_config, param_values, strict=False):
             # Apply name mapping (e.g., gamma_dot_0 → gamma_dot_t0)
             canonical_name = PARAMETER_NAME_MAPPING.get(param_name, param_name)
+            if canonical_name in initial_params_dict:
+                raise ValueError(
+                    f"duplicate initial parameter {canonical_name!r} in "
+                    f"initial_parameters.parameter_names (aliases collapse to one name)"
+                )
             # Reject non-finite (NaN/±inf) — this value becomes the optimizer x0.
             initial_params_dict[canonical_name] = coerce_finite_float(
                 value, context=f"initial_parameters.values[{canonical_name!r}]"
