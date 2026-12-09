@@ -2625,7 +2625,9 @@ class NLSQWrapper(NLSQAdapterBase):
         if config is not None and hasattr(config, "config"):
             opt_config = dict_section(config.config, "optimization")
             strat_config = dict_section(opt_config, "stratification")
-        enabled = strat_config.get("enabled", "auto")
+        enabled = strat_config.get("enabled")
+        if enabled is None:  # a missing key and an explicit YAML null both mean auto
+            enabled = "auto"
         max_imbalance_ratio = safe_float(strat_config.get("max_imbalance_ratio"), 5.0)
         if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
             return "disabled", "", None, 0

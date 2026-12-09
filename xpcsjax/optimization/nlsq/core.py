@@ -848,8 +848,8 @@ def _resolve_gap_for_local_fit(
         raise InstrumentSettingsError((key,), (), structural)
     try:
         ok = (
-            isinstance(raw, (int, float))
-            and not isinstance(raw, bool)
+            isinstance(raw, (int, float, np.integer, np.floating))
+            and not isinstance(raw, (bool, np.bool_))
             and math.isfinite(raw)
             and raw > 0
         )

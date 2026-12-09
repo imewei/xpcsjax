@@ -1583,7 +1583,10 @@ def _run_parallel_with_progress(
 
     except (InstrumentSettingsError, AntiDegeneracyConfigError):
         # A missing or invalid instrument setting is not an executor failure: the sequential
-        # fallback would only hit it again. The ``finally`` below still cleans up the pool.
+        # fallback would only hit it again. Starts already running in spawn workers would
+        # otherwise run to completion, so kill them before propagating.
+        if "executor" in locals():
+            _kill_stalled_pool(executor)
         raise
     except (
         ValueError,

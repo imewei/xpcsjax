@@ -290,7 +290,9 @@ def determine_convergence_status(
             return "converged"
         # Check for max iterations
         message = str(info.get("message", "")).lower()
-        if "max" in message and ("iter" in message or "fev" in message):
+        if "max" in message and (
+            "iter" in message or "fev" in message or "function eval" in message
+        ):
             return "max_iter"
         return "failed"
 
