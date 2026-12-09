@@ -158,17 +158,19 @@ class ShearWeightingConfig:
         ShearWeightingConfig
             Configuration object.
         """
-        sw_config = config.get("shear_weighting", {})
+        sw_config = config.get("shear_weighting") or {}  # bare YAML header is None
 
         return cls(
-            enable=sw_config.get("enable", True),
+            enable=True if sw_config.get("enable") is None else sw_config["enable"],
             min_weight=safe_float(sw_config.get("min_weight"), 0.3),
             alpha=safe_float(sw_config.get("alpha"), 1.0),
-            update_frequency=int(sw_config.get("update_frequency", 1)),
+            update_frequency=1
+            if sw_config.get("update_frequency") is None
+            else int(sw_config["update_frequency"]),
             initial_phi0=safe_float(sw_config.get("initial_phi0"), 0.0)
             if sw_config.get("initial_phi0") is not None
             else None,
-            normalize=sw_config.get("normalize", True),
+            normalize=True if sw_config.get("normalize") is None else sw_config["normalize"],
         )
 
 

@@ -731,6 +731,8 @@ def screen_starts(
         Filtered starting points and their initial costs.
     """
     n_starts = len(starts)
+    if n_starts == 0:  # custom-only run: nothing generated, nothing to screen
+        return starts, np.empty(0)
     n_keep = max(min_keep, int(n_starts * keep_fraction))
     n_keep = min(n_keep, n_starts)  # Don't keep more than we have
 
@@ -1079,6 +1081,11 @@ def run_multistart_nlsq(
     n_before = len(starts)
     starts = include_custom_starts(starts, custom, bounds)
     n_added = len(starts) - n_before
+    if len(starts) == 0:
+        raise ValueError(
+            f"Multi-start has no valid starting point: n_starts={config.n_starts} and every "
+            "custom start was rejected (wrong dimension or outside the bounds)."
+        )
     if n_added > 0:
         logger.info(f"Added {n_added} custom starting point(s), total: {len(starts)}")
 
@@ -1530,9 +1537,9 @@ def _run_parallel_with_progress(
                     fallback_reason = f"Pickle error: {error_msg[:100]}"
                     logger.warning(f"Pickle/serialization error detected: {e}")
                     logger.info("Falling back to sequential execution")
-                    # Drop pending work; running workers finish but no new
-                    # starts launch (see timeout branch above).
-                    executor.shutdown(wait=False, cancel_futures=True)
+                    # Kill running workers too: they must not compete with the
+                    # sequential rerun for CPU and RAM.
+                    _kill_stalled_pool(executor)
                     break
                 # Non-fatal error for this worker
                 logger.warning(f"Worker {idx} failed: {e}")
@@ -1597,7 +1604,7 @@ def _run_parallel_with_progress(
             logger.warning(f"ProcessPoolExecutor failed: {e}")
         logger.info("Falling back to sequential execution")
         if "executor" in locals():
-            executor.shutdown(wait=False, cancel_futures=True)
+            _kill_stalled_pool(executor)
 
     finally:
         # Safety net for any exception type NOT in the two except tuples above

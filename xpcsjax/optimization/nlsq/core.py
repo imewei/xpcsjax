@@ -675,6 +675,13 @@ def fit_nlsq_jax(
             OSError,
             MemoryError,
         ) as wrapper_error:
+            # A per_angle_mode / constant_scaling_threshold rejection is a config error
+            # (same string guard as the CMA-ES path), not a solver failure.
+            if isinstance(wrapper_error, ValueError) and (
+                "per_angle_mode" in str(wrapper_error)
+                or "constant_scaling_threshold" in str(wrapper_error)
+            ):
+                raise
             # T024: Both adapter and wrapper failed - return failed result
             logger.error(
                 "Both NLSQAdapter and NLSQWrapper failed: adapter=%s, wrapper=%s",

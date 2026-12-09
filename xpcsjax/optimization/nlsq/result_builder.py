@@ -202,6 +202,9 @@ def normalize_nlsq_result(
         if len(result) == 2:
             popt, pcov = result
             info = {}
+            if pcov is None:  # missing covariance is UNKNOWN (all-NaN + flag)
+                pcov = np.full((len(popt), len(popt)), np.nan)
+                info["covariance_is_placeholder"] = True
             if logger:
                 logger.debug(f"Normalized (popt, pcov) tuple (strategy: {strategy_name})")
         elif len(result) == 3:
@@ -210,6 +213,9 @@ def normalize_nlsq_result(
                 if logger:
                     logger.warning(f"Info object is not a dict: {type(info)}. Converting to dict.")
                 info = {"raw_info": info}
+            if pcov is None:  # missing covariance is UNKNOWN (all-NaN + flag)
+                pcov = np.full((len(popt), len(popt)), np.nan)
+                info["covariance_is_placeholder"] = True
             if logger:
                 logger.debug(f"Normalized (popt, pcov, info) tuple (strategy: {strategy_name})")
         else:

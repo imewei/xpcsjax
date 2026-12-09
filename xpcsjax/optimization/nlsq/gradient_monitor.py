@@ -28,7 +28,7 @@ from __future__ import annotations
 import collections
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 
@@ -109,13 +109,18 @@ class GradientMonitorConfig:
             elif isinstance(watch_params_raw, int):
                 watch_parameters = [watch_params_raw]
 
+        def _get(key: str, default: Any) -> Any:
+            # An explicit YAML null means "unset" (same as the controller's _or_default).
+            value = config_dict.get(key)
+            return default if value is None else value
+
         return cls(
-            enable=bool(config_dict.get("enable", True)),
+            enable=bool(_get("enable", True)),
             ratio_threshold=safe_float(config_dict.get("ratio_threshold"), 0.01),
             consecutive_triggers=safe_int(config_dict.get("consecutive_triggers"), 5),
             response_mode=cast(
                 Literal["warn", "hierarchical", "reset", "abort"],
-                config_dict.get("response", "hierarchical"),
+                _get("response", "hierarchical"),
             ),
             check_interval=safe_int(config_dict.get("check_interval"), 1),
             watch_parameters=watch_parameters,
