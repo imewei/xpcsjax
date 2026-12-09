@@ -222,7 +222,9 @@ class AntiDegeneracyConfig:
                 regularization.get("target_contribution"), 0.10
             ),
             regularization_max_cv=safe_float(regularization.get("max_cv"), 0.20),
-            regularization_auto_tune_lambda=bool(regularization.get("auto_tune_lambda", True)),
+            regularization_auto_tune_lambda=bool(
+                _or_default(regularization, "auto_tune_lambda", True)
+            ),
             # Gradient monitoring
             gradient_monitoring_enable=_or_default(gradient_monitoring, "enable", True),
             gradient_ratio_threshold=safe_float(gradient_monitoring.get("ratio_threshold"), 0.01),

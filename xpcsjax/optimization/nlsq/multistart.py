@@ -1041,7 +1041,15 @@ def run_multistart_nlsq(
     logger.info("-" * 40)
     logger.info("PHASE 1: Generating starting points")
     logger.info("-" * 40)
-    if config.sampling_strategy == "latin_hypercube":
+    if config.n_starts < 1:
+        # Only custom starts can run; the samplers reject an empty request.
+        if not len(custom_starts if custom_starts is not None else config.custom_starts or []):
+            raise ValueError(
+                f"Multi-start needs at least one starting point: n_starts={config.n_starts} "
+                "and no custom starts were given."
+            )
+        starts = np.empty((0, n_params))
+    elif config.sampling_strategy == "latin_hypercube":
         logger.info(f"Using Latin Hypercube Sampling (n={config.n_starts}, seed={config.seed})")
         starts = generate_lhs_starts(bounds, config.n_starts, config.seed)
     else:

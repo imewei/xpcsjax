@@ -861,7 +861,7 @@ def fit_with_stratified_least_squares(
     log.info(f"Optimization completed in {optimization_time:.2f}s")
 
     # Extract results from NLSQ result object
-    popt = np.asarray(result["x"])
+    popt = np.array(result["x"], dtype=np.float64)  # owned copy: the solver array can be read-only
 
     # CRITICAL: Enforce parameter bounds (post-optimization clipping)
     log.info(

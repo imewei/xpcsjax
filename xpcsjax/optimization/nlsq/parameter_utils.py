@@ -725,6 +725,8 @@ def compute_jacobian_stats(
     try:
         params_jnp = jnp.asarray(params)
         if hasattr(residual_fn, "jax_residual"):
+            # jax_residual already spans the full dataset: no subsample extrapolation.
+            scaling_factor = 1.0
 
             def residual_vector(p):
                 return jnp.asarray(residual_fn.jax_residual(jnp.asarray(p))).reshape(-1)

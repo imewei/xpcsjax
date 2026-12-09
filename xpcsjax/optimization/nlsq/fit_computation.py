@@ -453,7 +453,7 @@ def compute_theoretical_fits(
     # whether a gap is needed, so a layout-inferred laminar fit cannot lose its shear term.
     L = _resolve_gap_for_local_fit(config, metadata.get("L"), normalized_mode)
     dt = _resolve_dt_for_local_fit(config, metadata.get("dt"))
-    q = metadata["q"]
+    q = metadata.get("q")
 
     if q is None:
         raise ValueError("q (wavevector) is required but was not found")

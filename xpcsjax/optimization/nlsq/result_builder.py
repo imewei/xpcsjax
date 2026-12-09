@@ -188,6 +188,11 @@ def normalize_nlsq_result(
             "best_loss": result.get("best_loss", None),
             "final_epoch": result.get("final_epoch", None),
         }
+        # A CurveFitResult is a dict subclass: keep its solver keys, otherwise the
+        # objective is lost and downstream chi^2 would read as a perfect fit.
+        for key in ("fun", "cost", "nfev", "nit", "njev", "status", "optimality", "jac"):
+            if key in result:
+                info[key] = result[key]
         if logger:
             logger.debug(f"Normalized dict result (strategy: {strategy_name})")
         return popt, pcov, info
@@ -354,7 +359,7 @@ class ResultBuilder:
         float
             ``sum(residuals**2)`` when ``"fun"`` is an array; ``2*cost`` when
             ``"fun"`` is a bare scalar (legacy convention); ``2*info["cost"]``
-            (default 0.0) when ``"fun"`` is absent.
+            when ``"fun"`` is absent; NaN when neither is present.
         """
         fun = self.info.get("fun")
         if fun is not None and np.ndim(fun) > 0:
@@ -364,7 +369,9 @@ class ResultBuilder:
         elif fun is not None:
             # Bare scalar cost (0.5 * RSS) -> chi^2 = 2 * cost.
             return float(fun) * 2.0
-        return float(self.info.get("cost", 0.0)) * 2.0
+        cost = self.info.get("cost")
+        # Neither "fun" nor "cost": the objective is unknown, not a perfect fit.
+        return float("nan") if cost is None else float(cost) * 2.0
 
     def with_stratification_diagnostics(self, diags: Any) -> ResultBuilder:
         """Set stratification diagnostics."""
@@ -430,7 +437,7 @@ class ResultBuilder:
                 # cost convention) → chi^2 = 2*cost.
                 # NOTE: OOC and hierarchical paths use different keys
                 # ("chi_squared", "final_cost") and don't set "fun", so this
-                # defaults to 0.0 for those callers (acceptable — they supply
+                # yields NaN for those callers (acceptable — they supply
                 # residual_fn and hit the primary path above).
                 chi_sq_fallback = self._chi_squared_from_info()
                 quality = QualityMetrics(
