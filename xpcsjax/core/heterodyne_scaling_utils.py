@@ -483,6 +483,11 @@ def estimate_per_angle_scaling(
     t1_arr = np.asarray(t1)
     t2_arr = np.asarray(t2)
     phi_idx = np.asarray(phi_indices).astype(np.intp)
+    if phi_idx.size and (int(phi_idx.min()) < 0 or int(phi_idx.max()) >= n_phi):
+        raise ValueError(
+            f"phi_indices must lie in [0, n_phi={n_phi}); "
+            f"got min={int(phi_idx.min())}, max={int(phi_idx.max())}"
+        )
 
     delta_t = np.abs(t1_arr - t2_arr)
 

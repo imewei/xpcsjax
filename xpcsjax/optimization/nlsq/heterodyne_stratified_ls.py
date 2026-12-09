@@ -336,7 +336,8 @@ def build_joint_pointwise_residual(
         )
         resid = jnp.squeeze(model_vals) - y_jax
         if inv_sigma_jax is not None:
-            resid = resid * inv_sigma_jax
+            # Zero masked pixels BEFORE the multiply: NaN/inf data * 0 would be NaN.
+            resid = jnp.where(inv_sigma_jax > 0, resid, 0.0) * inv_sigma_jax
         return resid
 
     init_scaling = np.asarray(init_scaling, dtype=np.float64)

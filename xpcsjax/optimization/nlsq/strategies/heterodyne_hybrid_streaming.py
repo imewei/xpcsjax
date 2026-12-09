@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from xpcsjax.config.types import dict_section
 from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
@@ -666,7 +667,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # ------------------------------------------------------------------
     n_scaling = meta["n_scaling"]
     n_phi_meta = meta["n_phi"]
-    reg_cfg_dict: dict[str, Any] = ad_config.get("regularization", {})
+    reg_cfg_dict: dict[str, Any] = dict_section(ad_config, "regularization")
 
     # L3 mode-aware group_indices (averaged / individual).
     # Group indices are LOCAL offsets WITHIN the scaling tail (0-based within
@@ -732,7 +733,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # Mirrors heterodyne_core._build_l4_callback — strictly observational.
     # monitor-on vs monitor-off is objective-identical.
     # ------------------------------------------------------------------
-    gm_cfg_dict: dict[str, Any] = ad_config.get("gradient_monitoring", {})
+    gm_cfg_dict: dict[str, Any] = dict_section(ad_config, "gradient_monitoring")
     monitor: GradientCollapseMonitor | None = None
     l4_callback = None
 
@@ -789,7 +790,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # vector is passed through identity (no permutation).
     # ------------------------------------------------------------------
     use_constant = mode_actual in ("averaged", "constant")
-    hier_cfg_dict: dict[str, Any] = ad_config.get("hierarchical", {})
+    hier_cfg_dict: dict[str, Any] = dict_section(ad_config, "hierarchical")
     enable_hier = hier_cfg_dict.get("enable", True)
     hierarchical_optimizer = None
 

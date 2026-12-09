@@ -2436,6 +2436,7 @@ def _fit_joint_cmaes_multi_phi(
             config,
             weights,
             global_escape=escape,
+            wall_time=time.perf_counter() - _t_escape_start,
             kept_result_success=_kept_result_success,
             kept_budget_stop=_kept_budget_stop,
         )
@@ -2493,6 +2494,7 @@ def _fit_joint_multistart(
     construction, carries NaN covariance / uncertainties and ``n_iterations == 0``
     (no covariance solve on the kept vector).
     """
+    _t_escape_start = time.perf_counter()
     try:
         prob = _build_joint_problem(model, c2_data, phi_angles, config, weights)
         bounds2 = np.stack([prob.lb, prob.ub], axis=1)  # (n_params, 2)
@@ -2612,6 +2614,7 @@ def _fit_joint_multistart(
             config,
             weights,
             global_escape=escape,
+            wall_time=time.perf_counter() - _t_escape_start,
             kept_result_success=_kept_result_success,
             kept_budget_stop=_kept_budget_stop,
         )
