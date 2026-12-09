@@ -247,9 +247,9 @@ def _save_results(
     except PathValidationError as exc:
         logger.error("Not writing NLSQ JSON outputs: %s", exc)
         return
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        output_dir.mkdir(parents=True, exist_ok=True)
         save_nlsq_json_files(
             _build_param_dict(result, config_manager),
             _build_analysis_dict(result, config_manager, data),

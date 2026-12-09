@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from xpcsjax.cli.args_parser import positive_float
 from xpcsjax.cli.config_template import (
     _MODE_TO_TEMPLATE,  # noqa: F401 — re-exported for callers of this facade
     _VALID_MODES,
@@ -84,13 +85,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--q",
-        type=float,
+        type=positive_float,
         default=None,
         help="Wavevector magnitude [Å⁻¹]",
     )
     parser.add_argument(
         "--dt",
-        type=float,
+        type=positive_float,
         default=None,
         help="Time step between frames [seconds]",
     )
@@ -120,7 +121,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--gap",
-        type=float,
+        type=positive_float,
         default=None,
         help="Stator-rotor gap [Å] (laminar_flow only; injected as stator_rotor_gap)",
     )

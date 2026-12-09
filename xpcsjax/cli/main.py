@@ -82,8 +82,8 @@ def _bootstrap_xla_env(argv: list[str] | None) -> None:
         tflags = "--xla_cpu_multi_thread_eigen=true"
         if tflags not in existing:
             os.environ["XLA_FLAGS"] = f"{existing} {tflags}".strip()
-        os.environ.setdefault("OMP_NUM_THREADS", str(threads))
-        os.environ.setdefault("MKL_NUM_THREADS", str(threads))
+        os.environ["OMP_NUM_THREADS"] = str(threads)
+        os.environ["MKL_NUM_THREADS"] = str(threads)
 
     if no_jit:
         os.environ["JAX_DISABLE_JIT"] = "1"

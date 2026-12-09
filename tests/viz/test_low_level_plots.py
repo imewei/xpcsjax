@@ -597,3 +597,14 @@ def test_plot_simulated_data_snapshot(synthetic_single_angle_data):
         offset=1.0,
         analysis_mode="static_isotropic",
     )
+
+
+def test_plot_residual_map_logs_scatter_subsample(caplog) -> None:
+    n = 240  # 57_600 points > 50_000 scatter cap
+    rng = np.random.default_rng(0)
+    c2_fit = 1.0 + rng.random((n, n)) * 0.1
+    c2_exp = c2_fit + rng.normal(0.0, 1e-3, (n, n))
+    with caplog.at_level("INFO"):
+        fig = plot_residual_map(c2_exp, c2_fit, t=np.arange(n, dtype=float))
+    assert "scatter subsampled to 50000 of 57600" in caplog.text
+    plt.close(fig)

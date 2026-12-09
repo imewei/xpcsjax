@@ -519,7 +519,9 @@ def _apply_initial_parameters(space: ParameterSpace, config: dict[str, Any]) -> 
                         value, context=f"initial_parameters.values[{name!r}]"
                     )
                     logger.debug(
-                        "initial_parameters: set %s = %.6g (flat-format override)", name, value
+                        "initial_parameters: set %s = %.6g (flat-format override)",
+                        name,
+                        space.values[name],
                     )
                 else:
                     logger.warning("initial_parameters: unknown parameter '%s', skipping", name)
@@ -606,7 +608,7 @@ def _apply_fixed_parameters(space: ParameterSpace, config: dict[str, Any]) -> No
         # The joint solvers ignore vary for scaling; equal bounds are what holds it.
         if canonical not in ALL_PARAM_NAMES:
             space.bounds[canonical] = (fixed_value, fixed_value)
-        logger.debug("fixed_parameters: fixed %s = %.6g", canonical, value)
+        logger.debug("fixed_parameters: fixed %s = %.6g", canonical, fixed_value)
 
 
 def _apply_tied_parameters(space: ParameterSpace, config: dict[str, Any]) -> None:

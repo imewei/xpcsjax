@@ -141,3 +141,23 @@ def test_one_sided_bounds_merge_with_registry_default_grouped_and_list():
         ParameterSpace.from_config(
             {"parameters": {"reference": {"D0_ref": {"min": base[1] + 1.0}}}}
         )
+
+
+def test_debug_logs_format_coerced_floats_not_raw_strings(caplog, monkeypatch):
+    """A numeric string from YAML ("1e5") must not break %.6g in debug logs."""
+    import logging
+
+    errors: list[tuple] = []
+    monkeypatch.setattr(logging.Handler, "handleError", lambda self, rec: errors.append(rec))
+    config = {
+        "initial_parameters": {
+            "parameter_names": ["v0"],
+            "values": ["1e2"],
+            "fixed_parameters": {"v_offset": "0.5"},
+        }
+    }
+    with caplog.at_level(logging.DEBUG, logger="xpcsjax.config.heterodyne_parameter_space"):
+        space = ParameterSpace.from_config(config)
+    assert "flat-format override" in caplog.text
+    assert space.values["v0"] == 100.0
+    assert errors == []

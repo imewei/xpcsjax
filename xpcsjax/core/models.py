@@ -297,9 +297,17 @@ class CombinedModel(PhysicsModelBase):
             the 3 diffusion parameters), or ``"laminar_flow"`` (all 7
             parameters). Defaults to ``AnalysisMode.LAMINAR_FLOW``.
         """
+        # Normalize once so parameter layout and the startswith("static")
+        # compute branches below cannot disagree for non-canonical strings.
+        analysis_mode = AnalysisMode.parse(analysis_mode, allow_bare_static=True)
+        if analysis_mode == AnalysisMode.TWO_COMPONENT:
+            raise ValueError(
+                "CombinedModel supports static_* and laminar_flow only; "
+                "use the heterodyne models for 'two_component'."
+            )
         self.analysis_mode = analysis_mode
 
-        if analysis_mode in ("static_isotropic", "static_anisotropic"):
+        if analysis_mode.startswith("static"):
             # Static mode: only diffusion parameters
             parameter_names = ["D0", "alpha", "D_offset"]
             name = "static_diffusion"

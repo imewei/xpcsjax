@@ -1052,6 +1052,12 @@ def plot_residual_map(
         _MAX_RESIDUAL_SCATTER_POINTS = 50_000
         if fitted_flat.size > _MAX_RESIDUAL_SCATTER_POINTS:
             rng = np.random.default_rng(42)
+            logger.info(
+                "Residuals-vs-fitted scatter subsampled to %d of %d points (seed 42; "
+                "display only, histogram/diagonal/stats use all points)",
+                _MAX_RESIDUAL_SCATTER_POINTS,
+                fitted_flat.size,
+            )
             idx = rng.choice(fitted_flat.size, size=_MAX_RESIDUAL_SCATTER_POINTS, replace=False)
             fitted_flat = fitted_flat[idx]
             residuals_flat = residuals_flat[idx]

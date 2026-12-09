@@ -1148,7 +1148,7 @@ class ConfigManager:
         """Lightweight configuration validation.
 
         Checks for required sections and valid values.
-        Can be disabled by setting HOMODYNE_VALIDATE_CONFIG=false environment variable.
+        Can be disabled by setting XPCSJAX_VALIDATE_CONFIG=false environment variable.
 
         T051: Logs key configuration values at INFO level.
         T052: Logs default value applications at DEBUG level.

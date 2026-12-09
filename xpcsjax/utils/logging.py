@@ -1031,7 +1031,20 @@ def log_phase(
     >>> print(f"Took {phase.duration:.1f}s")
     # Logs: Phase 'optimization' completed in 45.3s (peak memory: 12.4 GB)
     """
-    resolved_logger = get_logger() if logger is None else logger
+    if logger is None:
+        # Frame 0 is this generator, 1 is contextlib's __enter__, 2 is the caller.
+        caller_name = "unknown"
+        frame = inspect.currentframe()
+        try:
+            for _ in range(2):
+                frame = frame.f_back if frame is not None else None
+            if frame is not None:
+                caller_name = frame.f_globals.get("__name__", "unknown")
+        finally:
+            del frame
+        resolved_logger = get_logger(caller_name)
+    else:
+        resolved_logger = logger
     context = PhaseContext(name=name)
 
     # Track initial memory if requested. Memory probing is best-effort: a probe

@@ -98,3 +98,15 @@ def test_validate_output_dir_rejects_dangling_links_and_keeps_directory_links(tm
         with pytest.raises(PathValidationError, match="not a directory"):
             validate_output_dir(bad)
     assert not (tmp_path / "missing").exists()
+
+
+def test_save_results_mkdir_oserror_is_a_warning_not_a_crash(tmp_path, monkeypatch, caplog):
+    from xpcsjax.cli.optimization_runner import _save_results
+
+    def _deny(self, *a, **k):
+        raise PermissionError("read-only filesystem")
+
+    monkeypatch.setattr(Path, "mkdir", _deny)
+    with caplog.at_level("WARNING"):
+        _save_results(SimpleNamespace(), SimpleNamespace(config={}), {}, tmp_path / "out")
+    assert "Could not write NLSQ JSON outputs" in caplog.text

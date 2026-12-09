@@ -10,7 +10,9 @@ the public symbols as a facade so existing callers are unaffected.
 
 from __future__ import annotations
 
+import math
 import sys
+from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -284,12 +286,20 @@ def validate_config_file(config_path: Path | str) -> ValidationReport:
 # responsible for serializing it. Kept simple; for production runs users
 # should edit a generated template directly.
 # -----------------------------------------------------------------------------
+def _positive_float(raw: str) -> float:
+    """Parse a finite float strictly greater than 0 (``ValueError`` otherwise)."""
+    number = float(raw)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"expected a positive finite number, got {raw!r}")
+    return number
+
+
 def _prompt(
     label: str,
     default: str,
     *,
     required: bool = False,
-    cast: type | None = None,
+    cast: Callable[[str], Any] | None = None,
 ) -> Any:
     """Prompt the user for a value, looping until a valid answer is given.
 
@@ -355,14 +365,14 @@ def interactive_builder(mode: str) -> dict[str, Any]:
 
     # No defaults: every instrument setting is asked for and must be answered.
     data_path = _prompt("Data file path", "", required=True)
-    q = _prompt("Wavevector q [Å⁻¹]", "", required=True, cast=float)
-    dt = _prompt("Time step dt [seconds]", "", required=True, cast=float)
+    q = _prompt("Wavevector q [Å⁻¹]", "", required=True, cast=_positive_float)
+    dt = _prompt("Time step dt [seconds]", "", required=True, cast=_positive_float)
     start_frame = _prompt("Starting frame (1-indexed)", "", required=True, cast=int)
     end_frame = _prompt("Ending frame (inclusive; -1 is not accepted)", "", required=True, cast=int)
     frame_step = _prompt("Frame step (must be 1)", "", required=True, cast=int)
     time_unit = _prompt('Time unit (must be "seconds")', "", required=True)
     gap = (
-        _prompt("Stator-rotor gap [Å]", "", required=True, cast=float)
+        _prompt("Stator-rotor gap [Å]", "", required=True, cast=_positive_float)
         if mode == "laminar_flow"
         else None
     )

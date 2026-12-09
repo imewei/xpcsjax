@@ -537,3 +537,12 @@ def test_log_performance_logs_and_reraises() -> None:
     with pytest.raises(ValueError, match="nope"):
         boom()
     assert any(c.args[0] == logging.ERROR for c in mock.log.call_args_list)
+
+
+def test_log_phase_default_logger_is_callers_module(caplog) -> None:
+    with caplog.at_level(logging.INFO):
+        with lm.log_phase("caller-name-check", threshold_s=0.0):
+            pass
+    names = {r.name for r in caplog.records if "caller-name-check" in r.getMessage()}
+    assert len(names) == 1
+    assert next(iter(names)).endswith(__name__)  # manager may prefix 'xpcsjax.'
