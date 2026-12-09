@@ -705,7 +705,15 @@ def fit_with_out_of_core_accumulation(
                 # Clip
                 if bounds is not None:
                     lower, upper = bounds
-                    params_new = jnp.clip(params_new, jnp.asarray(lower), jnp.asarray(upper))
+                    clipped = jnp.clip(params_new, jnp.asarray(lower), jnp.asarray(upper))
+                    if free_idx is None:
+                        params_new = clipped
+                    else:
+                        # Pinned slots keep their configured value even outside bounds.
+                        free_mask = (
+                            jnp.zeros(n_params, dtype=bool).at[jnp.asarray(free_idx)].set(True)
+                        )
+                        params_new = jnp.where(free_mask, clipped, params_new)
 
                 # Evaluate New Cost
                 try:

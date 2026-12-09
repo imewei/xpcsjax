@@ -217,20 +217,27 @@ def fit_with_hybrid_streaming_optimizer(
     # The hybrid optimizer expects: func(x, *params) -> predictions
     # Our residual function computes: residuals = y - predictions
     # We need: predictions = y - residuals
+    # The optimizer hands ``func`` one chunk of the streamed ``x`` at a time, so the
+    # stream carries integer row ids and each call gathers its own rows (same
+    # pattern as ``StreamingExecutor`` in executors.py).
+    x_full = jnp.asarray(xdata)
+    y_full = jnp.asarray(ydata)
+    row_ids = np.arange(int(np.shape(ydata)[0]), dtype=np.float64)
+
     if hasattr(residual_fn, "jax_residual"):
         # Stratified residual function
 
-        def model_fn(x: Any, *params: float) -> Any:
-            params_array = jnp.asarray(params)
-            residuals = residual_fn.jax_residual(params_array)
-            return ydata - residuals
+        def model_fn(ids: Any, *params: float) -> Any:
+            rows = jnp.asarray(ids).astype(jnp.result_type(int))
+            residuals = residual_fn.jax_residual(jnp.asarray(params))
+            return y_full[rows] - jnp.asarray(residuals)[rows]
 
     else:
         # Standard residual function
 
-        def model_fn(x: Any, *params: float) -> Any:
-            residuals = residual_fn(x, *params)
-            return ydata - residuals
+        def model_fn(ids: Any, *params: float) -> Any:
+            rows = jnp.asarray(ids).astype(jnp.result_type(int))
+            return y_full[rows] - residual_fn(x_full[rows], *params)
 
     # T029/T030: progressive-recovery retry. On failure, retry up to
     # ``max_retries`` times with a more conservative config (increased
@@ -271,7 +278,7 @@ def fit_with_hybrid_streaming_optimizer(
         # against a large dataset.
         try:
             result = optimizer.fit(
-                data_source=(xdata, ydata),
+                data_source=(row_ids, ydata),
                 func=model_fn,
                 p0=initial_params,
                 bounds=bounds,

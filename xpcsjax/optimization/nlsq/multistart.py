@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import pickle
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError, as_completed
@@ -1496,6 +1497,7 @@ def _run_parallel_with_progress(
                 TypeError,
                 OSError,
                 AttributeError,
+                pickle.PicklingError,
             ) as e:
                 error_msg = str(e)
                 if _is_pickle_error(error_msg):
@@ -1551,7 +1553,14 @@ def _run_parallel_with_progress(
         # A missing or invalid instrument setting is not an executor failure: the sequential
         # fallback would only hit it again. The ``finally`` below still cleans up the pool.
         raise
-    except (ValueError, RuntimeError, TypeError, OSError, AttributeError) as e:
+    except (
+        ValueError,
+        RuntimeError,
+        TypeError,
+        OSError,
+        AttributeError,
+        pickle.PicklingError,
+    ) as e:
         error_msg = str(e)
         if _is_pickle_error(error_msg):
             fallback_to_sequential = True

@@ -1744,6 +1744,10 @@ class NLSQWrapper(NLSQAdapterBase):
                 _head_free = _hold[0]
                 _head_values = np.where(_head_free, _head_values, _hold[1])
         _hold_head = not bool(_head_free.all())
+        # Full-length labels/bounds for the post-solve diagnostics: popt is restored to full
+        # length before they are paired with it, while the rebinding below strips them.
+        _full_param_labels = param_labels
+        _full_nlsq_bounds = nlsq_bounds
         if resolved_physical is not None and (not resolved_physical.free_mask.all() or _hold_head):
             n_physical = len(resolved_physical.physical_names)
             _phys_free_mask = resolved_physical.free_mask
@@ -2023,7 +2027,7 @@ class NLSQWrapper(NLSQAdapterBase):
             ydata=ydata,
             n_data=n_data,
             start_time=start_time,
-            nlsq_bounds=nlsq_bounds,
+            nlsq_bounds=_full_nlsq_bounds,
             convergence_status=convergence_status,
             recovery_actions=recovery_actions,
             stratification_diagnostics=stratification_diagnostics,
@@ -2033,7 +2037,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 "sample_x": diagnostics_sample_x,
                 "solver_residual_fn": solver_residual_fn,
                 "sample_scaling": sample_scaling,
-                "param_labels": param_labels,
+                "param_labels": _full_param_labels,
                 "l4_extras": _l4_extras,
             },
             logger=logger,

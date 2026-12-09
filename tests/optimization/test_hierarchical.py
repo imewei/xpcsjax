@@ -181,3 +181,28 @@ def test_fit_invokes_outer_callback_and_logs() -> None:
         outer_iteration_callback=lambda _p, i: seen.append(i),
     )
     assert seen[0] == 0  # callback fired starting at outer iteration 0
+
+
+def test_fit_reports_failure_when_both_stages_are_non_finite(monkeypatch) -> None:
+    """A rejected (non-finite) stage leaves p unchanged; that is not convergence."""
+    opt = h.HierarchicalOptimizer(
+        h.HierarchicalConfig(max_outer_iterations=3, log_stage_transitions=False),
+        n_phi=1,
+        n_physical=2,
+    )
+
+    def _bad(*_a, **_k):
+        return h._OptimizeResult(x=np.full(4, np.nan), fun=np.nan, nit=0, success=False)
+
+    monkeypatch.setattr(opt, "_fit_physical_stage", _bad)
+    monkeypatch.setattr(opt, "_fit_per_angle_stage", _bad)
+    p0 = np.array([0.1, 0.2, 0.3, 0.4])
+    result = opt.fit(
+        lambda p: float(np.sum(np.asarray(p) ** 2)),
+        None,
+        p0,
+        (np.full(4, -5.0), np.full(4, 5.0)),
+    )
+    np.testing.assert_array_equal(result.x, p0)
+    assert result.success is False
+    assert "non-finite" in result.message

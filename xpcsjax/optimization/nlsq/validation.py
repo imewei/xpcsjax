@@ -107,13 +107,13 @@ class FitQualityReport:
         True if no warnings were generated.
     warnings : list[str]
         List of warning messages.
-    checks_performed : dict[str, bool]
+    checks_performed : dict[str, bool | None]
         Which checks were performed and their pass/fail status.
     """
 
     passed: bool = True
     warnings: list[str] = field(default_factory=list)
-    checks_performed: dict[str, bool] = field(default_factory=dict)
+    checks_performed: dict[str, bool | None] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for saving in results."""
@@ -263,7 +263,11 @@ def validate_fit_quality(
 
     # Check 1: Reduced chi-squared threshold
     reduced_chi_squared = getattr(result, "reduced_chi_squared", None)
-    if reduced_chi_squared is not None:
+    if reduced_chi_squared is not None and not np.isfinite(reduced_chi_squared):
+        # Undefined (e.g. no data DOF left): neither good nor poor, and not a failure.
+        report.checks_performed["chi2_quality"] = None
+        logger.info("[FitQuality] Chi-squared quality: unknown (%s)", reduced_chi_squared)
+    elif reduced_chi_squared is not None:
         passed = reduced_chi_squared <= config.reduced_chi_squared_threshold
         report.checks_performed["reduced_chi_squared"] = passed
 

@@ -41,6 +41,12 @@ class QualityMetrics:
     n_at_bounds: int = 0
 
 
+def _reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) -> float:
+    """Return chi^2 / dof, or NaN ("unknown") when no data DOF is left."""
+    dof = n_data - n_params
+    return chi_squared / dof if dof > 0 else float("nan")
+
+
 def compute_quality_metrics(
     residuals: np.ndarray,
     n_data: int,
@@ -67,8 +73,7 @@ def compute_quality_metrics(
         count of parameters at bounds.
     """
     chi_squared = float(np.sum(residuals**2))
-    dof = max(n_data - n_params, 1)  # Avoid division by zero
-    reduced_chi_squared = chi_squared / dof
+    reduced_chi_squared = _reduced_chi_squared(chi_squared, n_data, n_params)
 
     # Count parameters at bounds
     n_at_bounds = 0
@@ -76,7 +81,9 @@ def compute_quality_metrics(
         n_at_bounds = sum(1 for s in parameter_status if s in ("at_lower_bound", "at_upper_bound"))
 
     # Determine quality flag
-    if reduced_chi_squared < 2.0 and n_at_bounds == 0:
+    if not np.isfinite(reduced_chi_squared):
+        quality_flag = "unknown"
+    elif reduced_chi_squared < 2.0 and n_at_bounds == 0:
         quality_flag = "good"
     elif reduced_chi_squared < 5.0 and n_at_bounds <= 2:
         quality_flag = "marginal"
@@ -428,7 +435,9 @@ class ResultBuilder:
                 chi_sq_fallback = self._chi_squared_from_info()
                 quality = QualityMetrics(
                     chi_squared=chi_sq_fallback,
-                    reduced_chi_squared=chi_sq_fallback / max(self.n_data - n_params, 1),
+                    reduced_chi_squared=_reduced_chi_squared(
+                        chi_sq_fallback, self.n_data, n_params
+                    ),
                     quality_flag="unknown",
                 )
         else:
@@ -437,7 +446,7 @@ class ResultBuilder:
             chi_sq = self._chi_squared_from_info()
             quality = QualityMetrics(
                 chi_squared=chi_sq,
-                reduced_chi_squared=chi_sq / max(self.n_data - n_params, 1),
+                reduced_chi_squared=_reduced_chi_squared(chi_sq, self.n_data, n_params),
                 quality_flag="unknown",
             )
 

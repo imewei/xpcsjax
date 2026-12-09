@@ -1143,9 +1143,10 @@ class NLSQAdapter(NLSQAdapterBase):
         # Precompute phi indices to avoid expensive argmin inside JIT
         # This prevents XLA slow_operation_alarm from gather operations
         # during constant folding of large arrays (23M+ points)
-        phi_indices = np.argmin(
-            np.abs(phi_broadcast[:, np.newaxis] - phi_unique[np.newaxis, :]),
-            axis=1,
+        # Every phi value is an exact member of the sorted phi_unique, so searchsorted
+        # gives the same index as a nearest-value argmin without an (N, n_phi) temporary.
+        phi_indices = np.minimum(
+            np.searchsorted(phi_unique, np.asarray(phi_broadcast)), n_phi - 1
         ).astype(np.float64)  # Use float for consistent xdata dtype
 
         xdata = np.column_stack([t1, t2, phi_indices])

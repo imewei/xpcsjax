@@ -144,6 +144,23 @@ def test_check_watched_parameter_collapse() -> None:
     assert mon._watch_collapse_detected[3] is True
 
 
+def test_watched_parameter_nan_gradient_counts_toward_collapse() -> None:
+    """A NaN watched gradient is a diverged step, not a recovery."""
+    cfg = gm.GradientMonitorConfig(
+        consecutive_triggers=100,
+        watch_parameters=[3],
+        watch_threshold=1e-8,
+        watch_consecutive_triggers=2,
+        watch_min_iteration=0,
+    )
+    mon = gm.GradientCollapseMonitor(cfg, physical_indices=[2, 3], per_angle_indices=[0, 1])
+    grad = np.array([1.0, 1.0, 1.0, np.nan])
+    mon.check(grad, 0)
+    mon.check(grad, 1)
+    assert mon._watch_consecutive_counts[3] == 2
+    assert mon._watch_collapse_detected[3] is True
+
+
 # ---------------------------------------------------------------------------
 # reset
 # ---------------------------------------------------------------------------

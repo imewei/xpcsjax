@@ -8,6 +8,7 @@ deterministic unit tests — no optimizer execution.
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
 import jax
@@ -143,3 +144,11 @@ def test_relative_mode_gradient_is_finite_for_a_uniform_group():
     expected = float(reg.lambda_value) * (grp.var() / grp.mean() ** 2) * 0.04 * 1000
     assert val == pytest.approx(expected, rel=1e-12)
     assert np.all(np.isfinite(np.asarray(jax.grad(f)(spread))))
+
+
+def test_jax_singleton_group_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
+    """Size-1 groups are routine in averaged mode: no WARNING from the JAX path."""
+    reg = _make(group_indices=[(0, 1), (1, 2)])
+    with caplog.at_level(logging.DEBUG):
+        reg.compute_regularization_jax(jnp.array([0.3, 0.4]), mse=jnp.array(0.04), n_points=1000)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

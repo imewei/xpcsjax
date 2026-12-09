@@ -364,7 +364,8 @@ class GradientCollapseMonitor:
                         # Store in history for diagnostics
                         self.history[-1][f"watched_param_{param_idx}_grad"] = grad_mag
 
-                        if grad_mag < self.config.watch_threshold:
+                        # NaN/inf gradient = diverged step, counts as collapse (not recovery)
+                        if not np.isfinite(grad_mag) or grad_mag < self.config.watch_threshold:
                             self._watch_consecutive_counts[param_idx] += 1
                         else:
                             # Reset consecutive count when gradient recovers

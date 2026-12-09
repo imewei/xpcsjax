@@ -545,12 +545,24 @@ def fit_nlsq_jax(
             _has_sigma = not np.isclose(_sigma_np.min(), _sigma_np.max(), atol=0.0)
         else:
             _has_sigma = False
-        if _has_sigma or on_iteration is not None:
+        # NLSQAdapter.fit() accepts these two but never reads them.
+        _has_shear_transforms = any(
+            bool(v) for k, v in (shear_transform_cfg or {}).items() if k.startswith("enable_")
+        )
+        _has_per_angle_initial = bool(per_angle_scaling_initial)
+        if (
+            _has_sigma
+            or on_iteration is not None
+            or _has_shear_transforms
+            or _has_per_angle_initial
+        ):
             _dropped = [
                 name
                 for name, present in (
                     ("sigma weighting", _has_sigma),
                     ("on_iteration callback", on_iteration is not None),
+                    ("shear_transforms", _has_shear_transforms),
+                    ("per-angle scaling initial values", _has_per_angle_initial),
                 )
                 if present
             ]
