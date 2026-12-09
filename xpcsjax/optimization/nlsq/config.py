@@ -37,10 +37,55 @@ MAX_CHUNK_SIZE: int = 100_000_000
 # =============================================================================
 
 
-def _flag(section: dict[str, Any], key: str, default: bool) -> Any:
-    """Read a boolean flag; a missing key or explicit YAML null takes ``default``."""
-    value = section.get(key)
-    return default if value is None else value
+def safe_bool(value: Any, default: bool) -> bool:
+    """Convert *value* to bool, handling common string representations.
+
+    Unlike a bare ``bool(value)``, a non-empty string such as ``"false"`` or
+    ``"no"`` (e.g. from a YAML override) is parsed as ``False`` instead of
+    being truthy-coerced to ``True``.
+
+    Parameters
+    ----------
+    value
+        Arbitrary input that should be boolean-like.
+    default
+        Fallback value used when a string value is not recognized.
+
+    Returns
+    -------
+    bool
+        The parsed boolean. ``None`` (a present-but-null YAML value, or a
+        missing key handled by the caller) returns *default* rather than
+        ``bool(None)`` (``False``) — a present-but-null YAML value means
+        "unset", not "explicitly disabled". Real ``bool``/other non-string
+        values fall back to plain ``bool(value)``; unrecognized strings
+        return *default* (a failed conversion is logged as a warning).
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "yes", "1", "on"):
+            return True
+        if normalized in ("false", "no", "0", "off"):
+            return False
+        logger.warning(
+            "safe_bool: could not parse %r as boolean, using default %s",
+            value,
+            default,
+        )
+        return default
+    return bool(value)
+
+
+def _flag(section: dict[str, Any], key: str, default: bool) -> bool:
+    """Read a boolean flag; a missing key or explicit YAML null takes ``default``.
+
+    A quoted ``"false"``/``"no"`` parses as ``False`` (see :func:`safe_bool`).
+    """
+    return safe_bool(section.get(key), default)
 
 
 def safe_float(value: Any, default: float) -> float:
@@ -112,6 +157,21 @@ def safe_int(value: Any, default: int) -> int:
     except (ValueError, TypeError, OverflowError):  # OverflowError: int(float("inf"))
         logger.warning(f"Could not convert {value!r} to int, using default {default}")
         return default
+
+
+def safe_int_or_none(value: Any) -> int | None:
+    """Convert ``value`` to int, keeping ``None`` (YAML null) and unparseable text as ``None``.
+
+    For optional integer fields where ``None`` means "auto" (population size, seed, ...);
+    a quoted ``"50"`` or a float ``50.0`` becomes ``50`` instead of reaching ``validate()`` raw.
+    """
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError, OverflowError):
+        logger.warning(f"Could not convert {value!r} to int, using None")
+        return None
 
 
 def safe_positive_int(value: Any, default: int) -> int:
@@ -597,9 +657,9 @@ class NLSQConfig:
             # CMA-ES Global Optimization
             enable_cmaes=_flag(cmaes, "enable", False),
             cmaes_preset=cmaes.get("preset", "cmaes"),
-            cmaes_max_generations=cmaes.get("max_generations"),  # None = adaptive
-            cmaes_popsize=cmaes.get("popsize"),  # None = auto
-            cmaes_seed=cmaes.get("seed"),  # None = nondeterministic (default)
+            cmaes_max_generations=safe_int_or_none(cmaes.get("max_generations")),  # None = adaptive
+            cmaes_popsize=safe_int_or_none(cmaes.get("popsize")),  # None = auto
+            cmaes_seed=safe_int_or_none(cmaes.get("seed")),  # None = nondeterministic (default)
             cmaes_sigma=safe_float(cmaes.get("sigma"), 0.5),
             cmaes_sigma_warmstart=safe_float(cmaes.get("sigma_warmstart"), 0.05),
             cmaes_warmstart_auto_skip=_flag(cmaes, "warmstart_auto_skip", True),
@@ -609,8 +669,8 @@ class NLSQConfig:
             cmaes_restart_strategy=cmaes.get("restart_strategy", "bipop"),
             cmaes_max_restarts=safe_int(cmaes.get("max_restarts"), 9),
             cmaes_n_seeds=safe_int(cmaes.get("n_seeds"), 1),
-            cmaes_population_batch_size=cmaes.get("population_batch_size"),
-            cmaes_data_chunk_size=cmaes.get("data_chunk_size"),
+            cmaes_population_batch_size=safe_int_or_none(cmaes.get("population_batch_size")),
+            cmaes_data_chunk_size=safe_int_or_none(cmaes.get("data_chunk_size")),
             cmaes_refine_with_nlsq=_flag(cmaes, "refine_with_nlsq", True),
             cmaes_auto_select=_flag(cmaes, "auto_select", True),
             cmaes_scale_threshold=safe_float(cmaes.get("scale_threshold"), 1000.0),

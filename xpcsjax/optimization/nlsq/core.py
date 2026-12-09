@@ -383,6 +383,11 @@ def fit_nlsq_jax(
         if cmaes_dict.get("enable", False):
             if HAS_CMAES:
                 logger.info("CMA-ES enabled, delegating to fit_nlsq_cmaes")
+                if on_iteration is not None:
+                    logger.warning(
+                        "on_iteration callback is ignored on the CMA-ES path "
+                        "(fit_nlsq_cmaes has no per-iteration hook)."
+                    )
                 cmaes_result = fit_nlsq_cmaes(
                     data=data,
                     config=config,
@@ -402,6 +407,11 @@ def fit_nlsq_jax(
         if multi_start_dict.get("enable", False):
             if HAS_MULTISTART:
                 logger.info("Multi-start enabled, delegating to fit_nlsq_multistart")
+                if on_iteration is not None:
+                    logger.warning(
+                        "on_iteration callback is ignored on the multi-start path "
+                        "(fit_nlsq_multistart has no per-iteration hook)."
+                    )
                 multistart_result = fit_nlsq_multistart(
                     data=data,
                     config=config,

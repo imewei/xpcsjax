@@ -41,6 +41,17 @@ class QualityMetrics:
     n_at_bounds: int = 0
 
 
+def _iteration_count(info: dict[str, Any]) -> int:
+    """Return ``info['nit']`` (else ``info['iterations']``) as int; None/NaN/garbage give 0."""
+    value = info.get("nit")
+    if value is None:
+        value = info.get("iterations")
+    try:
+        return int(value) if value is not None and np.isfinite(value) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) -> float:
     """Return chi^2 / dof, or NaN ("unknown") when no data DOF is left."""
     dof = n_data - n_params
@@ -486,7 +497,7 @@ class ResultBuilder:
             # (heterodyne_result_builder/wrapper use "nit"). Do NOT fall back to
             # "nfev" — for a trust-region solve nfev >> nit and the field documents
             # "Number of optimizer iterations".
-            "iterations": int(self.info.get("nit", self.info.get("iterations", 0))),
+            "iterations": _iteration_count(self.info),
             "execution_time": execution_time,
             "device_info": {"type": "cpu", "name": "CPU"},
             "recovery_actions": self.recovery_actions,

@@ -1484,10 +1484,11 @@ class NLSQAdapter(NLSQAdapterBase):
                 # follows the narrowed vector; the except block below rebuilds the
                 # full vector with `failed_fit_vector`.
                 n_params = len(initial_params)
-                bounds = (
-                    strip_by_mask(np.asarray(bounds[0]), _free_mask),
-                    strip_by_mask(np.asarray(bounds[1]), _free_mask),
-                )
+                if bounds is not None:  # None stays None (unbounded)
+                    bounds = (
+                        strip_by_mask(np.asarray(bounds[0]), _free_mask),
+                        strip_by_mask(np.asarray(bounds[1]), _free_mask),
+                    )
                 _base_model_func = model_func
 
                 def _stripped_model_func(x, *params):

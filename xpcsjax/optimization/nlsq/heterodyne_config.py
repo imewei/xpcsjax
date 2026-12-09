@@ -17,7 +17,7 @@ import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import coerce_finite_float
-from xpcsjax.optimization.nlsq.config import safe_positive_int
+from xpcsjax.optimization.nlsq.config import safe_bool, safe_positive_int
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -75,49 +75,6 @@ def safe_float(value: Any, default: float) -> float:
         )
         return default
     return result
-
-
-def safe_bool(value: Any, default: bool) -> bool:
-    """Convert *value* to bool, handling common string representations.
-
-    Unlike a bare ``bool(value)``, a non-empty string such as ``"false"`` or
-    ``"no"`` (e.g. from a YAML override) is parsed as ``False`` instead of
-    being truthy-coerced to ``True``.
-
-    Parameters
-    ----------
-    value
-        Arbitrary input that should be boolean-like.
-    default
-        Fallback value used when a string value is not recognized.
-
-    Returns
-    -------
-    bool
-        The parsed boolean. ``None`` (a present-but-null YAML value, or a
-        missing key handled by the caller) returns *default* rather than
-        ``bool(None)`` (``False``) — a present-but-null YAML value means
-        "unset", not "explicitly disabled". Real ``bool``/other non-string
-        values fall back to plain ``bool(value)``; unrecognized strings
-        return *default* (a failed conversion is logged as a warning).
-    """
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in ("true", "yes", "1", "on"):
-            return True
-        if normalized in ("false", "no", "0", "off"):
-            return False
-        logger.warning(
-            "safe_bool: could not parse %r as boolean, using default %s",
-            value,
-            default,
-        )
-        return default
-    return bool(value)
 
 
 def safe_int(value: Any, default: int) -> int:
