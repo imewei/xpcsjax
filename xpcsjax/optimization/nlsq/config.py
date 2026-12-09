@@ -141,7 +141,8 @@ class HybridRecoveryConfig:
     max_retries : int
         Maximum retry attempts. Default: 3.
     lr_decay : float
-        Learning rate multiplier per retry. Default: 0.5.
+        Accepted for compatibility; no retry applies it. nlsq never read the
+        warmup learning rates it used to scale. Default: 0.5.
     lambda_growth : float
         Regularization multiplier per retry. Default: 2.0.
     trust_decay : float
