@@ -1113,14 +1113,13 @@ def fit_with_stratified_hybrid_streaming(
             gamma_integral_batch = jnp.sqrt(gamma_diff**2 + 1e-12)
 
             # Shear contribution with angle dependence
-            # Formula: g₁_shear = [sinc(Φ)]² where Φ = sinc_prefactor * cos(φ₀-φ) * ∫γ̇
+            # Formula: g₁_shear = |sinc(Φ)| where Φ = sinc_prefactor * cos(φ₀-φ) * ∫γ̇
             phi_values = phi_unique_jax[phi_idx]
             angle_diff = jnp.deg2rad(phi0 - phi_values)  # Match physics: cos(φ₀-φ)
             cos_phi = jnp.cos(angle_diff)
 
             sinc_arg = sinc_prefactor * gamma_integral_batch * cos_phi
-            sinc_val = safe_sinc(sinc_arg)
-            g1_shear = sinc_val**2  # CRITICAL: g1_shear = sinc²(Φ)
+            g1_shear = jnp.abs(safe_sinc(sinc_arg))  # |sinc|; c2 squares it once
 
             g1_total = g1_diffusion * g1_shear
             # P0-3: Use jnp.where (gradient-safe) instead of jnp.clip.

@@ -7,17 +7,12 @@ Part of the Anti-Degeneracy Defense System.
 
 The Problem
 -----------
-The shear term gradient is:
-    d(g1_shear)/d(gamma_dot_t0) ~ cos(phi0 - phi)
-
-When summed uniformly over all angles:
-- Angles near phi0: cos(phi0 - phi) ~ +1 (positive contribution)
-- Angles near phi0 +/- 90deg: cos ~ 0 (negligible)
-- Angles near phi0 +/- 180deg: cos ~ -1 (negative contribution)
-
-With uniformly distributed angles, positive and negative contributions
-CANCEL, leading to near-zero net gradient for gamma_dot_t0. This causes
-the shear parameter to collapse to its lower bound.
+The data constrain the shear rate mainly through angles near the flow
+direction: the shear phase is proportional to cos(phi0 - phi), and it vanishes
+for angles perpendicular to the flow. (The shear factor is even in that cosine,
+so contributions from opposite angles add; they do not cancel.) With many
+insensitive angles, per-angle scaling can absorb the weak shear signal and
+gamma_dot_t0 can collapse to its lower bound.
 
 The Solution
 ------------
@@ -29,7 +24,7 @@ where w(phi) emphasizes shear-sensitive angles:
 
     w(phi) = w_min + (1 - w_min) * abs(cos(phi0_current - phi))^alpha
 
-This converts gradient cancellation into a weighted sum where shear-sensitive
+This gives a weighted sum where shear-sensitive
 angles (parallel/antiparallel to flow) contribute more than perpendicular
 angles. All angles still contribute to prevent information loss.
 

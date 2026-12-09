@@ -189,9 +189,8 @@ xpcsjax exposes the following analysis modes through
      - Equilibrium sample; template keeps wider phi ranges.
    * - ``laminar_flow``
      - HomodyneModel
-     - Sheared suspension; adds a shear modulation from gap integration
-       (derived as sinc\ :sup:`2`; for the form the kernel evaluates, see
-       :ref:`hm_as_implemented`).
+     - Sheared suspension; adds a sinc\ :sup:`2` shear modulation from gap
+       integration.
    * - ``two_component``
      - HeterodyneModel
      - Mixed-population sample (e.g. flowing band + non-flowing band); 14

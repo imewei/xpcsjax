@@ -22,7 +22,7 @@ Diffusion contribution:
 
 Shear contribution:
 
-    c1_shear(φ, t₁, t₂) = [sinc(Φ(φ, t₁, t₂))]²
+    c1_shear(φ, t₁, t₂) = |sinc(Φ(φ, t₁, t₂))|,  sinc(Φ) = sin(πΦ)/(πΦ)
     Φ(φ, t₁, t₂) = (1 / 2π) · q · L · cos(φ₀ - φ) · ∫|t₂ - t₁| γ̇(t') dt'
 
 Time-dependent transport coefficients:
@@ -246,7 +246,7 @@ class ShearModel(PhysicsModelBase):
     ) -> jnp.ndarray:
         """Compute shear contribution to g1.
 
-        g₁_shear = [sinc(Φ)]² where Φ = (qL/2π) cos(φ₀-φ) ∫|t₂-t₁| γ̇(t') dt'
+        g₁_shear = |sinc(Φ)| where Φ = (qL/2π) cos(φ₀-φ) ∫|t₂-t₁| γ̇(t') dt'
         """
         # Skip validation inside JIT to avoid JAX tracer boolean conversion errors
         # if not self.validate_parameters(params):

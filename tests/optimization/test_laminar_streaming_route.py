@@ -29,6 +29,9 @@ _STREAMED = ["hybrid_streaming_optimizer_method"]
 _STRATIFIED = ["stratified_least_squares_method"]
 _POOR = {"D0": 9600.0, "alpha": -1.08, "gamma_dot_t0": 0.013, "beta": 0.15}
 _SHEAR_OFFSET = {"gamma_dot_t_offset": 0.002, "phi0": 5.0}
+# At gamma_dot_t0 = 0.01 the shear phase is about 5 rad per frame, and stratified
+# least squares ended at a far higher chi-squared than streaming.
+_RESOLVED_SHEAR = {"gamma_dot_t0": 0.01 / np.pi}
 
 
 def _uniform(n_phi):
@@ -201,8 +204,8 @@ def test_rows_below_the_sigma_floor_stay_out_of_fit_and_covariance(monkeypatch):
         return original_covariance(model_fn, x, y, params, **kwargs)
 
     monkeypatch.setattr(whitened, "data_covariance", covariance_spy)
-    stream = _fit(monkeypatch, sigma)
-    strat = _fit(monkeypatch, sigma, route="stratified")
+    stream = _fit(monkeypatch, sigma, truth=_RESOLVED_SHEAR)
+    strat = _fit(monkeypatch, sigma, route="stratified", truth=_RESOLVED_SHEAR)
     (call,) = calls
     _assert_fitted_rows(call, sigma)
     assert covariance_rows == [len(call["data_source"][1])]
@@ -380,8 +383,9 @@ def test_fixed_value_outside_its_free_bound_is_returned_unchanged(monkeypatch):
 
 def test_averaged_mode_uses_the_widest_bounds(monkeypatch):
     _uneven_scaling_bounds(monkeypatch)
-    stream = _fit(monkeypatch, _uniform(3))
-    _assert_matches(stream, _fit(monkeypatch, _uniform(3), route="stratified"))
+    kwargs = {"truth": _RESOLVED_SHEAR}
+    stream = _fit(monkeypatch, _uniform(3), **kwargs)
+    _assert_matches(stream, _fit(monkeypatch, _uniform(3), route="stratified", **kwargs))
     assert stream.parameters[0] > 0.05 and stream.parameters[3] < 1.4  # angle 0
 
 

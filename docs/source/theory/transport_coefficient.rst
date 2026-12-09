@@ -289,8 +289,7 @@ integral :eq:`tc_diffusion_integral`. The NLSQ residual at each
      \, M(\phi_k, t_i, t_j;\, \theta),
 
 where :math:`M` is the mode-specific modulation: the shear factor
-:math:`[\sin\Phi/\Phi]^4` of :eq:`hm_c2_laminar_impl` in laminar flow
-(derived as a sinc\ :sup:`2`, see :ref:`hm_as_implemented`), and identity
+:math:`\mathrm{sinc}^2` of :eq:`hm_c2_laminar` in laminar flow, and identity
 in static modes. In ``two_component`` the form is not a single exponential
 times :math:`M`. The kernel is :eq:`het_c2_two_comp`, which has two
 transport integrals and an oscillatory cosine cross term. The Jacobian of the residual with respect to
