@@ -165,8 +165,12 @@ def _json_safe(obj: Any, _depth: int = 0) -> Any:
         return "<truncated: nesting too deep>"
 
     if isinstance(obj, dict):
+        # Non-primitive keys (tuples, ...) would make json.dumps raise and drop the whole
+        # record; stringify them so only the context degrades.
         return {
-            k: ("***REDACTED***" if _is_secret_key(str(k)) else _json_safe(v, _depth + 1))
+            (k if k is None or isinstance(k, (str, int, float, bool)) else str(k)): (
+                "***REDACTED***" if _is_secret_key(str(k)) else _json_safe(v, _depth + 1)
+            )
             for k, v in obj.items()
         }
     if isinstance(obj, (list, tuple)):

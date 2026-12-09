@@ -261,6 +261,9 @@ class ConfigManager:
         """
         # A reload replaces self.config; the cached manager belongs to the old one.
         self._cached_param_manager = None
+        # Reset up front: the early-return load-failure paths below must not keep a
+        # stale validation error from a previous load.
+        self.config_validation_error = None
         try:
             if self.config_file is None:
                 raise ValueError("Configuration file path cannot be None")
@@ -352,7 +355,6 @@ class ConfigManager:
         # not fall into the same handler that discards a successfully-parsed
         # user config in favor of stub defaults — only a genuine parse/IO
         # failure should do that.
-        self.config_validation_error = None
         if os.environ.get("XPCSJAX_VALIDATE_CONFIG", "true").lower() == "true":
             try:
                 self._validate_config()

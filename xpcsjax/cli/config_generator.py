@@ -227,8 +227,8 @@ def main() -> None:
 
         import yaml
 
-        output_path.parent.mkdir(parents=True, exist_ok=True)
         try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(
                 output_path,
                 yaml.safe_dump(config, default_flow_style=False, sort_keys=False),
@@ -237,6 +237,9 @@ def main() -> None:
         except FileExistsError:
             print(f"Error: File exists: {output_path}. Use --overwrite to replace.")
             raise SystemExit(1) from None
+        except OSError as exc:
+            print(f"Error: {exc}")
+            raise SystemExit(1) from exc
         print(f"Created: {output_path}")
         return
 
@@ -258,7 +261,7 @@ def main() -> None:
     except FileExistsError as exc:
         print(f"Error: {exc}")
         raise SystemExit(1) from exc
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, OSError) as exc:
         print(f"Error: {exc}")
         raise SystemExit(1) from exc
 

@@ -1514,7 +1514,7 @@ class DataQualityController:
             ``True`` if the issue appears to have been repaired.
         """
         issue_keywords = {
-            "non-finite": ["NaN", "infinite"],
+            "non-finite": ["NaN", "infinite", "non-finite"],
             "negative": ["negative"],
             "scaling": ["rescaling", "scaling"],
         }

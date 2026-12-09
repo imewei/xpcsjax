@@ -731,7 +731,22 @@ class ParameterManager:
             logger.warning("fixed_parameters must be a dict, ignoring")
             return {}
 
-        return fixed_params
+        # Canonicalize aliases and reject non-finite values on a copy (never the live config).
+        # Scaling names are left raw: parameter_utils rejects them with a clearer message.
+        canonical: dict[str, float] = {}
+        for name, value in fixed_params.items():
+            key = str(self._param_name_mapping.get(name, name))
+            if key in canonical:
+                raise ValueError(
+                    f"initial_parameters.fixed_parameters lists {key!r} more than once "
+                    "(duplicate or alias collision)"
+                )
+            canonical[key] = (
+                value
+                if key in SCALING_PARAM_NAMES
+                else coerce_finite_float(value, context=f"fixed_parameters[{name!r}]")
+            )
+        return canonical
 
     def get_optimizable_parameters(self) -> list[str]:
         """Get list of parameters that should be optimized (active - fixed).

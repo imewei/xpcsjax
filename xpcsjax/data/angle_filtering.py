@@ -169,6 +169,16 @@ def angle_mask_in_range(angles: Any, min_angle: float, max_angle: float) -> Any:
     return mask
 
 
+def _range_bounds(range_spec: dict[str, Any], lo: float, hi: float) -> tuple[float, float]:
+    """Return ``(min_angle, max_angle)`` from a range spec, treating null/absent as default."""
+    min_angle = range_spec.get("min_angle")
+    max_angle = range_spec.get("max_angle")
+    return (
+        lo if min_angle is None else float(min_angle),
+        hi if max_angle is None else float(max_angle),
+    )
+
+
 def apply_angle_filtering(
     phi_angles: np.ndarray,
     c2_exp: np.ndarray,
@@ -230,8 +240,7 @@ def apply_angle_filtering(
     filtered_indices = []
     for i, angle in enumerate(phi_angles):
         for range_spec in target_ranges:
-            min_angle = range_spec.get("min_angle", -180.0)
-            max_angle = range_spec.get("max_angle", 180.0)
+            min_angle, max_angle = _range_bounds(range_spec, -180.0, 180.0)
             if angle_in_range(angle, min_angle, max_angle):
                 filtered_indices.append(i)
                 break  # Angle matches this range, no need to check other ranges
@@ -353,8 +362,7 @@ def apply_angle_filtering_for_optimization(
     # Normalize target_ranges to [-180°, 180°] for consistency
     normalized_ranges = []
     for range_spec in target_ranges:
-        min_angle = range_spec.get("min_angle", -180)
-        max_angle = range_spec.get("max_angle", 180)
+        min_angle, max_angle = _range_bounds(range_spec, -180.0, 180.0)
         normalized_min, normalized_max = normalize_range_bounds(min_angle, max_angle)
         normalized_ranges.append(
             {
@@ -465,11 +473,7 @@ def apply_angle_filtering_for_plot(
                 "description": range_spec.get("description", ""),
             }
             for range_spec in target_ranges
-            for lo, hi in [
-                normalize_range_bounds(
-                    range_spec.get("min_angle", -180), range_spec.get("max_angle", 180)
-                )
-            ]
+            for lo, hi in [normalize_range_bounds(*_range_bounds(range_spec, -180.0, 180.0))]
         ]
         normalized_config = config.copy()
         normalized_config["phi_filtering"] = phi_filtering_config.copy()

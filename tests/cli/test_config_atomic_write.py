@@ -80,7 +80,7 @@ def test_interactive_write_is_atomic(tmp_path, monkeypatch):
         ["xpcsjax-config", "--interactive", "--mode", "static_isotropic", "--output", str(target),
          "--overwrite"],
     )  # fmt: skip
-    with patch("builtins.open", _failing_open(tmp_path)), pytest.raises(OSError):
+    with patch("builtins.open", _failing_open(tmp_path)), pytest.raises(SystemExit):
         config_generator.main()
     assert target.read_text(encoding="utf-8") == "old\n"
     config_generator.main()
