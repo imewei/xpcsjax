@@ -367,22 +367,51 @@ def interactive_builder(mode: str) -> dict[str, Any]:
     data_path = _prompt("Data file path", "", required=True)
     q = _prompt("Wavevector q [Å⁻¹]", "", required=True, cast=_positive_float)
     dt = _prompt("Time step dt [seconds]", "", required=True, cast=_positive_float)
-    start_frame = _prompt("Starting frame (1-indexed)", "", required=True, cast=int)
-    end_frame = _prompt("Ending frame (inclusive; -1 is not accepted)", "", required=True, cast=int)
-    frame_step = _prompt("Frame step (must be 1)", "", required=True, cast=int)
-    time_unit = _prompt('Time unit (must be "seconds")', "", required=True)
+
+    def _start_frame(raw: str) -> int:
+        value = int(raw)
+        if value < 1:
+            raise ValueError("start frame must be >= 1")
+        return value
+
+    start_frame = _prompt("Starting frame (1-indexed)", "", required=True, cast=_start_frame)
+
+    def _end_frame(raw: str) -> int:
+        value = int(raw)
+        if value <= start_frame:
+            raise ValueError("end frame must be greater than the starting frame")
+        return value
+
+    end_frame = _prompt(
+        "Ending frame (inclusive; -1 is not accepted)", "", required=True, cast=_end_frame
+    )
+
+    def _frame_step(raw: str) -> int:
+        if int(raw) != 1:
+            raise ValueError("frame step must be 1")
+        return 1
+
+    frame_step = _prompt("Frame step (must be 1)", "", required=True, cast=_frame_step)
+
+    def _time_unit(raw: str) -> str:
+        if raw != "seconds":
+            raise ValueError('time unit must be "seconds"')
+        return raw
+
+    time_unit = _prompt('Time unit (must be "seconds")', "", required=True, cast=_time_unit)
     gap = (
         _prompt("Stator-rotor gap [Å]", "", required=True, cast=_positive_float)
         if mode == "laminar_flow"
         else None
     )
 
-    phi_raw = _prompt("Phi angles (comma-separated, degrees)", "0.0")
-    try:
-        phi_angles = [float(p.strip()) for p in phi_raw.split(",") if p.strip()]
-    except ValueError:
-        print("  Invalid phi angles, using default [0.0].")
-        phi_angles = [0.0]
+    def _phi_angles(raw: str) -> list[float]:
+        angles = [float(p.strip()) for p in raw.split(",") if p.strip()]
+        if not all(math.isfinite(a) for a in angles):
+            raise ValueError("phi angles must be finite")
+        return angles
+
+    phi_angles = _prompt("Phi angles (comma-separated, degrees)", "0.0", cast=_phi_angles)
 
     output_dir = _prompt("Output directory", "./output")
 

@@ -387,6 +387,11 @@ class HeterodyneParameterSpace:
                     continue
 
                 pconfig = group_config[param_name]
+                if not isinstance(pconfig, dict):
+                    raise ValueError(
+                        f"parameters.{group_name}.{param_name} must be a mapping with "
+                        f"value/min/max/vary, got {type(pconfig).__name__}"
+                    )
                 if isinstance(pconfig, dict):
                     reg_info = registry_info(param_name)
                     if "value" in pconfig:
@@ -506,34 +511,31 @@ def _apply_initial_parameters(space: ParameterSpace, config: dict[str, Any]) -> 
         param_names = [_canonical(n) for n in param_names_raw]
 
         if len(param_names) != len(param_values):
-            logger.warning(
-                "initial_parameters: parameter_names (%d) and values (%d) length mismatch; "
-                "skipping flat-format override",
-                len(param_names),
-                len(param_values),
+            raise ValueError(
+                f"initial_parameters: parameter_names ({len(param_names)}) and values "
+                f"({len(param_values)}) length mismatch"
             )
-        else:
-            seen_names: set[str] = set()
-            for name, value in zip(param_names, param_values, strict=True):
-                if name in space.values:
-                    if name in seen_names:
-                        raise ValueError(
-                            "initial_parameters: 'parameter_names'/'values' specifies "
-                            f"both an alias and its canonical name for {name!r} (or "
-                            f"lists it twice) (keys: {sorted(param_names)}); remove "
-                            "the duplicate."
-                        )
-                    seen_names.add(name)
-                    space.values[name] = coerce_finite_float(
-                        value, context=f"initial_parameters.values[{name!r}]"
+        seen_names: set[str] = set()
+        for name, value in zip(param_names, param_values, strict=True):
+            if name in space.values:
+                if name in seen_names:
+                    raise ValueError(
+                        "initial_parameters: 'parameter_names'/'values' specifies "
+                        f"both an alias and its canonical name for {name!r} (or "
+                        f"lists it twice) (keys: {sorted(param_names)}); remove "
+                        "the duplicate."
                     )
-                    logger.debug(
-                        "initial_parameters: set %s = %.6g (flat-format override)",
-                        name,
-                        space.values[name],
-                    )
-                else:
-                    logger.warning("initial_parameters: unknown parameter '%s', skipping", name)
+                seen_names.add(name)
+                space.values[name] = coerce_finite_float(
+                    value, context=f"initial_parameters.values[{name!r}]"
+                )
+                logger.debug(
+                    "initial_parameters: set %s = %.6g (flat-format override)",
+                    name,
+                    space.values[name],
+                )
+            else:
+                logger.warning("initial_parameters: unknown parameter '%s', skipping", name)
 
     # active_parameters: if provided, only these parameters vary. An explicit
     # empty list means "fix everything" and must NOT be treated as absent.

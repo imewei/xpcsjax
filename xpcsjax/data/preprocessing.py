@@ -242,7 +242,8 @@ class PreprocessingPipeline:
             if stage_name not in [s.value for s in PreprocessingStage]:
                 logger.warning(f"Unknown preprocessing stage: {stage_name}")
 
-            if not isinstance(stage_config, dict):
+            # Null (blank YAML block) means "absent", as dict_section reads it elsewhere.
+            if stage_config is not None and not isinstance(stage_config, dict):
                 raise PreprocessingConfigurationError(
                     f"Stage configuration for {stage_name} must be a dictionary",
                 )

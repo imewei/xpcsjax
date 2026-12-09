@@ -1508,7 +1508,11 @@ def _render_angles(
     if parallel and n_phi > 1:
         try:
             ctx = multiprocessing.get_context("spawn")
-            n_workers = min(multiprocessing.cpu_count(), n_phi)
+            try:  # honour taskset/SLURM/cgroup affinity; absent on macOS/Windows
+                n_cpus = len(os.sched_getaffinity(0))
+            except (AttributeError, OSError):
+                n_cpus = multiprocessing.cpu_count()
+            n_workers = max(1, min(n_cpus, n_phi))
             args_list = [args_for(i) for i in valid]
             timeout_s = (60 * n_phi / max(n_workers, 1)) + 120
             with ctx.Pool(processes=n_workers) as pool:

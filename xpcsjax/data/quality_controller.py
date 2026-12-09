@@ -57,6 +57,10 @@ def _writable(arr: np.ndarray) -> np.ndarray:
     return arr if arr.flags.writeable else arr.copy()
 
 
+# Message prefixes of the issues _basic_data_quality_checks emits (re-emitted on revalidation).
+_BASIC_CHECK_ISSUE_PREFIXES = ("Unusual correlation values", "Poor matrix symmetry")
+
+
 class QualityControlStage(Enum):
     """Quality control stage enumeration."""
 
@@ -1475,6 +1479,12 @@ class DataQualityController:
             Result whose metrics and issue list are updated in place.
         """
         logger.debug("Re-validating data after auto-repair")
+
+        # The re-check re-emits its own issues; drop the earlier copies first so
+        # they are neither doubled (extra score penalty) nor left stale.
+        result.issues = [
+            i for i in result.issues if not i.message.startswith(_BASIC_CHECK_ISSUE_PREFIXES)
+        ]
 
         # Update metrics after repair
         self._basic_data_quality_checks(data, result)
