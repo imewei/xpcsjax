@@ -458,6 +458,13 @@ class AdaptiveRegularizer:
 
                         grad[start + i] = self.lambda_value * d_cv_sq * mse * n_points
 
+                elif abs(mean_val) <= 1e-10 and std_val > 0:
+                    # Forward fallback is cv = std, so the penalty is lambda*var*mse*n_points.
+                    for i, p_i in enumerate(group_params):
+                        grad[start + i] = (
+                            self.lambda_value * 2.0 * (p_i - mean_val) / n_group * mse * n_points
+                        )
+
             else:
                 # Absolute variance gradient
                 # ∂Var/∂p_i = 2(p_i - mean) / n

@@ -75,6 +75,12 @@ _LAYER_GATES: dict[str, frozenset[str]] = {
 _VALID_REGULARIZATION_MODES = frozenset({"absolute", "relative", "auto", "none"})
 
 
+def _or_default(section: dict[str, Any], key: str, default: Any) -> Any:
+    """``section[key]``, or ``default`` when the key is absent or an explicit YAML ``null``."""
+    value = section.get(key)
+    return default if value is None else value
+
+
 def _resolve_regularization_mode(regularization: dict[str, Any]) -> str:
     """Return the L3 mode; ``enable: false`` -> "none", null -> "relative", unknown -> error."""
     if regularization.get("enable", True) is False:
@@ -190,14 +196,14 @@ class AntiDegeneracyConfig:
         shear_weighting = config_dict.get("shear_weighting") or {}
 
         return cls(
-            enable=config_dict.get("enable", True),
-            per_angle_mode=config_dict.get("per_angle_mode", "auto"),
+            enable=_or_default(config_dict, "enable", True),
+            per_angle_mode=_or_default(config_dict, "per_angle_mode", "auto"),
             constant_scaling_threshold=safe_int(
                 config_dict.get("constant_scaling_threshold"),
                 DEFAULT_CONSTANT_SCALING_THRESHOLD,
             ),
             # Hierarchical
-            hierarchical_enable=hierarchical.get("enable", True),
+            hierarchical_enable=_or_default(hierarchical, "enable", True),
             hierarchical_max_outer_iterations=safe_int(hierarchical.get("max_outer_iterations"), 5),
             hierarchical_outer_tolerance=safe_float(hierarchical.get("outer_tolerance"), 1e-6),
             hierarchical_physical_max_iterations=safe_int(
@@ -218,18 +224,18 @@ class AntiDegeneracyConfig:
             regularization_max_cv=safe_float(regularization.get("max_cv"), 0.20),
             regularization_auto_tune_lambda=bool(regularization.get("auto_tune_lambda", True)),
             # Gradient monitoring
-            gradient_monitoring_enable=gradient_monitoring.get("enable", True),
+            gradient_monitoring_enable=_or_default(gradient_monitoring, "enable", True),
             gradient_ratio_threshold=safe_float(gradient_monitoring.get("ratio_threshold"), 0.01),
             gradient_consecutive_triggers=safe_int(
                 gradient_monitoring.get("consecutive_triggers"), 5
             ),
-            gradient_response_mode=gradient_monitoring.get("response", "hierarchical"),
+            gradient_response_mode=_or_default(gradient_monitoring, "response", "hierarchical"),
             # Shear weighting
-            shear_weighting_enable=shear_weighting.get("enable", True),
+            shear_weighting_enable=_or_default(shear_weighting, "enable", True),
             shear_weighting_min_weight=safe_float(shear_weighting.get("min_weight"), 0.3),
             shear_weighting_alpha=safe_float(shear_weighting.get("alpha"), 1.0),
             shear_weighting_update_frequency=safe_int(shear_weighting.get("update_frequency"), 1),
-            shear_weighting_normalize=shear_weighting.get("normalize", True),
+            shear_weighting_normalize=_or_default(shear_weighting, "normalize", True),
             # Future gate: numeric L2/L3 execution on stratified-LS path (currently inert)
             execute_layers=bool(config_dict.get("execute_layers", False)),
         )

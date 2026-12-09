@@ -951,7 +951,7 @@ class NLSQWrapper(NLSQAdapterBase):
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
         nlsq_settings = self._extract_nlsq_settings(config)
-        loss_name = nlsq_settings.get("loss", "soft_l1")
+        loss_name = nlsq_settings.get("loss") or "soft_l1"
         # Resolve recovery-path solver tolerances from the config so the
         # error-recovery executor honors user ftol/gtol/xtol/max_iterations instead
         # of its hard-coded 1e-6 / 5000 defaults. Keys left unset fall back inside
@@ -3637,6 +3637,8 @@ class NLSQWrapper(NLSQAdapterBase):
         if sequential_result.success_rate >= min_success_rate:
             convergence_status = "converged"
             quality_flag = "good" if sequential_result.success_rate > 0.8 else "marginal"
+            if quality_flag == "good" and not np.isfinite(reduced_chi_squared):
+                quality_flag = "unknown"  # 'good' requires a finite objective (results.py)
             if failed_angle_indices:
                 logger.warning(
                     "Sequential fit marked converged at %.0f%% success, but %d "

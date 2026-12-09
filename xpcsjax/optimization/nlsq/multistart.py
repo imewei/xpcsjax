@@ -17,6 +17,7 @@ import pickle
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -736,7 +737,7 @@ def screen_starts(
     # Evaluate initial cost for each starting point
     # Use parallel execution for faster screening (4x speedup typical)
     if n_workers == 0:
-        n_workers = max(1, (os.cpu_count() or 1) - 1)
+        n_workers = max(1, _available_cpus() - 1)
 
     # Only parallelize if we have enough starts to benefit
     if n_starts >= 4 and n_workers > 1:
@@ -858,6 +859,13 @@ def detect_degeneracy(
 # =============================================================================
 
 
+def _available_cpus(default: int = 1) -> int:
+    """Return the CPUs this process may run on (affinity-aware), else ``default``."""
+    from xpcsjax.device.cpu import _allowed_cpu_count
+
+    return _allowed_cpu_count(os.cpu_count() or default)
+
+
 def get_n_workers(config: MultiStartConfig, n_starts: int) -> int:
     """Determine number of parallel workers.
 
@@ -876,7 +884,7 @@ def get_n_workers(config: MultiStartConfig, n_starts: int) -> int:
     if config.n_workers > 0:
         n_workers = config.n_workers
     else:
-        n_workers = os.cpu_count() or 4
+        n_workers = _available_cpus(4)
 
     # Don't use more workers than starts
     n_workers = min(n_workers, n_starts)
@@ -1068,7 +1076,7 @@ def run_multistart_nlsq(
 
     # Get worker count
     n_workers = get_n_workers(config, len(starts))
-    cpu_count = os.cpu_count() or 1
+    cpu_count = _available_cpus()
 
     # Execute FULL strategy (N complete fits)
     logger.info("-" * 40)
@@ -1491,6 +1499,15 @@ def _run_parallel_with_progress(
                 break
             except (InstrumentSettingsError, AntiDegeneracyConfigError):
                 raise  # re-raised below the pool; see the outer handler
+            except BrokenProcessPool as e:
+                # A dead worker (OOM-kill, failed init) breaks every pending future; rerun the
+                # unfinished starts sequentially instead of recording them as failures.
+                logger.warning(f"Process pool broke: {e}")
+                logger.info("Falling back to sequential execution")
+                fallback_to_sequential = True
+                fallback_reason = f"Broken process pool: {str(e)[:100]}"
+                _kill_stalled_pool(executor)
+                break
             except (
                 ValueError,
                 RuntimeError,

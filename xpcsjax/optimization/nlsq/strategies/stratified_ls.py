@@ -369,7 +369,7 @@ def fit_with_stratified_least_squares(
     # Initialize anti-degeneracy controller
     ad_controller = None
     if anti_degeneracy_config is not None and per_angle_scaling and is_laminar_flow:
-        phi_unique_rad = np.deg2rad(np.array(sorted(set(stratified_data.phi_flat))))
+        phi_unique_rad = np.deg2rad(np.unique(stratified_data.phi_flat))
         ad_controller = AntiDegeneracyController.from_config(
             config_dict=anti_degeneracy_config,
             n_phi=n_phi,
@@ -1397,13 +1397,8 @@ def fit_with_stratified_least_squares(
     # Check for shear collapse in laminar_flow mode
     is_laminar_flow = "gamma_dot_t0" in physical_param_names
     if is_laminar_flow:
-        # BUG-4: Use actual unique phi count from stratified data, not .chunks
-        n_phi_check = (
-            len(set(stratified_data.phi_flat.tolist()))
-            if hasattr(stratified_data, "phi_flat")
-            else 1
-        )
-        n_phi = n_phi_check
+        # n_phi is the unique phi count of stratified_data (set above); no recount over the
+        # full flat array.
         if len(popt) > 2 * n_phi + 3:
             gamma_dot_t0_idx = 2 * n_phi + 3
             gamma_dot_t0_value = popt[gamma_dot_t0_idx]

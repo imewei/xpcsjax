@@ -189,7 +189,7 @@ def build_heterodyne_pointwise_model(
     # ------------------------------------------------------------------
     # 2. Build unique sorted grids
     # ------------------------------------------------------------------
-    phi_unique: np.ndarray = np.array(sorted(set(all_phi.tolist())), dtype=np.float64)
+    phi_unique: np.ndarray = np.unique(all_phi).astype(np.float64)
     t_unique: np.ndarray = np.asarray(model.t, dtype=np.float64)
 
     # ------------------------------------------------------------------
@@ -594,7 +594,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     threshold = ad_config.get("constant_scaling_threshold", DEFAULT_CONSTANT_SCALING_THRESHOLD)
     # n_phi is derived set-wise from phi_flat, matching the builder's
     # deduplication (build_heterodyne_pointwise_model's phi_unique).
-    n_phi_resolved = len(set(stratified_data.phi_flat.tolist()))
+    n_phi_resolved = len(np.unique(stratified_data.phi_flat))
     mode_actual = resolve_per_angle_mode(requested_mode, n_phi_resolved, threshold)
 
     logger.info(

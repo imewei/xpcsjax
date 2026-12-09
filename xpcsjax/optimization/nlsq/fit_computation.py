@@ -16,6 +16,7 @@ import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.core.jax_backend import compute_g2_scaled
+from xpcsjax.optimization.nlsq.data_prep import rows_to_sorted_phi_index
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -424,6 +425,12 @@ def compute_theoretical_fits(
     fitted_contrasts, fitted_offsets, physical_params, scalar_expansion = (
         extract_parameters_from_result(result.parameters, n_angles, normalized_mode)
     )
+
+    # Scaling slots are stored in sorted-unique phi order; data rows keep the caller's order.
+    if len(np.unique(phi_angles)) == n_angles and len(fitted_contrasts) == n_angles:
+        slot_of_row = rows_to_sorted_phi_index(phi_angles)
+        fitted_contrasts = np.asarray(fitted_contrasts)[slot_of_row]
+        fitted_offsets = np.asarray(fitted_offsets)[slot_of_row]
 
     logger.info(
         f"Per-angle scaling: {n_angles} angles, using FITTED scaling parameters from NLSQ optimization"
