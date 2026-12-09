@@ -269,49 +269,44 @@ class QualityControlConfig:
         QualityControlConfig
             Populated configuration, falling back to defaults for absent keys.
         """
+        # Local import: the optimization package imports back into ``xpcsjax.data``.
+        from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool, safe_float
+
         quality_config = dict_section(config, "quality_control")
         reporting = dict_section(quality_config, "reporting")  # null/non-mapping reads as absent
 
+        def _flag(key: str, default: bool) -> bool:
+            return safe_bool(quality_config.get(key), default)
+
+        def _threshold(key: str, default: float) -> float:
+            return safe_float(quality_config.get(key), default)
+
         return cls(
-            enabled=quality_config.get("enabled", True),
+            enabled=_flag("enabled", True),
             validation_level=quality_config.get("validation_level", "standard"),
             auto_repair=_normalize_auto_repair(quality_config.get("auto_repair", "conservative")),
-            pass_threshold=quality_config.get("pass_threshold", 50.0),
-            warn_threshold=quality_config.get("warn_threshold", 70.0),
-            excellent_threshold=quality_config.get("excellent_threshold", 85.0),
-            enable_raw_validation=quality_config.get("enable_raw_validation", True),
-            enable_filtering_validation=quality_config.get(
-                "enable_filtering_validation",
-                True,
+            pass_threshold=_threshold("pass_threshold", 50.0),
+            warn_threshold=_threshold("warn_threshold", 70.0),
+            excellent_threshold=_threshold("excellent_threshold", 85.0),
+            enable_raw_validation=_flag("enable_raw_validation", True),
+            enable_filtering_validation=_flag("enable_filtering_validation", True),
+            enable_preprocessing_validation=_flag("enable_preprocessing_validation", True),
+            enable_final_validation=_flag("enable_final_validation", True),
+            repair_nan_values=_flag("repair_nan_values", False),
+            repair_infinite_values=_flag("repair_infinite_values", False),
+            repair_negative_correlations=_flag("repair_negative_correlations", False),
+            repair_format_inconsistencies=_flag("repair_format_inconsistencies", True),
+            cache_validation_results=_flag("cache_validation_results", True),
+            incremental_validation=_flag("incremental_validation", True),
+            parallel_validation=_flag("parallel_validation", False),
+            generate_reports=safe_bool(
+                reporting.get("generate_reports", quality_config.get("generate_reports")), True
             ),
-            enable_preprocessing_validation=quality_config.get(
-                "enable_preprocessing_validation",
-                True,
-            ),
-            enable_final_validation=quality_config.get("enable_final_validation", True),
-            repair_nan_values=quality_config.get("repair_nan_values", False),
-            repair_infinite_values=quality_config.get("repair_infinite_values", False),
-            repair_negative_correlations=quality_config.get(
-                "repair_negative_correlations",
+            export_detailed_reports=safe_bool(
+                reporting.get(
+                    "export_detailed_reports", quality_config.get("export_detailed_reports")
+                ),
                 False,
-            ),
-            repair_format_inconsistencies=quality_config.get(
-                "repair_format_inconsistencies",
-                True,
-            ),
-            cache_validation_results=quality_config.get(
-                "cache_validation_results",
-                True,
-            ),
-            incremental_validation=quality_config.get("incremental_validation", True),
-            parallel_validation=quality_config.get("parallel_validation", False),
-            generate_reports=reporting.get(
-                "generate_reports",
-                quality_config.get("generate_reports", True),
-            ),
-            export_detailed_reports=reporting.get(
-                "export_detailed_reports",
-                quality_config.get("export_detailed_reports", False),
             ),
         )
 

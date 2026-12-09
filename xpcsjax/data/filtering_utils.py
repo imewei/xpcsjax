@@ -94,9 +94,15 @@ class XPCSDataFilter:
         """
         self.config = config or {}
         self.filtering_config = dict_section(self.config, "data_filtering")
-        self.enabled = self.filtering_config.get("enabled", False)
-        self.validation_level = self.filtering_config.get("validation_level", "basic")
-        self.fallback_on_empty = self.filtering_config.get("fallback_on_empty", True)
+
+        # An explicit YAML null reads as absent (``.get(k, d)`` only covers missing keys).
+        def _opt(key: str, default: Any) -> Any:
+            value = self.filtering_config.get(key)
+            return default if value is None else value
+
+        self.enabled = _opt("enabled", False)
+        self.validation_level = _opt("validation_level", "basic")
+        self.fallback_on_empty = _opt("fallback_on_empty", True)
         self.combine_criteria = FilterCriteria(
             self.filtering_config.get("combine_criteria") or "AND",
         )

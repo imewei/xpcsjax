@@ -670,7 +670,8 @@ class AdvancedMemoryManager:
         self.pressure_monitor.register_recovery_callback(self._handle_memory_recovery)
 
         # Garbage collection optimization
-        self._gc_optimization_enabled = self.memory_config.get("gc_optimization", True)
+        gc_optimization = self.memory_config.get("gc_optimization")
+        self._gc_optimization_enabled = True if gc_optimization is None else gc_optimization
         self._gc_threshold_multiplier = 2.0  # Reduce GC frequency under pressure
 
         # Process GC thresholds are tightened/restored through the shared _GC_THRESHOLDS owner.
@@ -700,7 +701,8 @@ class AdvancedMemoryManager:
         self._jax_cache_clear_cooldown_s: float = float(_cfg("jax_cache_clear_cooldown_s", 60.0))
 
         # Start monitoring
-        if self.memory_config.get("enable_monitoring", True):
+        enable_monitoring = self.memory_config.get("enable_monitoring")
+        if True if enable_monitoring is None else enable_monitoring:
             self.pressure_monitor.start_monitoring()
 
         logger.info("Advanced memory manager initialized")

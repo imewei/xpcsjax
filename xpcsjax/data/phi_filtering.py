@@ -89,8 +89,11 @@ class PhiAngleFilter:
             self.target_ranges = list(self.DEFAULT_TARGET_RANGES)
 
         # Extract fallback behavior
-        self.fallback_enabled = angle_config.get("fallback_to_all_angles", True)
-        self.filtering_enabled = angle_config.get("enabled", True)
+        # An explicit YAML null reads as absent, like a missing key.
+        fallback = angle_config.get("fallback_to_all_angles")
+        enabled = angle_config.get("enabled")
+        self.fallback_enabled = True if fallback is None else fallback
+        self.filtering_enabled = True if enabled is None else enabled
 
         logger.debug(
             f"Initialized PhiAngleFilter with target_ranges: {self.target_ranges}",

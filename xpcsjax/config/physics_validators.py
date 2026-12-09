@@ -29,6 +29,7 @@ xpcsjax.config.heterodyne_physics_validators : Sibling validators for the
     14-parameter heterodyne (``two_component``) model.
 """
 
+import re
 from typing import Any
 
 from xpcsjax.config.physics_validation_base import (
@@ -141,6 +142,10 @@ PHYSICS_CONSTRAINTS: dict[str, list[ConstraintRule]] = {
 }
 
 
+_PER_ANGLE_SUFFIX = re.compile(r"(?:_\d+|\[\d+\])$")
+_PER_ANGLE_SCALING_BASES = frozenset({"contrast", "offset"})
+
+
 def validate_single_parameter(
     param: str,
     value: float,
@@ -151,8 +156,9 @@ def validate_single_parameter(
     Parameters
     ----------
     param : str
-        Parameter name. Names absent from :data:`PHYSICS_CONSTRAINTS` have no
-        rules and produce no violations.
+        Parameter name. Per-angle scaling names (``contrast_N``, ``offset_N``)
+        use the ``contrast`` / ``offset`` rules. Other names absent from
+        :data:`PHYSICS_CONSTRAINTS` have no rules and produce no violations.
     value : float
         Parameter value to check.
     min_severity : ConstraintSeverity, optional
@@ -171,7 +177,13 @@ def validate_single_parameter(
     violations: list[PhysicsViolation] = []
     min_priority = SEVERITY_PRIORITY.get(min_severity, 2)
 
-    if param not in PHYSICS_CONSTRAINTS:
+    # Per-angle scaling names (``contrast_3``, ``offset_0``) use the base-name rules.
+    rule_key = param
+    if rule_key not in PHYSICS_CONSTRAINTS:
+        base = _PER_ANGLE_SUFFIX.sub("", param)
+        if base in _PER_ANGLE_SCALING_BASES:
+            rule_key = base
+    if rule_key not in PHYSICS_CONSTRAINTS:
         return violations
 
     # Non-finite values (NaN / ±inf) are physically impossible for any
@@ -189,7 +201,7 @@ def validate_single_parameter(
             )
         return violations
 
-    for rule in PHYSICS_CONSTRAINTS[param]:
+    for rule in PHYSICS_CONSTRAINTS[rule_key]:
         if SEVERITY_PRIORITY[rule.severity] >= min_priority:
             try:
                 if rule.condition(value):

@@ -246,6 +246,10 @@ def configure_cpu_hpc(
         if concurrency > 1:
             num_threads = max(1, num_threads // concurrency)
 
+    # Explicit counts are otherwise left alone, but 0/negative would be written verbatim
+    # to OMP/MKL/OpenBLAS (0 means "library default"; negative is undefined).
+    num_threads = max(1, int(num_threads))
+
     if concurrency > 1:
         logger.info(
             f"Using {num_threads} threads on {cpu_info['physical_cores']} physical cores "
