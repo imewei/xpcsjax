@@ -98,6 +98,13 @@ the rendered documentation.
   fixes (#80, #138).
 - GUI: event ordering, project switching, killed or dead runs, figure export and integer
   C2 preview (#80, #138).
+- `two_component` residual diagnostics no longer include frame 0. Every `two_component`
+  fit path drops all `(t1, t2)` pairs that touch frame 0, but the plots still showed the
+  model's placeholder value (0.5) there. On C045 those 800 points moved the Normal overlay
+  from sigma 0.040 to 0.063 and stretched the histogram and scatter axes. Frame 0 is now
+  blanked in the residual map, histogram, diagonal, scatter, 3-panel comparison, datashader
+  panel, the saved `residuals` array and the GUI residual views (also for results saved
+  earlier). `plot_residual_map` and `plot_nlsq_fit` take `exclude_frame0` (#145).
 - **`sigma_source` names what hybrid streaming and the adapter divided by** (#110).
   Hybrid-streaming results recorded no `sigma_basis`, so, with stratification
   diagnostics off (the default), a streaming fit that divided by the 0.01 placeholder
