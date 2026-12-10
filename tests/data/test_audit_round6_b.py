@@ -95,6 +95,7 @@ def test_memory_manager_null_flags_use_defaults() -> None:
 
 def test_output_dir_expands_user_and_vars(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows expanduser reads this
     monkeypatch.setenv("XPCS_OUT", str(tmp_path / "o"))
     args = Namespace(output=None)
     cm = SimpleNamespace(config={"output": {"directory": "~/results"}})

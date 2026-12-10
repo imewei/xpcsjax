@@ -22,6 +22,7 @@ from xpcsjax.utils import logging as lm
 def test_loader_expands_cache_and_phi_paths(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("XPCS_R7_ROOT", str(tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows expanduser reads this
     loader = XPCSDataLoader(
         config_dict={
             "experimental_data": {
@@ -41,8 +42,12 @@ def test_loader_expands_cache_and_phi_paths(monkeypatch, tmp_path) -> None:
         },
         configure_logging=False,
     )
-    assert loader.exp_config["cache_file_path"] == os.path.join(str(tmp_path), "cache")
-    assert loader.exp_config["phi_angles_path"] == os.path.join(str(tmp_path), "phi")
+    assert os.path.normpath(loader.exp_config["cache_file_path"]) == os.path.join(
+        str(tmp_path), "cache"
+    )
+    assert os.path.normpath(loader.exp_config["phi_angles_path"]) == os.path.join(
+        str(tmp_path), "phi"
+    )
 
 
 # --- 15: GC-threshold owner must tolerate a finalizer re-entering release() ----
