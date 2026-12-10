@@ -933,6 +933,7 @@ def plot_residual_map(
     figsize: tuple[float, float] = (10, 10),
     *,
     t2: np.ndarray | None = None,
+    exclude_frame0: bool = False,
 ) -> Figure | None:
     """Four-panel residual diagnostic.
 
@@ -958,6 +959,10 @@ def plot_residual_map(
         Otherwise the live Figure is returned.
     figsize
         Matplotlib figsize in inches.
+    exclude_frame0
+        Blank (NaN) every residual in row/column 0. The two_component fit drops
+        all pairs touching frame 0, so the plotted model value there is not a
+        fit result; left in, it dominates the histogram σ and the scatter.
 
     Returns
     -------
@@ -988,6 +993,10 @@ def plot_residual_map(
             return _empty_data_fallback(fig, save_path)
 
         residuals = c2_exp - c2_fit
+        if exclude_frame0:
+            residuals = residuals.astype(float, copy=True)
+            residuals[0, :] = np.nan
+            residuals[:, 0] = np.nan
         # x = t₁ (horizontal), y = t₂ (vertical): transpose the (n_t1, n_t2) map.
         t1_vec, _, extent = _resolve_extent(residuals.shape, t, t2)
 
@@ -1610,6 +1619,7 @@ class _MplAngleArgs(NamedTuple):
     analysis_mode: AnalysisMode
     output_dir: Path
     sim_dir: Path
+    exclude_frame0: bool = False
 
 
 def _render_one_angle_worker(args: _MplAngleArgs) -> None:
@@ -1652,6 +1662,7 @@ def _render_one_angle_worker(args: _MplAngleArgs) -> None:
             t=args.t1,
             t2=args.t2,
             phi_deg=args.phi_deg,
+            exclude_frame0=args.exclude_frame0,
             save_path=Path(args.output_dir) / f"residuals_{name_suffix}.png",
         )
     if "simulated" in args.plots:
@@ -1992,6 +2003,7 @@ def generate_nlsq_plots(
                 analysis_mode=analysis_mode,
                 output_dir=output_dir,
                 sim_dir=sim_dir,
+                exclude_frame0=_is_heterodyne_family(model),
             )
 
         _render_angles(

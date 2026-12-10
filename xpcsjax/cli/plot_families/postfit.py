@@ -118,7 +118,7 @@ def _save_fit_comparison_only(
             # Use the model-aware shared extractor: it splits result.parameters
             # into per-angle (contrast, offset) + physical block rather than
             # passing the whole scaling-prefixed vector as physics with defaults.
-            from xpcsjax.viz.nlsq_plots import _evaluate_c2_per_angle
+            from xpcsjax.viz.nlsq_plots import _evaluate_c2_per_angle, _is_heterodyne_family
 
             c2_fit = _evaluate_c2_per_angle(model, result, data, cfg, float(phi), phi_index=i)
         except Exception as exc:
@@ -165,6 +165,7 @@ def _save_fit_comparison_only(
                 t=t1_arr,
                 t2=t2_arr,
                 phi_deg=float(phi),
+                exclude_frame0=_is_heterodyne_family(model),
                 save_path=plots_dir / f"nlsq_residuals{suffix}.png",
             )
             wrote_any = True

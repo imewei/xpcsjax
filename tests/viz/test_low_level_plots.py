@@ -486,6 +486,25 @@ def test_plot_residual_map_histogram_normal_overlay(
     plt.close(fig)
 
 
+def test_plot_residual_map_exclude_frame0_sigma() -> None:
+    """Frame-0 placeholder fit values must not inflate the Normal overlay's sigma."""
+    rng = np.random.default_rng(0)
+    n = 60
+    exp = 1.2 + 0.04 * rng.standard_normal((n, n))
+    fit = np.full((n, n), 1.2)
+    fit[0, :] = fit[:, 0] = 0.5  # what the model returns where the fit has no data
+
+    def sigma(**kw) -> float:
+        fig = plot_residual_map(exp, fit, **kw)
+        hist_ax = next(ax for ax in fig.axes if "Distribution" in ax.get_title())
+        label = hist_ax.get_legend().get_texts()[0].get_text()
+        plt.close(fig)
+        return float(label.split("σ=")[1].rstrip(")"))
+
+    assert sigma() > 0.1
+    assert sigma(exclude_frame0=True) == pytest.approx(0.04, rel=0.1)
+
+
 def test_plot_residual_map_all_nan_residuals(synthetic_single_angle_data) -> None:
     d = synthetic_single_angle_data
     exp_nan = np.full_like(d["c2_exp"], np.nan)
