@@ -73,12 +73,12 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     # Per-job hard cap. Pre-sharding, observed matrix-job durations ranged
-    # 23-90 min; each of the 4 shards here should land well under a quarter
-    # of that, so 60 leaves generous headroom for the runner-cancel retry
-    # below while still turning any GitHub-side cancellation into a
-    # deterministic timeout instead of an opaque "The operation was
-    # canceled." with no test outcome.
-    timeout-minutes: 60
+    # 23-90 min. Shard 2/4 is the long pole (37-48 min typical, and py3.12
+    # hit 60 min at ~97% on two consecutive runs), so 90 keeps headroom
+    # for the runner-cancel retry below while still turning any GitHub-side
+    # cancellation into a deterministic timeout instead of an opaque "The
+    # operation was canceled." with no test outcome.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
