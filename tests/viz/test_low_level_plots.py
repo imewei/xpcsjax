@@ -505,6 +505,50 @@ def test_plot_residual_map_exclude_frame0_sigma() -> None:
     assert sigma(exclude_frame0=True) == pytest.approx(0.04, rel=0.1)
 
 
+def _frame0_case():
+    rng = np.random.default_rng(1)
+    n = 60
+    exp = 1.2 + 0.04 * rng.standard_normal((n, n))
+    fit = np.full((n, n), 1.2)
+    fit[0, :] = fit[:, 0] = 0.5
+    return exp, fit
+
+
+def test_plot_residual_map_exclude_frame0_all_panels() -> None:
+    exp, fit = _frame0_case()
+    exp0, fit0 = exp.copy(), fit.copy()
+    fig = plot_residual_map(exp, fit, exclude_frame0=True)
+    by_title = {ax.get_title(): ax for ax in fig.axes}
+    ax_map, ax_hist = by_title["Residual Map"], by_title["Residual Distribution"]
+    ax_diag, ax_sc = by_title["Diagonal Residuals"], by_title["Residuals vs Fitted"]
+    img = np.ma.filled(ax_map.images[0].get_array(), np.nan)
+    assert np.isnan(img[0, :]).all() and np.isnan(img[:, 0]).all()
+    assert abs(ax_map.images[0].get_clim()[1]) < 0.3  # colour scale not driven by +0.7 cross
+    assert np.isnan(ax_diag.lines[0].get_ydata()[0])
+    y = ax_sc.collections[0].get_offsets()[:, 1]
+    assert np.nanmax(np.abs(y[np.isfinite(y)])) < 0.3
+    assert max(r.get_x() + r.get_width() for r in ax_hist.patches) < 0.3
+    plt.close(fig)
+    # inputs are not mutated, and the default leaves frame 0 in place
+    np.testing.assert_array_equal(exp, exp0)
+    np.testing.assert_array_equal(fit, fit0)
+    fig = plot_residual_map(exp, fit)
+    assert np.isfinite(
+        np.ma.filled(fig.axes[0].images[0].get_array(), np.nan)[0, 1:]
+    ).all()  # default keeps frame 0
+    plt.close(fig)
+
+
+def test_plot_nlsq_fit_exclude_frame0_residual_panel() -> None:
+    exp, fit = _frame0_case()
+    fig = plot_nlsq_fit(exp, fit, exclude_frame0=True)
+    res_img = next(ax for ax in fig.axes if ax.get_title().startswith("Residual")).images[0]
+    arr = np.ma.filled(res_img.get_array(), np.nan)
+    assert np.isnan(arr[0, :]).all() and np.isnan(arr[:, 0]).all()
+    assert abs(res_img.get_clim()[1]) < 0.3
+    plt.close(fig)
+
+
 def test_plot_residual_map_all_nan_residuals(synthetic_single_angle_data) -> None:
     d = synthetic_single_angle_data
     exp_nan = np.full_like(d["c2_exp"], np.nan)

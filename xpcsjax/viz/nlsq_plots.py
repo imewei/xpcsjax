@@ -786,6 +786,21 @@ def _style_c2_panel(
             plt.colorbar(im, ax=ax)
 
 
+def _blank_frame0(residuals: np.ndarray) -> np.ndarray:
+    """Return float residuals with every frame-0 row/column set to NaN.
+
+    Works on ``(n_t1, n_t2)`` and ``(n_phi, n_t1, n_t2)`` arrays. Every
+    two_component fit path (engine route, joint/per-angle, stratified-LS, hybrid
+    streaming) drops all ``(t1, t2)`` pairs touching frame 0, so the model value
+    there (a 0.5 placeholder) is not a fit result. Mutates in place when the
+    input is already float; callers pass a freshly computed difference.
+    """
+    out = residuals.astype(float, copy=False)
+    out[..., 0, :] = np.nan
+    out[..., :, 0] = np.nan
+    return out
+
+
 def plot_nlsq_fit(
     c2_exp: np.ndarray,
     c2_fit: np.ndarray,
@@ -796,6 +811,7 @@ def plot_nlsq_fit(
     figsize: tuple[float, float] = (15, 5),
     *,
     t2: np.ndarray | None = None,
+    exclude_frame0: bool = False,
 ) -> Figure | None:
     """Three-panel NLSQ fit comparison: Experimental | Fitted | Residuals.
 
@@ -817,6 +833,9 @@ def plot_nlsq_fit(
         grids (n_t1 ≠ n_t2) render with the correct vertical extent.
     phi_deg
         Optional phi angle for per-panel titles.
+    exclude_frame0
+        Blank (NaN) frame-0 row/column in the residual panel and its colour
+        scale; see :func:`plot_residual_map`.
     reduced_chi_squared
         If provided, appears in the super-title as ``χ²_red = {val:.3f}``.
     save_path
@@ -893,6 +912,8 @@ def plot_nlsq_fit(
         _style_c2_panel(axes[1], f"Fitted Model{phi_str}", im1, "c₂")
 
         residual = c2_exp - c2_fit
+        if exclude_frame0:
+            residual = _blank_frame0(residual)
         vmin_r, vmax_r = symmetric_residual_limit(residual)
         im2 = axes[2].imshow(
             residual.T,
@@ -960,9 +981,10 @@ def plot_residual_map(
     figsize
         Matplotlib figsize in inches.
     exclude_frame0
-        Blank (NaN) every residual in row/column 0. The two_component fit drops
-        all pairs touching frame 0, so the plotted model value there is not a
-        fit result; left in, it dominates the histogram σ and the scatter.
+        Blank (NaN) every residual in row/column 0. Every two_component fit path
+        drops all pairs touching frame 0, so the plotted model value there is not
+        a fit result; left in, it dominates the histogram σ and the scatter.
+        Do not set it for models whose fit uses frame 0.
 
     Returns
     -------
@@ -994,9 +1016,7 @@ def plot_residual_map(
 
         residuals = c2_exp - c2_fit
         if exclude_frame0:
-            residuals = residuals.astype(float, copy=True)
-            residuals[0, :] = np.nan
-            residuals[:, 0] = np.nan
+            residuals = _blank_frame0(residuals)
         # x = t₁ (horizontal), y = t₂ (vertical): transpose the (n_t1, n_t2) map.
         t1_vec, _, extent = _resolve_extent(residuals.shape, t, t2)
 
@@ -1653,6 +1673,7 @@ def _render_one_angle_worker(args: _MplAngleArgs) -> None:
             t2=args.t2,
             phi_deg=args.phi_deg,
             reduced_chi_squared=args.chi2_red,
+            exclude_frame0=args.exclude_frame0,
             save_path=Path(args.output_dir) / f"c2_heatmaps_{name_suffix}.png",
         )
     if "residuals" in args.plots:
@@ -1958,6 +1979,9 @@ def generate_nlsq_plots(
 
     # Residuals are needed by both backends and by the NPZ writer below.
     residuals = c2_exp - c2_fitted
+    if _is_heterodyne_family(model):
+        # Mask once so the datashader panel and the saved NPZ agree with the fit.
+        residuals = _blank_frame0(residuals)
 
     # Phase B: render PNGs. Backend dispatch follows the homodyne pattern —
     # Datashader handles only the 3-panel "comparison" (its strength is

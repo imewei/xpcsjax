@@ -144,6 +144,7 @@ def _save_fit_comparison_only(
                 t2=t2_arr,
                 phi_deg=float(phi),
                 reduced_chi_squared=result.reduced_chi_squared,
+                exclude_frame0=_is_heterodyne_family(model),
                 save_path=plots_dir / f"nlsq_fit{suffix}.png",
             )
             wrote_any = True
