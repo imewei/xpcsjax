@@ -224,6 +224,18 @@ def _sqrt_mask_weights(weights: jnp.ndarray) -> jnp.ndarray:
     return jnp.sqrt(jnp.where(jnp.isfinite(weights) & (weights > 0), weights, 0.0))
 
 
+def _weighted_residuals(
+    c2_model: jnp.ndarray, c2_data: jnp.ndarray, weights: jnp.ndarray
+) -> jnp.ndarray:
+    """``(model - data) * sqrt(weight)`` with a masked pixel's residual exactly 0.
+
+    The difference is zeroed before the multiply so a NaN/inf datum under a masked weight
+    cannot produce ``NaN * 0``. Identical to the plain product for valid pixels.
+    """
+    valid = jnp.isfinite(weights) & (weights > 0)
+    return jnp.where(valid, c2_model - c2_data, 0.0) * _sqrt_mask_weights(weights)
+
+
 @lru_cache(maxsize=64)
 def _offdiag_indices(n_time: int) -> tuple[np.ndarray, np.ndarray]:
     """Return the static off-diagonal gather indices for an ``n_time × n_time`` grid.
@@ -275,7 +287,7 @@ def _compute_residuals_jit(
     off-diagonal pairs where both row > 0 and col > 0.
     """
     c2_model = compute_c2_heterodyne(params, t, q, dt, phi_angle, contrast, offset)
-    residuals = (c2_model - c2_data) * _sqrt_mask_weights(weights)
+    residuals = _weighted_residuals(c2_model, c2_data, weights)
     rows, cols = _offdiag_indices(c2_data.shape[0])
     return residuals[rows, cols]  # type: ignore[no-any-return]
 
@@ -390,7 +402,7 @@ def compute_multi_angle_residuals(
         # boundary row/col and the diagonal before flattening, so joint
         # multi-phi fits use the same chi-square support as single-phi fits.
         c2_model = compute_c2_heterodyne(params, t, q, dt, phi, c, o)
-        residuals = (c2_model - c2_exp) * _sqrt_mask_weights(w)
+        residuals = _weighted_residuals(c2_model, c2_exp, w)
         rows, cols = _offdiag_indices(c2_exp.shape[0])
         return residuals[rows, cols]  # type: ignore[no-any-return]
 

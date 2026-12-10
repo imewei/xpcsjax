@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import pickle
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -729,13 +731,15 @@ def screen_starts(
         Filtered starting points and their initial costs.
     """
     n_starts = len(starts)
+    if n_starts == 0:  # custom-only run: nothing generated, nothing to screen
+        return starts, np.empty(0)
     n_keep = max(min_keep, int(n_starts * keep_fraction))
     n_keep = min(n_keep, n_starts)  # Don't keep more than we have
 
     # Evaluate initial cost for each starting point
     # Use parallel execution for faster screening (4x speedup typical)
     if n_workers == 0:
-        n_workers = max(1, (os.cpu_count() or 1) - 1)
+        n_workers = max(1, _available_cpus() - 1)
 
     # Only parallelize if we have enough starts to benefit
     if n_starts >= 4 and n_workers > 1:
@@ -857,6 +861,13 @@ def detect_degeneracy(
 # =============================================================================
 
 
+def _available_cpus(default: int = 1) -> int:
+    """Return the CPUs this process may run on (affinity-aware), else ``default``."""
+    from xpcsjax.device.cpu import _allowed_cpu_count
+
+    return _allowed_cpu_count(os.cpu_count() or default)
+
+
 def get_n_workers(config: MultiStartConfig, n_starts: int) -> int:
     """Determine number of parallel workers.
 
@@ -875,7 +886,7 @@ def get_n_workers(config: MultiStartConfig, n_starts: int) -> int:
     if config.n_workers > 0:
         n_workers = config.n_workers
     else:
-        n_workers = os.cpu_count() or 4
+        n_workers = _available_cpus(4)
 
     # Don't use more workers than starts
     n_workers = min(n_workers, n_starts)
@@ -1032,7 +1043,15 @@ def run_multistart_nlsq(
     logger.info("-" * 40)
     logger.info("PHASE 1: Generating starting points")
     logger.info("-" * 40)
-    if config.sampling_strategy == "latin_hypercube":
+    if config.n_starts < 1:
+        # Only custom starts can run; the samplers reject an empty request.
+        if not len(custom_starts if custom_starts is not None else config.custom_starts or []):
+            raise ValueError(
+                f"Multi-start needs at least one starting point: n_starts={config.n_starts} "
+                "and no custom starts were given."
+            )
+        starts = np.empty((0, n_params))
+    elif config.sampling_strategy == "latin_hypercube":
         logger.info(f"Using Latin Hypercube Sampling (n={config.n_starts}, seed={config.seed})")
         starts = generate_lhs_starts(bounds, config.n_starts, config.seed)
     else:
@@ -1062,12 +1081,17 @@ def run_multistart_nlsq(
     n_before = len(starts)
     starts = include_custom_starts(starts, custom, bounds)
     n_added = len(starts) - n_before
+    if len(starts) == 0:
+        raise ValueError(
+            f"Multi-start has no valid starting point: n_starts={config.n_starts} and every "
+            "custom start was rejected (wrong dimension or outside the bounds)."
+        )
     if n_added > 0:
         logger.info(f"Added {n_added} custom starting point(s), total: {len(starts)}")
 
     # Get worker count
     n_workers = get_n_workers(config, len(starts))
-    cpu_count = os.cpu_count() or 1
+    cpu_count = _available_cpus()
 
     # Execute FULL strategy (N complete fits)
     logger.info("-" * 40)
@@ -1256,6 +1280,10 @@ def _pool_worker_init_concurrency(n_workers: int) -> None:
     """
     from xpcsjax.optimization.nlsq.memory import set_fit_concurrency_env
 
+    # The parent binds OpenMP at concurrency 1 and spawned workers inherit it;
+    # N workers pinned to the same cores would serialize. Mirrors parallel_accumulator.
+    os.environ.pop("OMP_PROC_BIND", None)
+    os.environ.pop("OMP_PLACES", None)
     set_fit_concurrency_env(n_workers)
 
 
@@ -1490,12 +1518,22 @@ def _run_parallel_with_progress(
                 break
             except (InstrumentSettingsError, AntiDegeneracyConfigError):
                 raise  # re-raised below the pool; see the outer handler
+            except BrokenProcessPool as e:
+                # A dead worker (OOM-kill, failed init) breaks every pending future; rerun the
+                # unfinished starts sequentially instead of recording them as failures.
+                logger.warning(f"Process pool broke: {e}")
+                logger.info("Falling back to sequential execution")
+                fallback_to_sequential = True
+                fallback_reason = f"Broken process pool: {str(e)[:100]}"
+                _kill_stalled_pool(executor)
+                break
             except (
                 ValueError,
                 RuntimeError,
                 TypeError,
                 OSError,
                 AttributeError,
+                pickle.PicklingError,
             ) as e:
                 error_msg = str(e)
                 if _is_pickle_error(error_msg):
@@ -1503,9 +1541,9 @@ def _run_parallel_with_progress(
                     fallback_reason = f"Pickle error: {error_msg[:100]}"
                     logger.warning(f"Pickle/serialization error detected: {e}")
                     logger.info("Falling back to sequential execution")
-                    # Drop pending work; running workers finish but no new
-                    # starts launch (see timeout branch above).
-                    executor.shutdown(wait=False, cancel_futures=True)
+                    # Kill running workers too: they must not compete with the
+                    # sequential rerun for CPU and RAM.
+                    _kill_stalled_pool(executor)
                     break
                 # Non-fatal error for this worker
                 logger.warning(f"Worker {idx} failed: {e}")
@@ -1549,9 +1587,19 @@ def _run_parallel_with_progress(
 
     except (InstrumentSettingsError, AntiDegeneracyConfigError):
         # A missing or invalid instrument setting is not an executor failure: the sequential
-        # fallback would only hit it again. The ``finally`` below still cleans up the pool.
+        # fallback would only hit it again. Starts already running in spawn workers would
+        # otherwise run to completion, so kill them before propagating.
+        if "executor" in locals():
+            _kill_stalled_pool(executor)
         raise
-    except (ValueError, RuntimeError, TypeError, OSError, AttributeError) as e:
+    except (
+        ValueError,
+        RuntimeError,
+        TypeError,
+        OSError,
+        AttributeError,
+        pickle.PicklingError,
+    ) as e:
         error_msg = str(e)
         if _is_pickle_error(error_msg):
             fallback_to_sequential = True
@@ -1563,7 +1611,7 @@ def _run_parallel_with_progress(
             logger.warning(f"ProcessPoolExecutor failed: {e}")
         logger.info("Falling back to sequential execution")
         if "executor" in locals():
-            executor.shutdown(wait=False, cancel_futures=True)
+            _kill_stalled_pool(executor)
 
     finally:
         # Safety net for any exception type NOT in the two except tuples above

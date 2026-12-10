@@ -67,6 +67,22 @@ def test_parameter_held_at_a_bound_leaves_the_others_at_their_optimum(monkeypatc
     assert bounded.chi_squared == pytest.approx(fixed.chi_squared, rel=1e-6)
 
 
+def test_fixed_parameter_outside_bounds_keeps_its_configured_value(monkeypatch):
+    start = {"D0": 9600.0, "alpha": -1.08}
+    bounds = {"parameter_space": {"bounds": [{"name": "D_offset", "min": -1000.0, "max": 20.0}]}}
+
+    _, physics = _fit(
+        monkeypatch,
+        "static_isotropic",
+        start,
+        extra_top=bounds,
+        fixed_parameters={"D_offset": 50.0},
+    )
+
+    # The bound projection must not move a pinned slot.
+    assert physics["D_offset"] == 50.0
+
+
 # At beta = 0 the two shear columns are identical; at 1e-12 they differ only
 # below what the normal equations can resolve.
 @pytest.mark.parametrize("beta", [0.0, 1e-12])

@@ -261,6 +261,9 @@ class ConfigManager:
         """
         # A reload replaces self.config; the cached manager belongs to the old one.
         self._cached_param_manager = None
+        # Reset up front: the early-return load-failure paths below must not keep a
+        # stale validation error from a previous load.
+        self.config_validation_error = None
         try:
             if self.config_file is None:
                 raise ValueError("Configuration file path cannot be None")
@@ -352,7 +355,6 @@ class ConfigManager:
         # not fall into the same handler that discards a successfully-parsed
         # user config in favor of stub defaults — only a genuine parse/IO
         # failure should do that.
-        self.config_validation_error = None
         if os.environ.get("XPCSJAX_VALIDATE_CONFIG", "true").lower() == "true":
             try:
                 self._validate_config()
@@ -834,6 +836,11 @@ class ConfigManager:
         # Get parameter names from config
         param_names_config = initial_params.get("parameter_names")
         if not param_names_config or not isinstance(param_names_config, list):
+            if initial_params.get("values") is not None:
+                logger.warning(
+                    "initial_parameters.values is ignored because parameter_names is "
+                    "missing or not a list; using mid-point defaults"
+                )
             if not use_midpoint_defaults:
                 raise ValueError(
                     "No parameter_names in initial_parameters and use_midpoint_defaults is False"
@@ -871,6 +878,11 @@ class ConfigManager:
         for param_name, value in zip(param_names_config, param_values, strict=False):
             # Apply name mapping (e.g., gamma_dot_0 → gamma_dot_t0)
             canonical_name = PARAMETER_NAME_MAPPING.get(param_name, param_name)
+            if canonical_name in initial_params_dict:
+                raise ValueError(
+                    f"duplicate initial parameter {canonical_name!r} in "
+                    f"initial_parameters.parameter_names (aliases collapse to one name)"
+                )
             # Reject non-finite (NaN/±inf) — this value becomes the optimizer x0.
             initial_params_dict[canonical_name] = coerce_finite_float(
                 value, context=f"initial_parameters.values[{canonical_name!r}]"
@@ -1025,8 +1037,8 @@ class ConfigManager:
         """
         param_manager = self._get_parameter_manager()
 
-        # Get active parameter names (already excludes fixed parameters)
-        active_params = param_manager.get_active_parameters()
+        # Optimizable = active minus fixed (get_active_parameters alone keeps fixed ones)
+        active_params = param_manager.get_optimizable_parameters()
 
         # Get bounds for active parameters
         bounds_list = param_manager.get_parameter_bounds(active_params)
@@ -1148,7 +1160,7 @@ class ConfigManager:
         """Lightweight configuration validation.
 
         Checks for required sections and valid values.
-        Can be disabled by setting HOMODYNE_VALIDATE_CONFIG=false environment variable.
+        Can be disabled by setting XPCSJAX_VALIDATE_CONFIG=false environment variable.
 
         T051: Logs key configuration values at INFO level.
         T052: Logs default value applications at DEBUG level.

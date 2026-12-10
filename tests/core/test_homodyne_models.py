@@ -82,3 +82,16 @@ def test_diffusion_model_g1_runs() -> None:
 
     g1 = model.compute_g1(params, t1, t2, phi, q, L, dt)
     assert jnp.all(jnp.isfinite(g1))
+
+
+def test_combined_model_rejects_unknown_and_two_component_modes() -> None:
+    """Non-homodyne mode strings must raise, not silently build the laminar model."""
+    for bad in ("two_component", "typo_mode"):
+        with pytest.raises(ValueError):
+            CombinedModel(analysis_mode=bad)
+
+
+def test_combined_model_bare_static_is_consistent() -> None:
+    """Bare 'static' gets static parameter names, matching its static compute path."""
+    model = CombinedModel(analysis_mode="static")
+    assert len(model.parameter_names) == 3

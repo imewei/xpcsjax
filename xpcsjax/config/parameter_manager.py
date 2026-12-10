@@ -450,6 +450,8 @@ class ParameterManager:
             # Check for explicit active_parameters list
             active_params_config = initial_params.get("active_parameters")
             if active_params_config is not None and isinstance(active_params_config, list):
+                if not all(isinstance(n, str) for n in active_params_config):
+                    raise ValueError("initial_parameters.active_parameters entries must be strings")
                 # Apply name mapping. ``.get(name, name)`` returns the mapped
                 # name when present, the original ``name`` otherwise — never
                 # None. mypy can't see the fallback guarantee through
@@ -468,6 +470,12 @@ class ParameterManager:
                     if name not in SCALING_PARAM_NAMES
                     and self._extract_base_param_name(name) is None
                 ]
+                dupes = sorted({n for n in active_params if active_params.count(n) > 1})
+                if dupes:
+                    raise ValueError(
+                        f"initial_parameters.active_parameters lists {dupes} more than once "
+                        "(duplicate or alias collision)"
+                    )
                 # NOTE: unlike the parameter_names fallback branch below, a
                 # stale-mode/typo'd name here is deliberately NOT silently
                 # corrected to mode defaults. PR #63's
@@ -723,7 +731,22 @@ class ParameterManager:
             logger.warning("fixed_parameters must be a dict, ignoring")
             return {}
 
-        return fixed_params
+        # Canonicalize aliases and reject non-finite values on a copy (never the live config).
+        # Scaling names are left raw: parameter_utils rejects them with a clearer message.
+        canonical: dict[str, float] = {}
+        for name, value in fixed_params.items():
+            key = str(self._param_name_mapping.get(name, name))
+            if key in canonical:
+                raise ValueError(
+                    f"initial_parameters.fixed_parameters lists {key!r} more than once "
+                    "(duplicate or alias collision)"
+                )
+            canonical[key] = (
+                value
+                if key in SCALING_PARAM_NAMES
+                else coerce_finite_float(value, context=f"fixed_parameters[{name!r}]")
+            )
+        return canonical
 
     def get_optimizable_parameters(self) -> list[str]:
         """Get list of parameters that should be optimized (active - fixed).

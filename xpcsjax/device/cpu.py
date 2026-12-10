@@ -246,6 +246,10 @@ def configure_cpu_hpc(
         if concurrency > 1:
             num_threads = max(1, num_threads // concurrency)
 
+    # Explicit counts are otherwise left alone, but 0/negative would be written verbatim
+    # to OMP/MKL/OpenBLAS (0 means "library default"; negative is undefined).
+    num_threads = max(1, int(num_threads))
+
     if concurrency > 1:
         logger.info(
             f"Using {num_threads} threads on {cpu_info['physical_cores']} physical cores "
@@ -262,6 +266,7 @@ def configure_cpu_hpc(
         cpu_info,
         numa_policy,
         memory_optimization,
+        concurrency=concurrency,
     )
 
     # Build configuration summary with proper typing
@@ -296,6 +301,7 @@ def _set_cpu_environment_variables(
     cpu_info: dict[str, Any],
     numa_policy: str,
     memory_optimization: str,
+    concurrency: int = 1,
 ) -> dict[str, str]:
     """Set environment variables for optimal CPU performance.
 
@@ -321,6 +327,11 @@ def _set_cpu_environment_variables(
         NUMA node is present; any other value leaves it unset.
     memory_optimization
         ``"aggressive"`` or ``"standard"`` selects the glibc malloc thresholds.
+    concurrency
+        Number of concurrent fit processes sharing the node. OpenMP binding
+        (``OMP_PROC_BIND`` / ``OMP_PLACES``) is set only when this is 1: concurrent
+        workers inherit the same affinity mask, so each would pin its threads to the
+        same leading cores.
 
     Returns
     -------
@@ -332,10 +343,11 @@ def _set_cpu_environment_variables(
 
     # OpenMP configuration
     os.environ["OMP_NUM_THREADS"] = str(num_threads)
-    if "OMP_PROC_BIND" not in os.environ:
-        os.environ["OMP_PROC_BIND"] = "true"
-    if "OMP_PLACES" not in os.environ:
-        os.environ["OMP_PLACES"] = "cores"
+    if concurrency <= 1:
+        if "OMP_PROC_BIND" not in os.environ:
+            os.environ["OMP_PROC_BIND"] = "true"
+        if "OMP_PLACES" not in os.environ:
+            os.environ["OMP_PLACES"] = "cores"
     env_vars["OMP_NUM_THREADS"] = str(num_threads)
 
     # Intel MKL configuration (if Intel CPU). detect_cpu_info() emits flags such

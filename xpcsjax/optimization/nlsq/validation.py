@@ -89,11 +89,17 @@ class FitQualityConfig:
         """
         if validation_config is None:
             return cls()
+
+        def _get(key: str, default: float) -> Any:
+            # An explicit YAML null means "unset", not None.
+            value = validation_config.get(key)
+            return default if value is None else value
+
         return cls(
-            chi2_good_threshold=validation_config.get("chi2_good_threshold", 2.0),
-            chi2_acceptable_threshold=validation_config.get("chi2_acceptable_threshold", 5.0),
-            min_parameter_significance=validation_config.get("min_parameter_significance", 2.0),
-            max_condition_number=validation_config.get("max_condition_number", 1e12),
+            chi2_good_threshold=_get("chi2_good_threshold", 2.0),
+            chi2_acceptable_threshold=_get("chi2_acceptable_threshold", 5.0),
+            min_parameter_significance=_get("min_parameter_significance", 2.0),
+            max_condition_number=_get("max_condition_number", 1e12),
         )
 
 
@@ -107,13 +113,13 @@ class FitQualityReport:
         True if no warnings were generated.
     warnings : list[str]
         List of warning messages.
-    checks_performed : dict[str, bool]
+    checks_performed : dict[str, bool | None]
         Which checks were performed and their pass/fail status.
     """
 
     passed: bool = True
     warnings: list[str] = field(default_factory=list)
-    checks_performed: dict[str, bool] = field(default_factory=dict)
+    checks_performed: dict[str, bool | None] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for saving in results."""
@@ -263,7 +269,11 @@ def validate_fit_quality(
 
     # Check 1: Reduced chi-squared threshold
     reduced_chi_squared = getattr(result, "reduced_chi_squared", None)
-    if reduced_chi_squared is not None:
+    if reduced_chi_squared is not None and not np.isfinite(reduced_chi_squared):
+        # Undefined (e.g. no data DOF left): neither good nor poor, and not a failure.
+        report.checks_performed["chi2_quality"] = None
+        logger.info("[FitQuality] Chi-squared quality: unknown (%s)", reduced_chi_squared)
+    elif reduced_chi_squared is not None:
         passed = reduced_chi_squared <= config.reduced_chi_squared_threshold
         report.checks_performed["reduced_chi_squared"] = passed
 

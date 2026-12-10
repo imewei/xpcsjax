@@ -152,6 +152,14 @@ def test_validate_fit_quality_warns_on_high_reduced_chi2():
     assert any("Reduced chi-squared" in w for w in report.warnings)
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_validate_fit_quality_non_finite_chi2_is_unknown_not_poor(bad):
+    report = validate_fit_quality(_make_result(reduced_chi_squared=bad))
+    assert report.passed is True
+    assert report.warnings == []
+    assert report.checks_performed["chi2_quality"] is None
+
+
 def test_validate_fit_quality_report_to_dict_keys():
     report = FitQualityReport(passed=False, warnings=["w"], checks_performed={"k": True})
     out = report.to_dict()

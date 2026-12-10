@@ -13,7 +13,11 @@ from xpcsjax.config.heterodyne_parameter_names import (
     ALL_PARAM_NAMES_WITH_SCALING,
     SCALING_PARAMS,
 )
-from xpcsjax.config.heterodyne_parameter_space import HeterodyneParameterSpace, registry_info
+from xpcsjax.config.heterodyne_parameter_space import (
+    HeterodyneParameterSpace,
+    _canonical,
+    registry_info,
+)
 from xpcsjax.config.heterodyne_physics_validators import (
     HeterodyneValidationResult,
     validate_parameters,
@@ -848,7 +852,11 @@ class HeterodyneParameterManager:
         elif isinstance(params, dict):
             arr = self.get_full_values().copy()
             param_dict_full = self.space.array_to_dict(arr)
-            param_dict_full.update({k: v for k, v in params.items() if k in param_dict_full})
+            for k, v in params.items():
+                name = _canonical(k)  # accept template aliases (v_beta, phi0_het)
+                if name not in param_dict_full:
+                    raise ValueError(f"Unknown heterodyne physics parameter: {k!r}")
+                param_dict_full[name] = v
             arr = np.array([param_dict_full[name] for name in ALL_PARAM_NAMES])
         else:
             arr = np.asarray(params, dtype=float)

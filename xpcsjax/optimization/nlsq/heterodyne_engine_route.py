@@ -369,6 +369,7 @@ def fit_two_component_via_engine(
     from xpcsjax.optimization.nlsq.covariance import finalize_covariance, rescale_covariance_dof
     from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig as _NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_config import joint_x_scale
     from xpcsjax.optimization.nlsq.heterodyne_core import (
         _build_heterodyne_diagnostics,
         _joint_param_names_scaling_first,
@@ -622,7 +623,8 @@ def fit_two_component_via_engine(
         ftol=config.ftol,
         xtol=config.xtol,
         gtol=config.gtol,
-        x_scale=config.x_scale,
+        # Validates a numeric vector's length; data is already phi-sorted (no head_phi).
+        x_scale=joint_x_scale(config.x_scale, len(x0_opt)),
         # Mirror the production joint paths exactly: an explicit per-set budget is
         # scaled by ``n_phi`` (the combined solve packs n_phi angles — see the
         # NLSQConfig.max_nfev contract), while "auto" (None) is passed straight

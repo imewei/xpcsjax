@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from xpcsjax.cli.args_parser import positive_float, positive_int
 from xpcsjax.cli.config_template import (
     _MODE_TO_TEMPLATE,  # noqa: F401 — re-exported for callers of this facade
     _VALID_MODES,
@@ -46,6 +47,14 @@ __all__ = [
 # -----------------------------------------------------------------------------
 # Argparse entry point
 # -----------------------------------------------------------------------------
+def _frame_step_one(value: str) -> int:
+    """Argparse ``type=`` for ``--frame-step``: the fit-time validator only accepts 1."""
+    step = positive_int(value)
+    if step != 1:
+        raise argparse.ArgumentTypeError(f"frame step must be 1, got {step}")
+    return step
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the ``xpcsjax-config`` console script.
 
@@ -84,31 +93,31 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--q",
-        type=float,
+        type=positive_float,
         default=None,
         help="Wavevector magnitude [Å⁻¹]",
     )
     parser.add_argument(
         "--dt",
-        type=float,
+        type=positive_float,
         default=None,
         help="Time step between frames [seconds]",
     )
     parser.add_argument(
         "--time-length",
-        type=int,
+        type=positive_int,
         default=None,
         help="Last frame, inclusive (injected as end_frame)",
     )
     parser.add_argument(
         "--start-frame",
-        type=int,
+        type=positive_int,
         default=None,
         help="First frame, 1-indexed (injected as start_frame)",
     )
     parser.add_argument(
         "--frame-step",
-        type=int,
+        type=_frame_step_one,
         default=None,
         help="Frame step (injected as frame_step; must be 1)",
     )
@@ -120,7 +129,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--gap",
-        type=float,
+        type=positive_float,
         default=None,
         help="Stator-rotor gap [Å] (laminar_flow only; injected as stator_rotor_gap)",
     )
@@ -218,8 +227,8 @@ def main() -> None:
 
         import yaml
 
-        output_path.parent.mkdir(parents=True, exist_ok=True)
         try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(
                 output_path,
                 yaml.safe_dump(config, default_flow_style=False, sort_keys=False),
@@ -228,6 +237,9 @@ def main() -> None:
         except FileExistsError:
             print(f"Error: File exists: {output_path}. Use --overwrite to replace.")
             raise SystemExit(1) from None
+        except OSError as exc:
+            print(f"Error: {exc}")
+            raise SystemExit(1) from exc
         print(f"Created: {output_path}")
         return
 
@@ -249,7 +261,7 @@ def main() -> None:
     except FileExistsError as exc:
         print(f"Error: {exc}")
         raise SystemExit(1) from exc
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, OSError) as exc:
         print(f"Error: {exc}")
         raise SystemExit(1) from exc
 

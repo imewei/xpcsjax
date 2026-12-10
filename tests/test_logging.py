@@ -537,3 +537,23 @@ def test_log_performance_logs_and_reraises() -> None:
     with pytest.raises(ValueError, match="nope"):
         boom()
     assert any(c.args[0] == logging.ERROR for c in mock.log.call_args_list)
+
+
+def test_log_phase_default_logger_is_callers_module(caplog) -> None:
+    with caplog.at_level(logging.INFO):
+        with lm.log_phase("caller-name-check", threshold_s=0.0):
+            pass
+    names = {r.name for r in caplog.records if "caller-name-check" in r.getMessage()}
+    assert len(names) == 1
+    assert next(iter(names)).endswith(__name__)  # manager may prefix 'xpcsjax.'
+
+
+def test_context_adapter_percent_in_context_value_with_args(caplog) -> None:
+    base = logging.getLogger("t_pct")
+    base.setLevel(logging.INFO)
+    adapter = lm._ContextAdapter(base, {"path": "/data/50%_run"})
+    with caplog.at_level(logging.INFO, logger="t_pct"):
+        adapter.info("fit %s done", 1)
+        adapter.info("no args")
+    assert caplog.records[0].getMessage() == "[path=/data/50%_run] fit 1 done"
+    assert caplog.records[1].getMessage() == "[path=/data/50%_run] no args"

@@ -37,6 +37,57 @@ MAX_CHUNK_SIZE: int = 100_000_000
 # =============================================================================
 
 
+def safe_bool(value: Any, default: bool) -> bool:
+    """Convert *value* to bool, handling common string representations.
+
+    Unlike a bare ``bool(value)``, a non-empty string such as ``"false"`` or
+    ``"no"`` (e.g. from a YAML override) is parsed as ``False`` instead of
+    being truthy-coerced to ``True``.
+
+    Parameters
+    ----------
+    value
+        Arbitrary input that should be boolean-like.
+    default
+        Fallback value used when a string value is not recognized.
+
+    Returns
+    -------
+    bool
+        The parsed boolean. ``None`` (a present-but-null YAML value, or a
+        missing key handled by the caller) returns *default* rather than
+        ``bool(None)`` (``False``) — a present-but-null YAML value means
+        "unset", not "explicitly disabled". Real ``bool``/other non-string
+        values fall back to plain ``bool(value)``; unrecognized strings
+        return *default* (a failed conversion is logged as a warning).
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "yes", "1", "on"):
+            return True
+        if normalized in ("false", "no", "0", "off"):
+            return False
+        logger.warning(
+            "safe_bool: could not parse %r as boolean, using default %s",
+            value,
+            default,
+        )
+        return default
+    return bool(value)
+
+
+def _flag(section: dict[str, Any], key: str, default: bool) -> bool:
+    """Read a boolean flag; a missing key or explicit YAML null takes ``default``.
+
+    A quoted ``"false"``/``"no"`` parses as ``False`` (see :func:`safe_bool`).
+    """
+    return safe_bool(section.get(key), default)
+
+
 def safe_float(value: Any, default: float) -> float:
     """Convert value to float safely, returning default on failure.
 
@@ -106,6 +157,26 @@ def safe_int(value: Any, default: int) -> int:
     except (ValueError, TypeError, OverflowError):  # OverflowError: int(float("inf"))
         logger.warning(f"Could not convert {value!r} to int, using default {default}")
         return default
+
+
+def safe_int_or_none(value: Any) -> int | None:
+    """Convert ``value`` to int, keeping ``None`` (YAML null) and unparseable text as ``None``.
+
+    For optional integer fields where ``None`` means "auto" (population size, seed, ...);
+    a quoted ``"50"`` or a float ``50.0`` becomes ``50`` instead of reaching ``validate()`` raw.
+    """
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError, OverflowError):
+        logger.warning(f"Could not convert {value!r} to int, using None")
+        return None
+
+
+def safe_str(value: Any, default: str) -> str:
+    """Return ``value`` unchanged, or ``default`` when it is ``None`` (a YAML null means "unset")."""
+    return default if value is None else value  # type: ignore[no-any-return]
 
 
 def safe_positive_int(value: Any, default: int) -> int:
@@ -459,10 +530,10 @@ class NLSQConfig:
 
         config = cls(
             # NLSQ Workflow Settings
-            workflow=config_dict.get("workflow", "auto"),
-            goal=config_dict.get("goal", "quality"),
+            workflow=safe_str(config_dict.get("workflow"), "auto"),
+            goal=safe_str(config_dict.get("goal"), "quality"),
             # Loss function
-            loss=config_dict.get("loss", "soft_l1"),
+            loss=safe_str(config_dict.get("loss"), "soft_l1"),
             trust_region_scale=safe_float(config_dict.get("trust_region_scale"), 1.0),
             # Convergence
             max_iterations=safe_int(config_dict.get("max_iterations"), 1000),
@@ -475,22 +546,24 @@ class NLSQConfig:
             # Diagnostics
             enable_diagnostics=diagnostics_flag(diagnostics, True),
             # Streaming
-            enable_streaming=streaming.get("enable", True),
+            enable_streaming=_flag(streaming, "enable", True),
             streaming_chunk_size=safe_int(streaming.get("chunk_size"), 50000),
             # Stratified
-            enable_stratified=stratified.get("enable", True),
+            enable_stratified=_flag(stratified, "enable", True),
             target_chunk_size=safe_positive_int(stratified.get("target_chunk_size"), 100000),
             # Recovery
-            enable_recovery=recovery.get("enable", True),
+            enable_recovery=_flag(recovery, "enable", True),
             max_recovery_attempts=safe_int(recovery.get("max_attempts"), 3),
             # Progress and logging
-            enable_progress_bar=progress.get("enable", True),
+            enable_progress_bar=_flag(progress, "enable", True),
             verbose=safe_int(progress.get("verbose"), 1),
             log_iteration_interval=safe_int(progress.get("log_interval"), 10),
             # Hybrid streaming
-            enable_hybrid_streaming=hybrid_streaming.get("enable", True),
-            hybrid_normalize=hybrid_streaming.get("normalize", True),
-            hybrid_normalization_strategy=hybrid_streaming.get("normalization_strategy", "auto"),
+            enable_hybrid_streaming=_flag(hybrid_streaming, "enable", True),
+            hybrid_normalize=_flag(hybrid_streaming, "normalize", True),
+            hybrid_normalization_strategy=safe_str(
+                hybrid_streaming.get("normalization_strategy"), "auto"
+            ),
             hybrid_warmup_iterations=safe_int(hybrid_streaming.get("warmup_iterations"), 200),
             hybrid_max_warmup_iterations=safe_int(
                 hybrid_streaming.get("max_warmup_iterations"), 500
@@ -509,43 +582,45 @@ class NLSQConfig:
             hybrid_regularization_factor=safe_float(
                 hybrid_streaming.get("regularization_factor"), 1e-10
             ),
-            hybrid_enable_checkpoints=hybrid_streaming.get("enable_checkpoints", True),
+            hybrid_enable_checkpoints=_flag(hybrid_streaming, "enable_checkpoints", True),
             hybrid_checkpoint_frequency=safe_int(hybrid_streaming.get("checkpoint_frequency"), 100),
-            hybrid_validate_numerics=hybrid_streaming.get("validate_numerics", True),
+            hybrid_validate_numerics=_flag(hybrid_streaming, "validate_numerics", True),
             # 4-Layer Defense Strategy
             # Layer 1: Warm Start Detection
-            hybrid_enable_warm_start_detection=hybrid_streaming.get(
-                "enable_warm_start_detection", True
+            hybrid_enable_warm_start_detection=_flag(
+                hybrid_streaming, "enable_warm_start_detection", True
             ),
             hybrid_warm_start_threshold=safe_float(
                 hybrid_streaming.get("warm_start_threshold"), 0.01
             ),
             # Layer 2: Adaptive Learning Rate
-            hybrid_enable_adaptive_warmup_lr=hybrid_streaming.get(
-                "enable_adaptive_warmup_lr", True
+            hybrid_enable_adaptive_warmup_lr=_flag(
+                hybrid_streaming, "enable_adaptive_warmup_lr", True
             ),
             hybrid_warmup_lr_refinement=safe_float(
                 hybrid_streaming.get("warmup_lr_refinement"), 1e-6
             ),
             hybrid_warmup_lr_careful=safe_float(hybrid_streaming.get("warmup_lr_careful"), 1e-5),
             # Layer 3: Cost-Increase Guard
-            hybrid_enable_cost_guard=hybrid_streaming.get("enable_cost_guard", True),
+            hybrid_enable_cost_guard=_flag(hybrid_streaming, "enable_cost_guard", True),
             hybrid_cost_increase_tolerance=safe_float(
                 hybrid_streaming.get("cost_increase_tolerance"), 0.05
             ),
             # Layer 4: Step Clipping
-            hybrid_enable_step_clipping=hybrid_streaming.get("enable_step_clipping", True),
+            hybrid_enable_step_clipping=_flag(hybrid_streaming, "enable_step_clipping", True),
             hybrid_max_warmup_step_size=safe_float(
                 hybrid_streaming.get("max_warmup_step_size"), 0.1
             ),
             # Multi-start
             # NOTE: No subsampling - numerical precision takes priority
-            enable_multi_start=multi_start.get("enable", False),
+            enable_multi_start=_flag(multi_start, "enable", False),
             multi_start_n_starts=safe_int(multi_start.get("n_starts"), 10),
             multi_start_seed=safe_int(multi_start.get("seed"), 42),
-            multi_start_sampling_strategy=multi_start.get("sampling_strategy", "latin_hypercube"),
+            multi_start_sampling_strategy=safe_str(
+                multi_start.get("sampling_strategy"), "latin_hypercube"
+            ),
             multi_start_n_workers=safe_int(multi_start.get("n_workers"), 0),
-            multi_start_use_screening=multi_start.get("use_screening", True),
+            multi_start_use_screening=_flag(multi_start, "use_screening", True),
             multi_start_screen_keep_fraction=safe_float(
                 multi_start.get("screen_keep_fraction"), 0.5
             ),
@@ -556,14 +631,14 @@ class NLSQConfig:
             ),
             # Anti-Degeneracy Defense System
             # Layer 1: Per-Angle Reparameterization (scaling mode)
-            per_angle_mode=anti_degeneracy.get("per_angle_mode", "auto"),
+            per_angle_mode=safe_str(anti_degeneracy.get("per_angle_mode"), "auto"),
             constant_scaling_threshold=safe_int(
                 anti_degeneracy.get("constant_scaling_threshold"),
                 DEFAULT_CONSTANT_SCALING_THRESHOLD,
             ),
-            execute_layers=anti_degeneracy.get("execute_layers", False),
+            execute_layers=_flag(anti_degeneracy, "execute_layers", False),
             # Layer 2: Hierarchical Optimization
-            enable_hierarchical=hierarchical.get("enable", True),
+            enable_hierarchical=_flag(hierarchical, "enable", True),
             hierarchical_max_outer_iterations=safe_int(hierarchical.get("max_outer_iterations"), 5),
             hierarchical_outer_tolerance=safe_float(hierarchical.get("outer_tolerance"), 1e-6),
             hierarchical_physical_max_iterations=safe_int(
@@ -573,61 +648,63 @@ class NLSQConfig:
                 hierarchical.get("per_angle_max_iterations"), 50
             ),
             # Layer 3: Adaptive Relative Regularization
-            regularization_mode=regularization.get("mode", "relative"),
+            regularization_mode=safe_str(regularization.get("mode"), "relative"),
             group_variance_lambda=safe_float(regularization.get("lambda"), 1.0),
             regularization_target_cv=safe_float(regularization.get("target_cv"), 0.10),
             regularization_target_contribution=safe_float(
                 regularization.get("target_contribution"), 0.10
             ),
             regularization_max_cv=safe_float(regularization.get("max_cv"), 0.20),
-            regularization_auto_tune_lambda=regularization.get("auto_tune_lambda", True),
+            regularization_auto_tune_lambda=_flag(regularization, "auto_tune_lambda", True),
             # Layer 4: Gradient Collapse Detection
-            enable_gradient_monitoring=gradient_monitoring.get("enable", True),
+            enable_gradient_monitoring=_flag(gradient_monitoring, "enable", True),
             gradient_ratio_threshold=safe_float(gradient_monitoring.get("ratio_threshold"), 0.01),
             gradient_consecutive_triggers=safe_int(
                 gradient_monitoring.get("consecutive_triggers"), 5
             ),
-            gradient_collapse_response=gradient_monitoring.get("response", "hierarchical"),
+            gradient_collapse_response=safe_str(
+                gradient_monitoring.get("response"), "hierarchical"
+            ),
             # CMA-ES Global Optimization
-            enable_cmaes=cmaes.get("enable", False),
-            cmaes_preset=cmaes.get("preset", "cmaes"),
-            cmaes_max_generations=cmaes.get("max_generations"),  # None = adaptive
-            cmaes_popsize=cmaes.get("popsize"),  # None = auto
-            cmaes_seed=cmaes.get("seed"),  # None = nondeterministic (default)
+            enable_cmaes=_flag(cmaes, "enable", False),
+            cmaes_preset=safe_str(cmaes.get("preset"), "cmaes"),
+            cmaes_max_generations=safe_int_or_none(cmaes.get("max_generations")),  # None = adaptive
+            cmaes_popsize=safe_int_or_none(cmaes.get("popsize")),  # None = auto
+            cmaes_seed=safe_int_or_none(cmaes.get("seed")),  # None = nondeterministic (default)
             cmaes_sigma=safe_float(cmaes.get("sigma"), 0.5),
             cmaes_sigma_warmstart=safe_float(cmaes.get("sigma_warmstart"), 0.05),
-            cmaes_warmstart_auto_skip=cmaes.get("warmstart_auto_skip", True),
+            cmaes_warmstart_auto_skip=_flag(cmaes, "warmstart_auto_skip", True),
             cmaes_warmstart_skip_threshold=safe_float(cmaes.get("warmstart_skip_threshold"), 5.0),
             cmaes_tol_fun=safe_float(cmaes.get("tol_fun"), 1e-8),
             cmaes_tol_x=safe_float(cmaes.get("tol_x"), 1e-8),
-            cmaes_restart_strategy=cmaes.get("restart_strategy", "bipop"),
+            cmaes_restart_strategy=safe_str(cmaes.get("restart_strategy"), "bipop"),
             cmaes_max_restarts=safe_int(cmaes.get("max_restarts"), 9),
             cmaes_n_seeds=safe_int(cmaes.get("n_seeds"), 1),
-            cmaes_population_batch_size=cmaes.get("population_batch_size"),
-            cmaes_data_chunk_size=cmaes.get("data_chunk_size"),
-            cmaes_refine_with_nlsq=cmaes.get("refine_with_nlsq", True),
-            cmaes_auto_select=cmaes.get("auto_select", True),
+            cmaes_population_batch_size=safe_int_or_none(cmaes.get("population_batch_size")),
+            cmaes_data_chunk_size=safe_int_or_none(cmaes.get("data_chunk_size")),
+            cmaes_refine_with_nlsq=_flag(cmaes, "refine_with_nlsq", True),
+            cmaes_auto_select=_flag(cmaes, "auto_select", True),
             cmaes_scale_threshold=safe_float(cmaes.get("scale_threshold"), 1000.0),
             cmaes_memory_limit_gb=safe_float(cmaes.get("memory_limit_gb"), 8.0),
             # Post-CMA-ES NLSQ TRF refinement settings
-            cmaes_refinement_workflow=cmaes.get("refinement_workflow", "auto"),
+            cmaes_refinement_workflow=safe_str(cmaes.get("refinement_workflow"), "auto"),
             cmaes_refinement_ftol=safe_float(cmaes.get("refinement_ftol"), 1e-10),
             cmaes_refinement_xtol=safe_float(cmaes.get("refinement_xtol"), 1e-10),
             cmaes_refinement_gtol=safe_float(cmaes.get("refinement_gtol"), 1e-10),
             cmaes_refinement_max_nfev=safe_int(cmaes.get("refinement_max_nfev"), 500),
-            cmaes_refinement_loss=cmaes.get("refinement_loss", "linear"),
+            cmaes_refinement_loss=safe_str(cmaes.get("refinement_loss"), "linear"),
             # CMA-ES Parameter Normalization
-            cmaes_normalize=cmaes.get("normalize", True),
+            cmaes_normalize=_flag(cmaes, "normalize", True),
             cmaes_normalization_epsilon=safe_float(cmaes.get("normalization_epsilon"), 1e-12),
             # Fit Quality Validation
-            enable_quality_validation=quality_validation.get("enable", True),
+            enable_quality_validation=_flag(quality_validation, "enable", True),
             quality_reduced_chi_squared_threshold=safe_float(
                 quality_validation.get("reduced_chi_squared_threshold"), 10.0
             ),
-            quality_warn_on_max_restarts=quality_validation.get("warn_on_max_restarts", True),
-            quality_warn_on_bounds_hit=quality_validation.get("warn_on_bounds_hit", True),
-            quality_warn_on_convergence_failure=quality_validation.get(
-                "warn_on_convergence_failure", True
+            quality_warn_on_max_restarts=_flag(quality_validation, "warn_on_max_restarts", True),
+            quality_warn_on_bounds_hit=_flag(quality_validation, "warn_on_bounds_hit", True),
+            quality_warn_on_convergence_failure=_flag(
+                quality_validation, "warn_on_convergence_failure", True
             ),
             quality_bounds_tolerance=safe_float(quality_validation.get("bounds_tolerance"), 1e-9),
         )

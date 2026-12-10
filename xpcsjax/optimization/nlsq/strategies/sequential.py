@@ -990,11 +990,12 @@ def optimize_per_angle_sequential(
     # Re-normalize optimizer kwargs for the reduced (free) parameter count
     has_fixed = np.any(~free_mask)
     if has_fixed:
-        # A full-length numeric x_scale must be cut to the free parameters first;
-        # re-validating it against the free count would drop it with a warning.
-        _xs = optimizer_kwargs.get("x_scale")
-        if isinstance(_xs, np.ndarray) and _xs.shape == free_mask.shape:
-            optimizer_kwargs = {**optimizer_kwargs, "x_scale": _xs[free_mask]}
+        # Full-length per-parameter arrays (x_scale, diff_step, f_scale) must be cut to the free
+        # parameters first; re-validating them against the free count would drop them.
+        for _key in ("x_scale", "diff_step", "f_scale"):
+            _arr = optimizer_kwargs.get(_key)
+            if isinstance(_arr, np.ndarray) and _arr.shape == free_mask.shape:
+                optimizer_kwargs = {**optimizer_kwargs, _key: _arr[free_mask]}
         optimizer_kwargs = _normalize_least_squares_kwargs(
             optimizer_kwargs,
             n_params=len(free_params),

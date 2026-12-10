@@ -71,7 +71,10 @@ def _effective_param_count_for_ooc(
         return n_physical
     # Explicit "averaged" is a first-class token equivalent to resolved-auto-
     # averaged (mirrors anti_degeneracy_controller / hybrid_streaming).
-    if per_angle_mode in ("auto", "averaged") and n_phi >= threshold and n_params == n_physical + 2:
+    # Explicit "averaged" is not threshold-gated (only "auto" resolves via the threshold).
+    if n_params == n_physical + 2 and (
+        per_angle_mode == "averaged" or (per_angle_mode == "auto" and n_phi >= threshold)
+    ):
         return 2 * n_phi + n_physical
 
     return n_params
@@ -705,7 +708,15 @@ def fit_with_out_of_core_accumulation(
                 # Clip
                 if bounds is not None:
                     lower, upper = bounds
-                    params_new = jnp.clip(params_new, jnp.asarray(lower), jnp.asarray(upper))
+                    clipped = jnp.clip(params_new, jnp.asarray(lower), jnp.asarray(upper))
+                    if free_idx is None:
+                        params_new = clipped
+                    else:
+                        # Pinned slots keep their configured value even outside bounds.
+                        free_mask = (
+                            jnp.zeros(n_params, dtype=bool).at[jnp.asarray(free_idx)].set(True)
+                        )
+                        params_new = jnp.where(free_mask, clipped, params_new)
 
                 # Evaluate New Cost
                 try:

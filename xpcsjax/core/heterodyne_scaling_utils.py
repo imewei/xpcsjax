@@ -483,6 +483,11 @@ def estimate_per_angle_scaling(
     t1_arr = np.asarray(t1)
     t2_arr = np.asarray(t2)
     phi_idx = np.asarray(phi_indices).astype(np.intp)
+    if phi_idx.size and (int(phi_idx.min()) < 0 or int(phi_idx.max()) >= n_phi):
+        raise ValueError(
+            f"phi_indices must lie in [0, n_phi={n_phi}); "
+            f"got min={int(phi_idx.min())}, max={int(phi_idx.max())}"
+        )
 
     delta_t = np.abs(t1_arr - t2_arr)
 
@@ -698,7 +703,8 @@ def estimate_per_angle_scaling_from_quantile(
     ------
     ValueError
         - If ``n_phi <= 0``.
-        - If ``phi_indices`` contains a value ``>= n_phi`` (out-of-range).
+        - If ``phi_indices`` contains a negative value or a value ``>= n_phi``
+          (out-of-range).
         - If any phi index in ``[0, n_phi)`` has no samples in
           ``phi_indices`` (an angle is missing from the pooled data).
         - If any phi index has fewer than 100 finite samples — below the
@@ -715,6 +721,8 @@ def estimate_per_angle_scaling_from_quantile(
     phi_flat = np.asarray(phi_indices).ravel().astype(np.intp)
     if phi_flat.size == 0:
         raise ValueError("phi_indices is empty; expected at least one phi index")
+    if int(phi_flat.min()) < 0:
+        raise ValueError(f"phi_indices contains negative values; min index = {int(phi_flat.min())}")
     if int(phi_flat.max()) >= n_phi:
         raise ValueError(
             f"phi_indices contains values >= n_phi={n_phi}; max index = {int(phi_flat.max())}"

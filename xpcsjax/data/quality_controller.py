@@ -57,6 +57,10 @@ def _writable(arr: np.ndarray) -> np.ndarray:
     return arr if arr.flags.writeable else arr.copy()
 
 
+# Message prefixes of the issues _basic_data_quality_checks emits (re-emitted on revalidation).
+_BASIC_CHECK_ISSUE_PREFIXES = ("Unusual correlation values", "Poor matrix symmetry")
+
+
 class QualityControlStage(Enum):
     """Quality control stage enumeration."""
 
@@ -192,6 +196,32 @@ class QualityControlResult:
         }
 
 
+_AUTO_REPAIR_LEVELS = ("disabled", "conservative", "aggressive")
+_AUTO_REPAIR_OFF_ALIASES = ("off", "false", "no", "none")
+
+
+def _normalize_auto_repair(value: Any) -> str:
+    """Map the YAML spellings of ``auto_repair`` onto the three known levels.
+
+    An unquoted ``false``/``off`` parses to a bool and ``null`` to ``None``; all mean "off".
+    ``true`` means the default ``conservative``. An unknown string warns and keeps the default.
+    """
+    if value is False or value is None:
+        return "disabled"
+    if value is True:
+        return "conservative"
+    level = str(value).strip().lower()
+    if level in _AUTO_REPAIR_OFF_ALIASES:
+        return "disabled"
+    if level not in _AUTO_REPAIR_LEVELS:
+        logger.warning(
+            f"Unknown quality_control.auto_repair {value!r}; "
+            f"expected one of {_AUTO_REPAIR_LEVELS}. Using 'conservative'."
+        )
+        return "conservative"
+    return level
+
+
 @dataclass
 class QualityControlConfig:
     """Configuration for quality control system."""
@@ -243,49 +273,44 @@ class QualityControlConfig:
         QualityControlConfig
             Populated configuration, falling back to defaults for absent keys.
         """
+        # Local import: the optimization package imports back into ``xpcsjax.data``.
+        from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool, safe_float
+
         quality_config = dict_section(config, "quality_control")
         reporting = dict_section(quality_config, "reporting")  # null/non-mapping reads as absent
 
+        def _flag(key: str, default: bool) -> bool:
+            return safe_bool(quality_config.get(key), default)
+
+        def _threshold(key: str, default: float) -> float:
+            return safe_float(quality_config.get(key), default)
+
         return cls(
-            enabled=quality_config.get("enabled", True),
+            enabled=_flag("enabled", True),
             validation_level=quality_config.get("validation_level", "standard"),
-            auto_repair=quality_config.get("auto_repair", "conservative"),
-            pass_threshold=quality_config.get("pass_threshold", 50.0),
-            warn_threshold=quality_config.get("warn_threshold", 70.0),
-            excellent_threshold=quality_config.get("excellent_threshold", 85.0),
-            enable_raw_validation=quality_config.get("enable_raw_validation", True),
-            enable_filtering_validation=quality_config.get(
-                "enable_filtering_validation",
-                True,
+            auto_repair=_normalize_auto_repair(quality_config.get("auto_repair", "conservative")),
+            pass_threshold=_threshold("pass_threshold", 50.0),
+            warn_threshold=_threshold("warn_threshold", 70.0),
+            excellent_threshold=_threshold("excellent_threshold", 85.0),
+            enable_raw_validation=_flag("enable_raw_validation", True),
+            enable_filtering_validation=_flag("enable_filtering_validation", True),
+            enable_preprocessing_validation=_flag("enable_preprocessing_validation", True),
+            enable_final_validation=_flag("enable_final_validation", True),
+            repair_nan_values=_flag("repair_nan_values", False),
+            repair_infinite_values=_flag("repair_infinite_values", False),
+            repair_negative_correlations=_flag("repair_negative_correlations", False),
+            repair_format_inconsistencies=_flag("repair_format_inconsistencies", True),
+            cache_validation_results=_flag("cache_validation_results", True),
+            incremental_validation=_flag("incremental_validation", True),
+            parallel_validation=_flag("parallel_validation", False),
+            generate_reports=safe_bool(
+                reporting.get("generate_reports", quality_config.get("generate_reports")), True
             ),
-            enable_preprocessing_validation=quality_config.get(
-                "enable_preprocessing_validation",
-                True,
-            ),
-            enable_final_validation=quality_config.get("enable_final_validation", True),
-            repair_nan_values=quality_config.get("repair_nan_values", False),
-            repair_infinite_values=quality_config.get("repair_infinite_values", False),
-            repair_negative_correlations=quality_config.get(
-                "repair_negative_correlations",
+            export_detailed_reports=safe_bool(
+                reporting.get(
+                    "export_detailed_reports", quality_config.get("export_detailed_reports")
+                ),
                 False,
-            ),
-            repair_format_inconsistencies=quality_config.get(
-                "repair_format_inconsistencies",
-                True,
-            ),
-            cache_validation_results=quality_config.get(
-                "cache_validation_results",
-                True,
-            ),
-            incremental_validation=quality_config.get("incremental_validation", True),
-            parallel_validation=quality_config.get("parallel_validation", False),
-            generate_reports=reporting.get(
-                "generate_reports",
-                quality_config.get("generate_reports", True),
-            ),
-            export_detailed_reports=reporting.get(
-                "export_detailed_reports",
-                quality_config.get("export_detailed_reports", False),
             ),
         )
 
@@ -1455,6 +1480,12 @@ class DataQualityController:
         """
         logger.debug("Re-validating data after auto-repair")
 
+        # The re-check re-emits its own issues; drop the earlier copies first so
+        # they are neither doubled (extra score penalty) nor left stale.
+        result.issues = [
+            i for i in result.issues if not i.message.startswith(_BASIC_CHECK_ISSUE_PREFIXES)
+        ]
+
         # Update metrics after repair
         self._basic_data_quality_checks(data, result)
 
@@ -1488,7 +1519,7 @@ class DataQualityController:
             ``True`` if the issue appears to have been repaired.
         """
         issue_keywords = {
-            "non-finite": ["NaN", "infinite"],
+            "non-finite": ["NaN", "infinite", "non-finite"],
             "negative": ["negative"],
             "scaling": ["rescaling", "scaling"],
         }
@@ -1629,7 +1660,8 @@ class DataQualityController:
                 if arr.dtype == object:
                     raise TypeError
                 digest.update(f"{arr.dtype.str}{arr.shape}".encode())
-                digest.update(np.ascontiguousarray(arr).tobytes())
+                # uint8 view: hashlib reads the buffer without the .tobytes() copy.
+                digest.update(np.ascontiguousarray(arr).reshape(-1).view(np.uint8))
             except (AttributeError, TypeError, ValueError):
                 digest.update(repr(value)[:200].encode())
         context: list[Any] = [self._prefilter_matrix_count]

@@ -475,7 +475,7 @@ def _interpolation_correction_numpy(
         if 0 < i < size - 1:
             # Use neighboring off-diagonal values (upper off-diagonal only,
             # matching homodyne reference implementation).
-            y_points = [c2_mat[i - 1, i], c2_mat[i + 1, i]]
+            y_points = [c2_mat[i - 1, i], c2_mat[i, i + 1]]
 
             if interp_method == "linear":
                 c2_corrected[i, i] = np.nanmean(y_points)

@@ -1052,6 +1052,12 @@ def plot_residual_map(
         _MAX_RESIDUAL_SCATTER_POINTS = 50_000
         if fitted_flat.size > _MAX_RESIDUAL_SCATTER_POINTS:
             rng = np.random.default_rng(42)
+            logger.info(
+                "Residuals-vs-fitted scatter subsampled to %d of %d points (seed 42; "
+                "display only, histogram/diagonal/stats use all points)",
+                _MAX_RESIDUAL_SCATTER_POINTS,
+                fitted_flat.size,
+            )
             idx = rng.choice(fitted_flat.size, size=_MAX_RESIDUAL_SCATTER_POINTS, replace=False)
             fitted_flat = fitted_flat[idx]
             residuals_flat = residuals_flat[idx]
@@ -1327,7 +1333,7 @@ def _save_fit_artifacts(
 ) -> None:
     """Serialize fitted artifacts: NPZ (numerical) + JSON (metadata + strings).
 
-    LZMA OSError/MemoryError automatically falls back to DEFLATE-9 with a
+    LZMA OSError/MemoryError/RuntimeError (codec unavailable) automatically falls back to DEFLATE-9 with a
     logged warning. JSON is written atomically (tmp + rename) to mirror the
     NPZ guarantee that mid-write failures leave no stale files.
     """
@@ -1357,7 +1363,8 @@ def _save_fit_artifacts(
 
     try:
         _write_npz_compressed(npz_path, arrays, compression=compression)
-    except (OSError, MemoryError) as e:
+    except (OSError, MemoryError, RuntimeError) as e:
+        # RuntimeError: zipfile's error when the interpreter lacks the lzma module.
         if compression == "lzma":
             logger.warning("LZMA compression failed (%s); falling back to DEFLATE-9", e)
             _write_npz_compressed(npz_path, arrays, compression="deflate")
@@ -1501,7 +1508,11 @@ def _render_angles(
     if parallel and n_phi > 1:
         try:
             ctx = multiprocessing.get_context("spawn")
-            n_workers = min(multiprocessing.cpu_count(), n_phi)
+            try:  # honour taskset/SLURM/cgroup affinity; absent on macOS/Windows
+                n_cpus = len(os.sched_getaffinity(0))
+            except (AttributeError, OSError):
+                n_cpus = multiprocessing.cpu_count()
+            n_workers = max(1, min(n_cpus, n_phi))
             args_list = [args_for(i) for i in valid]
             timeout_s = (60 * n_phi / max(n_workers, 1)) + 120
             with ctx.Pool(processes=n_workers) as pool:

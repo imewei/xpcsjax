@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from xpcsjax.config.types import dict_section
 from xpcsjax.data.angle_filtering import (
     angle_mask_in_range,
     normalize_angle_to_symmetric_range,
@@ -69,24 +70,30 @@ class PhiAngleFilter:
     def _parse_config(self) -> None:
         """Parse configuration settings for angle filtering."""
         # Get angle filtering configuration
-        angle_config = self.config.get("optimization_config", {}).get(
-            "angle_filtering",
-            {},
+        angle_config = dict_section(
+            dict_section(self.config, "optimization_config"), "angle_filtering"
         )
 
         # Extract target ranges
         config_ranges = angle_config.get("target_ranges", [])
         if config_ranges:
+            # An explicit null bound reads as absent, like a missing key.
             self.target_ranges = [
-                (float(r.get("min_angle", -10.0)), float(r.get("max_angle", 10.0)))
+                (
+                    float(-10.0 if r.get("min_angle") is None else r["min_angle"]),
+                    float(10.0 if r.get("max_angle") is None else r["max_angle"]),
+                )
                 for r in config_ranges
             ]
         else:
-            self.target_ranges = self.DEFAULT_TARGET_RANGES
+            self.target_ranges = list(self.DEFAULT_TARGET_RANGES)
 
         # Extract fallback behavior
-        self.fallback_enabled = angle_config.get("fallback_to_all_angles", True)
-        self.filtering_enabled = angle_config.get("enabled", True)
+        # An explicit YAML null reads as absent, like a missing key.
+        fallback = angle_config.get("fallback_to_all_angles")
+        enabled = angle_config.get("enabled")
+        self.fallback_enabled = True if fallback is None else fallback
+        self.filtering_enabled = True if enabled is None else enabled
 
         logger.debug(
             f"Initialized PhiAngleFilter with target_ranges: {self.target_ranges}",
@@ -260,7 +267,7 @@ class PhiAngleFilter:
                 if phi_angles_array.size > 0
                 else float("nan"),
             },
-            "target_ranges": self.target_ranges,
+            "target_ranges": list(self.target_ranges),
             "angles_per_range": [],
         }
 

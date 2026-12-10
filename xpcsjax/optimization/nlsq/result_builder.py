@@ -41,6 +41,23 @@ class QualityMetrics:
     n_at_bounds: int = 0
 
 
+def _iteration_count(info: dict[str, Any]) -> int:
+    """Return ``info['nit']`` (else ``info['iterations']``) as int; None/NaN/garbage give 0."""
+    value = info.get("nit")
+    if value is None:
+        value = info.get("iterations")
+    try:
+        return int(value) if value is not None and np.isfinite(value) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _reduced_chi_squared(chi_squared: float, n_data: int, n_params: int) -> float:
+    """Return chi^2 / dof, or NaN ("unknown") when no data DOF is left."""
+    dof = n_data - n_params
+    return chi_squared / dof if dof > 0 else float("nan")
+
+
 def compute_quality_metrics(
     residuals: np.ndarray,
     n_data: int,
@@ -67,8 +84,7 @@ def compute_quality_metrics(
         count of parameters at bounds.
     """
     chi_squared = float(np.sum(residuals**2))
-    dof = max(n_data - n_params, 1)  # Avoid division by zero
-    reduced_chi_squared = chi_squared / dof
+    reduced_chi_squared = _reduced_chi_squared(chi_squared, n_data, n_params)
 
     # Count parameters at bounds
     n_at_bounds = 0
@@ -76,7 +92,9 @@ def compute_quality_metrics(
         n_at_bounds = sum(1 for s in parameter_status if s in ("at_lower_bound", "at_upper_bound"))
 
     # Determine quality flag
-    if reduced_chi_squared < 2.0 and n_at_bounds == 0:
+    if not np.isfinite(reduced_chi_squared):
+        quality_flag = "unknown"
+    elif reduced_chi_squared < 2.0 and n_at_bounds == 0:
         quality_flag = "good"
     elif reduced_chi_squared < 5.0 and n_at_bounds <= 2:
         quality_flag = "marginal"
@@ -181,6 +199,11 @@ def normalize_nlsq_result(
             "best_loss": result.get("best_loss", None),
             "final_epoch": result.get("final_epoch", None),
         }
+        # A CurveFitResult is a dict subclass: keep its solver keys, otherwise the
+        # objective is lost and downstream chi^2 would read as a perfect fit.
+        for key in ("fun", "cost", "nfev", "nit", "njev", "status", "optimality", "jac"):
+            if key in result:
+                info[key] = result[key]
         if logger:
             logger.debug(f"Normalized dict result (strategy: {strategy_name})")
         return popt, pcov, info
@@ -190,6 +213,9 @@ def normalize_nlsq_result(
         if len(result) == 2:
             popt, pcov = result
             info = {}
+            if pcov is None:  # missing covariance is UNKNOWN (all-NaN + flag)
+                pcov = np.full((len(popt), len(popt)), np.nan)
+                info["covariance_is_placeholder"] = True
             if logger:
                 logger.debug(f"Normalized (popt, pcov) tuple (strategy: {strategy_name})")
         elif len(result) == 3:
@@ -198,6 +224,9 @@ def normalize_nlsq_result(
                 if logger:
                     logger.warning(f"Info object is not a dict: {type(info)}. Converting to dict.")
                 info = {"raw_info": info}
+            if pcov is None:  # missing covariance is UNKNOWN (all-NaN + flag)
+                pcov = np.full((len(popt), len(popt)), np.nan)
+                info["covariance_is_placeholder"] = True
             if logger:
                 logger.debug(f"Normalized (popt, pcov, info) tuple (strategy: {strategy_name})")
         else:
@@ -226,7 +255,20 @@ def normalize_nlsq_result(
             pcov = np.asarray(pcov_raw)
 
         info = {}
-        for attr in ["message", "success", "nfev", "njev", "fun", "jac", "optimality"]:
+        if pcov_raw is None:  # missing covariance is UNKNOWN (all-NaN + flag)
+            info["covariance_is_placeholder"] = True
+        for attr in (
+            "message",
+            "success",
+            "nfev",
+            "nit",
+            "njev",
+            "fun",
+            "cost",
+            "status",
+            "jac",
+            "optimality",
+        ):
             if hasattr(result, attr):
                 info[attr] = getattr(result, attr)
 
@@ -272,7 +314,9 @@ def determine_convergence_status(
             return "converged"
         # Check for max iterations
         message = str(info.get("message", "")).lower()
-        if "max" in message and ("iter" in message or "fev" in message):
+        if "max" in message and (
+            "iter" in message or "fev" in message or "function eval" in message
+        ):
             return "max_iter"
         return "failed"
 
@@ -347,7 +391,7 @@ class ResultBuilder:
         float
             ``sum(residuals**2)`` when ``"fun"`` is an array; ``2*cost`` when
             ``"fun"`` is a bare scalar (legacy convention); ``2*info["cost"]``
-            (default 0.0) when ``"fun"`` is absent.
+            when ``"fun"`` is absent; NaN when neither is present.
         """
         fun = self.info.get("fun")
         if fun is not None and np.ndim(fun) > 0:
@@ -357,7 +401,9 @@ class ResultBuilder:
         elif fun is not None:
             # Bare scalar cost (0.5 * RSS) -> chi^2 = 2 * cost.
             return float(fun) * 2.0
-        return float(self.info.get("cost", 0.0)) * 2.0
+        cost = self.info.get("cost")
+        # Neither "fun" nor "cost": the objective is unknown, not a perfect fit.
+        return float("nan") if cost is None else float(cost) * 2.0
 
     def with_stratification_diagnostics(self, diags: Any) -> ResultBuilder:
         """Set stratification diagnostics."""
@@ -423,12 +469,14 @@ class ResultBuilder:
                 # cost convention) → chi^2 = 2*cost.
                 # NOTE: OOC and hierarchical paths use different keys
                 # ("chi_squared", "final_cost") and don't set "fun", so this
-                # defaults to 0.0 for those callers (acceptable — they supply
+                # yields NaN for those callers (acceptable — they supply
                 # residual_fn and hit the primary path above).
                 chi_sq_fallback = self._chi_squared_from_info()
                 quality = QualityMetrics(
                     chi_squared=chi_sq_fallback,
-                    reduced_chi_squared=chi_sq_fallback / max(self.n_data - n_params, 1),
+                    reduced_chi_squared=_reduced_chi_squared(
+                        chi_sq_fallback, self.n_data, n_params
+                    ),
                     quality_flag="unknown",
                 )
         else:
@@ -437,7 +485,7 @@ class ResultBuilder:
             chi_sq = self._chi_squared_from_info()
             quality = QualityMetrics(
                 chi_squared=chi_sq,
-                reduced_chi_squared=chi_sq / max(self.n_data - n_params, 1),
+                reduced_chi_squared=_reduced_chi_squared(chi_sq, self.n_data, n_params),
                 quality_flag="unknown",
             )
 
@@ -460,7 +508,7 @@ class ResultBuilder:
             # (heterodyne_result_builder/wrapper use "nit"). Do NOT fall back to
             # "nfev" — for a trust-region solve nfev >> nit and the field documents
             # "Number of optimizer iterations".
-            "iterations": int(self.info.get("nit", self.info.get("iterations", 0))),
+            "iterations": _iteration_count(self.info),
             "execution_time": execution_time,
             "device_info": {"type": "cpu", "name": "CPU"},
             "recovery_actions": self.recovery_actions,

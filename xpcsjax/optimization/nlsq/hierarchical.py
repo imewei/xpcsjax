@@ -48,7 +48,7 @@ import time
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
@@ -126,16 +126,22 @@ class HierarchicalConfig:
     @classmethod
     def from_dict(cls, config_dict: dict) -> HierarchicalConfig:
         """Create config from dictionary with safe type conversion."""
+
+        def _get(key: str, default: Any) -> Any:
+            # An explicit YAML null means "unset" (same as the controller's _or_default).
+            value = config_dict.get(key)
+            return default if value is None else value
+
         return cls(
-            enable=bool(config_dict.get("enable", True)),
+            enable=bool(_get("enable", True)),
             max_outer_iterations=safe_int(config_dict.get("max_outer_iterations"), 5),
             outer_tolerance=safe_float(config_dict.get("outer_tolerance"), 1e-6),
             physical_max_iterations=safe_int(config_dict.get("physical_max_iterations"), 100),
             physical_ftol=safe_float(config_dict.get("physical_ftol"), 1e-8),
             per_angle_max_iterations=safe_int(config_dict.get("per_angle_max_iterations"), 50),
             per_angle_ftol=safe_float(config_dict.get("per_angle_ftol"), 1e-6),
-            log_stage_transitions=bool(config_dict.get("log_stage_transitions", True)),
-            save_intermediate_results=bool(config_dict.get("save_intermediate_results", False)),
+            log_stage_transitions=bool(_get("log_stage_transitions", True)),
+            save_intermediate_results=bool(_get("save_intermediate_results", False)),
         )
 
 
@@ -428,6 +434,7 @@ class HierarchicalOptimizer:
         logger.info(f"Parameter split: {self.n_per_angle} per-angle + {self.n_physical} physical")
 
         converged = False
+        stage_rejected = False
 
         for outer_iter in range(self.config.max_outer_iterations):
             # Call outer iteration callback if provided (e.g., for shear weight updates)
@@ -452,6 +459,7 @@ class HierarchicalOptimizer:
                     f"Outer iteration {outer_iter + 1}: Stage 1 (physical) produced "
                     "non-finite parameters; keeping previous parameters for this stage"
                 )
+                stage_rejected = True
 
             if self.config.log_stage_transitions:
                 logger.info(
@@ -469,6 +477,7 @@ class HierarchicalOptimizer:
                     f"Outer iteration {outer_iter + 1}: Stage 2 (per-angle) produced "
                     "non-finite parameters; keeping previous parameters for this stage"
                 )
+                stage_rejected = True
 
             if self.config.log_stage_transitions:
                 logger.info(
@@ -490,6 +499,11 @@ class HierarchicalOptimizer:
                     "time": iter_time,
                 }
             )
+
+            # A rejected stage leaves parameters unchanged, which would otherwise
+            # read as zero change == converged. Stages are deterministic, so stop.
+            if stage_rejected:
+                break
 
             # Check convergence
             physical_change = np.linalg.norm(
@@ -539,7 +553,13 @@ class HierarchicalOptimizer:
             n_outer_iterations=len(history),
             history=history,
             total_time=total_time,
-            message="Converged" if converged else "Max iterations reached",
+            message=(
+                "Converged"
+                if converged
+                else "Stage failed: non-finite parameters"
+                if stage_rejected
+                else "Max iterations reached"
+            ),
         )
 
     def _fit_physical_stage(

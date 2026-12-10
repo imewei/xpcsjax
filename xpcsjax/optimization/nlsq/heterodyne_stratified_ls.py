@@ -336,7 +336,8 @@ def build_joint_pointwise_residual(
         )
         resid = jnp.squeeze(model_vals) - y_jax
         if inv_sigma_jax is not None:
-            resid = resid * inv_sigma_jax
+            # Zero masked pixels BEFORE the multiply: NaN/inf data * 0 would be NaN.
+            resid = jnp.where(inv_sigma_jax > 0, resid, 0.0) * inv_sigma_jax
         return resid
 
     init_scaling = np.asarray(init_scaling, dtype=np.float64)
@@ -785,6 +786,9 @@ def fit_heterodyne_stratified_least_squares(
             f"stratification perm length ({len(perm)}) != filtered support length "
             f"({x_data0.shape[0]}); the builder's flat-support ordering changed"
         )
+    # Release the throwaway build (device arrays + jitted closure) before the second
+    # full build and the solve; only the permutation is needed from here on.
+    del _rfn0, x_data0, _y0, _p00, _meta0
     residual_fn, x_data, y_data, p0_full, meta = build_joint_pointwise_residual(
         model=model,
         stratified_data=strat,
@@ -1084,6 +1088,7 @@ def fit_heterodyne_stratified_least_squares(
     _layer_outcome: dict[str, Any] | None = None
     execute_layers_on = bool(getattr(config, "execute_layers", False))
     execute_layers_status = "off"
+    _t_layers = time.perf_counter()
 
     if execute_layers_on and _any_held:
         # L2 assumes the full per-angle layout and L3 penalises per-angle spread; neither is
@@ -1282,6 +1287,8 @@ def fit_heterodyne_stratified_least_squares(
                 )
         else:
             execute_layers_status = "no_layers_configured"
+    # Layer solve time (accepted or rejected) is part of the fit's wall time; 0 when off.
+    _layers_wall = (time.perf_counter() - _t_layers) if execute_layers_on else 0.0
 
     # The baseline adapter covariance is valid only when popt is still the
     # baseline solve. The L3-only row-append branch moves popt, so it invalidates
@@ -1437,7 +1444,7 @@ def fit_heterodyne_stratified_least_squares(
         _eff_message = getattr(fit, "message", None)
         _eff_reason = str(getattr(fit, "convergence_reason", "") or "")
         _eff_fevals = getattr(fit, "n_function_evals", None)
-    _eff_wall = float(fit.wall_time_seconds or 0.0)
+    _eff_wall = float(fit.wall_time_seconds or 0.0) + _layers_wall
 
     # Laminar-parity OPTIMIZATION RESULTS block (reads the effective fit outcome).
     # ``initial_cost`` is omitted (None) to keep the stratified-LS path at ZERO

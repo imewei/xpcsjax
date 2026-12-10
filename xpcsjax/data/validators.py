@@ -14,6 +14,8 @@ import math
 import os
 from typing import Any
 
+from xpcsjax.config.types import dict_section
+
 
 def _is_finite(value: Any) -> bool:
     """Whether ``value`` is a finite real number.
@@ -321,7 +323,7 @@ def validate_by_rules(
     """
     errors: list[str] = []
     rules = rules or VALIDATION_RULES
-    section_config = config.get(section, {})
+    section_config = dict_section(config, section)
 
     for field_path, rule in rules.items():
         # Check if this rule applies to the current section

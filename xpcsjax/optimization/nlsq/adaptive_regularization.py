@@ -25,7 +25,7 @@ Mathematical Formulation::
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import jax.numpy as jnp
 import numpy as np
@@ -83,16 +83,22 @@ class AdaptiveRegularizationConfig:
     @classmethod
     def from_dict(cls, config_dict: dict) -> AdaptiveRegularizationConfig:
         """Create config from dictionary with safe type conversion."""
+
+        def _get(key: str, default: Any) -> Any:
+            # An explicit YAML null means "unset" (same as the controller's _or_default).
+            value = config_dict.get(key)
+            return default if value is None else value
+
         return cls(
-            enable=bool(config_dict.get("enable", True)),
+            enable=bool(_get("enable", True)),
             mode=cast(
                 Literal["absolute", "relative", "auto"],
-                config_dict.get("mode", "relative"),
+                _get("mode", "relative"),
             ),
             lambda_base=safe_float(config_dict.get("lambda"), 1.0),
             target_cv=safe_float(config_dict.get("target_cv"), 0.10),
             target_contribution=safe_float(config_dict.get("target_contribution"), 0.10),
-            auto_tune_lambda=bool(config_dict.get("auto_tune_lambda", True)),
+            auto_tune_lambda=bool(_get("auto_tune_lambda", True)),
             max_cv=safe_float(config_dict.get("max_cv"), 0.20),
             group_indices=config_dict.get("group_indices"),
         )
@@ -343,7 +349,8 @@ class AdaptiveRegularizer:
             # Security: Validate n_group to prevent division by zero
             n_group = end - start
             if n_group < 2:
-                logger.warning(
+                # Always true by construction in averaged mode; debug, not warning.
+                logger.debug(
                     f"Group ({start}, {end}) has fewer than 2 elements, skipping regularization"
                 )
                 continue
@@ -456,6 +463,13 @@ class AdaptiveRegularizer:
                         d_cv_sq = 2 * cv * d_cv
 
                         grad[start + i] = self.lambda_value * d_cv_sq * mse * n_points
+
+                elif abs(mean_val) <= 1e-10 and std_val > 0:
+                    # Forward fallback is cv = std, so the penalty is lambda*var*mse*n_points.
+                    for i, p_i in enumerate(group_params):
+                        grad[start + i] = (
+                            self.lambda_value * 2.0 * (p_i - mean_val) / n_group * mse * n_points
+                        )
 
             else:
                 # Absolute variance gradient

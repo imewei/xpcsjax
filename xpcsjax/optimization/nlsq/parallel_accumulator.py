@@ -641,7 +641,15 @@ class OOCComputePool:
             for chunk_id in range(self._n_chunks)
         ]
         # Returned in chunk order so callers' reductions are reproducible.
-        return _gather_in_submission_order(futures)
+        return self._gather(futures)
+
+    def _gather(self, futures: list[Any]) -> list[Any]:
+        """Gather batch results, remembering a timeout so shutdown can kill the workers."""
+        try:
+            return _gather_in_submission_order(futures)
+        except TimeoutError:
+            self._stalled = True
+            raise
 
     def compute_chi2(self, params: np.ndarray, stride: int = 1) -> float:
         """Dispatch chi2-only computation across workers (no Jacobian).
@@ -663,7 +671,7 @@ class OOCComputePool:
         ]
 
         total_chi2 = 0.0
-        for chi2 in _gather_in_submission_order(futures):
+        for chi2 in self._gather(futures):
             total_chi2 += chi2
 
         if stride > 1 and len(chunk_ids) > 0:
@@ -677,7 +685,16 @@ class OOCComputePool:
         self._shutdown = True
         # wait=False: after an as_completed timeout a stalled worker would
         # otherwise hang the fit here (same hazard the sibling pool documents).
+        stalled = getattr(self, "_stalled", False)
+        # shutdown(wait=False) leaves a hung worker running (and joined at interpreter exit),
+        # so after a batch timeout the workers must be killed explicitly.
+        workers = list((getattr(self._executor, "_processes", None) or {}).values())
         self._executor.shutdown(wait=False, cancel_futures=True)
+        if stalled:
+            if hasattr(self._executor, "kill_workers"):  # Python 3.14+
+                self._executor.kill_workers()
+            for worker in workers:
+                worker.kill()
         logger.info("OOCComputePool shut down")
 
     def __enter__(self) -> OOCComputePool:

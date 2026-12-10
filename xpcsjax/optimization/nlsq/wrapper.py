@@ -264,6 +264,22 @@ def _resolve_recovery_convergence(nlsq_settings: Mapping[str, Any]) -> dict[str,
     return resolved
 
 
+def _resolve_recovery_max_attempts(nlsq_settings: Mapping[str, Any]) -> int | None:
+    """Return ``recovery.max_attempts`` from raw config, or ``None`` when unset or invalid.
+
+    An invalid value (non-numeric, non-finite) is dropped with a warning, never raised.
+    """
+    recovery = nlsq_settings.get("recovery")
+    raw = recovery.get("max_attempts") if isinstance(recovery, Mapping) else None
+    if raw is None:
+        return None
+    try:
+        return int(coerce_finite_float(raw, context="nlsq.recovery.max_attempts"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        _memory_logger.warning("Ignoring invalid nlsq.recovery.max_attempts=%r (%s)", raw, exc)
+        return None
+
+
 def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
     """Read the homodyne L4 gradient-monitoring gate from the config.
 
@@ -951,7 +967,7 @@ class NLSQWrapper(NLSQAdapterBase):
         physical_param_names = self._get_physical_param_names(analysis_mode)
 
         nlsq_settings = self._extract_nlsq_settings(config)
-        loss_name = nlsq_settings.get("loss", "soft_l1")
+        loss_name = nlsq_settings.get("loss") or "soft_l1"
         # Resolve recovery-path solver tolerances from the config so the
         # error-recovery executor honors user ftol/gtol/xtol/max_iterations instead
         # of its hard-coded 1e-6 / 5000 defaults. Keys left unset fall back inside
@@ -959,6 +975,7 @@ class NLSQWrapper(NLSQAdapterBase):
         # byte-identical to before.
         _recovery_convergence = _resolve_recovery_convergence(nlsq_settings)
         self._recovery_convergence = _recovery_convergence
+        self._recovery_max_attempts = _resolve_recovery_max_attempts(nlsq_settings)
         self._recovery_progress = nlsq_settings.get("progress")
         trust_region_scale = safe_float(nlsq_settings.get("trust_region_scale"), 1.0)
         if trust_region_scale <= 0:
@@ -1744,6 +1761,10 @@ class NLSQWrapper(NLSQAdapterBase):
                 _head_free = _hold[0]
                 _head_values = np.where(_head_free, _head_values, _hold[1])
         _hold_head = not bool(_head_free.all())
+        # Full-length labels/bounds for the post-solve diagnostics: popt is restored to full
+        # length before they are paired with it, while the rebinding below strips them.
+        _full_param_labels = param_labels
+        _full_nlsq_bounds = nlsq_bounds
         if resolved_physical is not None and (not resolved_physical.free_mask.all() or _hold_head):
             n_physical = len(resolved_physical.physical_names)
             _phys_free_mask = resolved_physical.free_mask
@@ -2023,7 +2044,7 @@ class NLSQWrapper(NLSQAdapterBase):
             ydata=ydata,
             n_data=n_data,
             start_time=start_time,
-            nlsq_bounds=nlsq_bounds,
+            nlsq_bounds=_full_nlsq_bounds,
             convergence_status=convergence_status,
             recovery_actions=recovery_actions,
             stratification_diagnostics=stratification_diagnostics,
@@ -2033,7 +2054,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 "sample_x": diagnostics_sample_x,
                 "solver_residual_fn": solver_residual_fn,
                 "sample_scaling": sample_scaling,
-                "param_labels": param_labels,
+                "param_labels": _full_param_labels,
                 "l4_extras": _l4_extras,
             },
             logger=logger,
@@ -2463,6 +2484,7 @@ class NLSQWrapper(NLSQAdapterBase):
             convergence=getattr(self, "_recovery_convergence", None),
             progress=getattr(self, "_recovery_progress", None),
             sigma=sigma,
+            max_attempts=getattr(self, "_recovery_max_attempts", None),
         )
 
     def _prepare_xy_data(self, data: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -2621,7 +2643,9 @@ class NLSQWrapper(NLSQAdapterBase):
         if config is not None and hasattr(config, "config"):
             opt_config = dict_section(config.config, "optimization")
             strat_config = dict_section(opt_config, "stratification")
-        enabled = strat_config.get("enabled", "auto")
+        enabled = strat_config.get("enabled")
+        if enabled is None:  # a missing key and an explicit YAML null both mean auto
+            enabled = "auto"
         max_imbalance_ratio = safe_float(strat_config.get("max_imbalance_ratio"), 5.0)
         if enabled is False or (isinstance(enabled, str) and enabled.lower() == "false"):
             return "disabled", "", None, 0
@@ -3633,6 +3657,8 @@ class NLSQWrapper(NLSQAdapterBase):
         if sequential_result.success_rate >= min_success_rate:
             convergence_status = "converged"
             quality_flag = "good" if sequential_result.success_rate > 0.8 else "marginal"
+            if quality_flag == "good" and not np.isfinite(reduced_chi_squared):
+                quality_flag = "unknown"  # 'good' requires a finite objective (results.py)
             if failed_angle_indices:
                 logger.warning(
                     "Sequential fit marked converged at %.0f%% success, but %d "

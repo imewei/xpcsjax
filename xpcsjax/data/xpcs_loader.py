@@ -338,6 +338,14 @@ def _assert_safe_cache_filename(name: str) -> None:
         raise ValueError(f"Unsafe cache filename from template: {name!r}")
 
 
+def _require_mapping(config: Any, config_path: Path) -> None:
+    """Raise ``XPCSConfigurationError`` unless the parsed file is a mapping."""
+    if not isinstance(config, dict):
+        raise XPCSConfigurationError(
+            f"Configuration file {config_path} must contain a mapping at top level"
+        )
+
+
 def load_xpcs_config(config_path: str | Path) -> dict[str, Any]:
     """Load an XPCS configuration from a YAML or JSON file.
 
@@ -379,6 +387,7 @@ def load_xpcs_config(config_path: str | Path) -> dict[str, Any]:
             # Native YAML loading
             with open(config_path, encoding="utf-8") as f:
                 config: dict[str, Any] = yaml.safe_load(f)
+            _require_mapping(config, config_path)
             # A09-1: basename only at INFO; full path at DEBUG (no dir-layout disclosure).
             logger.info(f"Loaded YAML configuration: {Path(config_path).name}")
             logger.debug(f"Config full path: {config_path}")
@@ -388,6 +397,7 @@ def load_xpcs_config(config_path: str | Path) -> dict[str, Any]:
             # JSON loading with structure conversion
             with open(config_path, encoding="utf-8") as f:
                 json_config: dict[str, Any] = json.load(f)
+            _require_mapping(json_config, config_path)
 
             logger.info(f"Loaded JSON configuration (converted to YAML): {Path(config_path).name}")
             logger.debug(f"Config full path: {config_path}")
@@ -504,9 +514,12 @@ class XPCSDataLoader:
         # expandvars/expanduser are no-ops on plain absolute paths, so this cannot
         # perturb any existing config or the rtol=1e-10 parity baselines. The
         # traversal/security checks downstream run on the *expanded* value.
-        _folder = self.exp_config.get("data_folder_path")
-        if isinstance(_folder, str) and _folder:
-            self.exp_config["data_folder_path"] = os.path.expanduser(os.path.expandvars(_folder))
+        # ``cache_file_path`` / ``phi_angles_path`` get the same expansion as
+        # ConfigManager gives them, so a direct loader call agrees with it.
+        for _key in ("data_folder_path", "cache_file_path", "phi_angles_path"):
+            _value = self.exp_config.get(_key)
+            if isinstance(_value, str) and _value:
+                self.exp_config[_key] = os.path.expanduser(os.path.expandvars(_value))
         self.analyzer_config = dict_section(self.config, "analyzer_parameters")
         self.v2_config = self.config.get("v2_features", {})
 
@@ -688,7 +701,8 @@ class XPCSDataLoader:
         required_exp_data = ["data_folder_path", "data_file_name"]
 
         for key in required_exp_data:
-            if key not in self.exp_config:
+            value = self.exp_config.get(key)
+            if not isinstance(value, str) or not value:
                 raise XPCSConfigurationError(
                     f"Missing required experimental_data parameter: {key}",
                 )
@@ -1736,8 +1750,14 @@ class XPCSDataLoader:
 
                 # Save provenance if requested
                 if preprocessing_config.get("save_provenance", False):
-                    provenance_path = self._get_provenance_path()
-                    pipeline.save_provenance(result.provenance, provenance_path)
+                    # The audit trail is a side output: never abort a load that succeeded.
+                    try:
+                        provenance_path = self._get_provenance_path()
+                        pipeline.save_provenance(result.provenance, provenance_path)
+                    except (OSError, TypeError, ValueError) as exc:
+                        logger.warning(
+                            f"Could not save preprocessing provenance (non-fatal): {exc}"
+                        )
 
                 # Log warnings if any
                 if result.provenance.warnings:

@@ -383,6 +383,11 @@ def fit_nlsq_jax(
         if cmaes_dict.get("enable", False):
             if HAS_CMAES:
                 logger.info("CMA-ES enabled, delegating to fit_nlsq_cmaes")
+                if on_iteration is not None:
+                    logger.warning(
+                        "on_iteration callback is ignored on the CMA-ES path "
+                        "(fit_nlsq_cmaes has no per-iteration hook)."
+                    )
                 cmaes_result = fit_nlsq_cmaes(
                     data=data,
                     config=config,
@@ -402,6 +407,11 @@ def fit_nlsq_jax(
         if multi_start_dict.get("enable", False):
             if HAS_MULTISTART:
                 logger.info("Multi-start enabled, delegating to fit_nlsq_multistart")
+                if on_iteration is not None:
+                    logger.warning(
+                        "on_iteration callback is ignored on the multi-start path "
+                        "(fit_nlsq_multistart has no per-iteration hook)."
+                    )
                 multistart_result = fit_nlsq_multistart(
                     data=data,
                     config=config,
@@ -545,12 +555,24 @@ def fit_nlsq_jax(
             _has_sigma = not np.isclose(_sigma_np.min(), _sigma_np.max(), atol=0.0)
         else:
             _has_sigma = False
-        if _has_sigma or on_iteration is not None:
+        # NLSQAdapter.fit() accepts these two but never reads them.
+        _has_shear_transforms = any(
+            bool(v) for k, v in (shear_transform_cfg or {}).items() if k.startswith("enable_")
+        )
+        _has_per_angle_initial = bool(per_angle_scaling_initial)
+        if (
+            _has_sigma
+            or on_iteration is not None
+            or _has_shear_transforms
+            or _has_per_angle_initial
+        ):
             _dropped = [
                 name
                 for name, present in (
                     ("sigma weighting", _has_sigma),
                     ("on_iteration callback", on_iteration is not None),
+                    ("shear_transforms", _has_shear_transforms),
+                    ("per-angle scaling initial values", _has_per_angle_initial),
                 )
                 if present
             ]
@@ -663,6 +685,13 @@ def fit_nlsq_jax(
             OSError,
             MemoryError,
         ) as wrapper_error:
+            # A per_angle_mode / constant_scaling_threshold rejection is a config error
+            # (same string guard as the CMA-ES path), not a solver failure.
+            if isinstance(wrapper_error, ValueError) and (
+                "per_angle_mode" in str(wrapper_error)
+                or "constant_scaling_threshold" in str(wrapper_error)
+            ):
+                raise
             # T024: Both adapter and wrapper failed - return failed result
             logger.error(
                 "Both NLSQAdapter and NLSQWrapper failed: adapter=%s, wrapper=%s",
@@ -829,8 +858,8 @@ def _resolve_gap_for_local_fit(
         raise InstrumentSettingsError((key,), (), structural)
     try:
         ok = (
-            isinstance(raw, (int, float))
-            and not isinstance(raw, bool)
+            isinstance(raw, (int, float, np.integer, np.floating))
+            and not isinstance(raw, (bool, np.bool_))
             and math.isfinite(raw)
             and raw > 0
         )
@@ -1066,16 +1095,14 @@ def _validate_data(data: dict[str, Any]) -> None:
     require_single_time_axis(data)
 
 
-def _get_analysis_mode(config: ConfigManager) -> AnalysisMode:
+def _get_analysis_mode(config: ConfigManager | dict[str, Any]) -> AnalysisMode:
     """Determine analysis mode from configuration.
 
     Returns the typed :class:`AnalysisMode` (a ``StrEnum``, so it compares equal
     to its string value everywhere downstream). ``ConfigManager`` validates the
     mode at construction, so the lookup value is always a recognised member.
     """
-    if hasattr(config, "config") and config.config:
-        return AnalysisMode(config.config.get("analysis_mode", "static_isotropic"))
-    return AnalysisMode("static_isotropic")
+    return AnalysisMode(_config_mapping(config).get("analysis_mode", "static_isotropic"))
 
 
 def _is_nlsq_diagnostics_enabled(config: ConfigManager | dict[str, Any]) -> bool:

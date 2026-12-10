@@ -58,3 +58,15 @@ def test_early_bootstrap_still_exports_valid_threads():
     env = {k: v for k, v in os.environ.items() if k not in {"OMP_NUM_THREADS", "MKL_NUM_THREADS"}}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert out.stdout.strip().endswith("3"), out.stdout + out.stderr
+
+
+def test_early_bootstrap_explicit_threads_beats_inherited_env():
+    code = (
+        "import os\n"
+        "from xpcsjax.cli.main import _bootstrap_xla_env\n"
+        "_bootstrap_xla_env(['--threads', '3'])\n"
+        "print(os.environ.get('OMP_NUM_THREADS'), os.environ.get('MKL_NUM_THREADS'))\n"
+    )
+    env = {**os.environ, "OMP_NUM_THREADS": "8", "MKL_NUM_THREADS": "8"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    assert out.stdout.strip().endswith("3 3"), out.stdout + out.stderr

@@ -38,6 +38,11 @@ from xpcsjax.utils.path_validation import PathValidationError, _has_traversal_co
 logger = get_logger(__name__)
 
 
+def _expand(value: Any) -> Path:
+    """Expand ``${VAR}`` and a leading ``~`` in a YAML path (unset vars stay literal)."""
+    return Path(os.path.expandvars(str(value))).expanduser()
+
+
 def resolve_output_dir(
     args: argparse.Namespace | Any,
     cfg_manager: ConfigManager | None,
@@ -85,15 +90,15 @@ def resolve_output_dir(
         if directory:
             base = output.get("base_directory")
             if base:
-                return Path(str(base)) / str(directory)
-            return Path(str(directory))
+                return _expand(base) / _expand(directory)
+            return _expand(directory)
 
     # Legacy fallback: output_settings.output_dir
     settings = cfg.get("output_settings", {})
     if isinstance(settings, dict):
         raw = settings.get("output_dir")
         if raw:
-            return Path(str(raw))
+            return _expand(raw)
     return None
 
 

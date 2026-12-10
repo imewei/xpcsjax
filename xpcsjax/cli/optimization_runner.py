@@ -109,13 +109,6 @@ def _warn_nlsq_bound_saturation(
     if result.uncertainties is None:
         return
 
-    try:
-        from xpcsjax.config.parameter_registry import DEFAULT_REGISTRY  # type: ignore
-
-        registry: Any = DEFAULT_REGISTRY
-    except ImportError:
-        registry = None
-
     param_names = _parameter_names_for(result, config_manager)
 
     values = np.asarray(result.parameters).ravel()
@@ -136,16 +129,18 @@ def _warn_nlsq_bound_saturation(
         name = param_names[i] if param_names and i < len(param_names) else f"param[{i}]"
         val = float(values[i])
         hint = ""
-        if registry is not None:
+        if config_manager is not None:
+            # The solver ran on the configured bounds, not the registry defaults.
             try:
-                info = registry[name]
-                if abs(val - info.min_bound) < 1e-10 * max(abs(info.min_bound), 1.0):
+                bound = config_manager.get_parameter_bounds([name])[0]
+                lo, hi = float(bound["min"]), float(bound["max"])
+                if abs(val - lo) < 1e-10 * max(abs(lo), 1.0):
                     hint = " [AT LOWER BOUND]"
-                elif abs(val - info.max_bound) < 1e-10 * max(abs(info.max_bound), 1.0):
+                elif abs(val - hi) < 1e-10 * max(abs(hi), 1.0):
                     hint = " [AT UPPER BOUND]"
                 else:
                     hint = " [DEGENERATE JACOBIAN]"
-            except (KeyError, AttributeError) as e:
+            except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
                 logger.debug("Could not resolve bound-saturation hint for %s: %s", name, e)
         logger.warning("NLSQ bound saturation: %s = %.4g +/- 0%s", name, val, hint)
         saturated.append(name)
@@ -247,9 +242,9 @@ def _save_results(
     except PathValidationError as exc:
         logger.error("Not writing NLSQ JSON outputs: %s", exc)
         return
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        output_dir.mkdir(parents=True, exist_ok=True)
         save_nlsq_json_files(
             _build_param_dict(result, config_manager),
             _build_analysis_dict(result, config_manager, data),

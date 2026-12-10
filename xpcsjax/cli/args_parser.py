@@ -140,7 +140,7 @@ Exit codes:
     )
     parser.add_argument(
         "--phi",
-        type=float,
+        type=finite_float,
         nargs="+",
         default=None,
         help="Phi angles to analyze, in degrees (overrides config).",
@@ -437,10 +437,12 @@ def validate_args(args: argparse.Namespace) -> list[str]:
             # Filter empty tokens the same way the real consumers do
             # (plot_families/simulated.py, service/data.py) so a trailing or
             # double comma doesn't trip a false "malformed value" warning here.
-            [float(x.strip()) for x in phi_angles_str.split(",") if x.strip()]
+            angles = [float(x.strip()) for x in phi_angles_str.split(",") if x.strip()]
+            if not all(math.isfinite(a) for a in angles):
+                raise ValueError("non-finite angle")
         except ValueError:
             warnings.append(
-                f"--phi-angles must be comma-separated numbers "
+                f"--phi-angles must be comma-separated finite numbers "
                 f"(e.g. '0,45,90,135'); got: {phi_angles_str!r}"
             )
 

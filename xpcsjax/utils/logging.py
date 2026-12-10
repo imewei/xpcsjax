@@ -165,8 +165,12 @@ def _json_safe(obj: Any, _depth: int = 0) -> Any:
         return "<truncated: nesting too deep>"
 
     if isinstance(obj, dict):
+        # Non-primitive keys (tuples, ...) would make json.dumps raise and drop the whole
+        # record; stringify them so only the context degrades.
         return {
-            k: ("***REDACTED***" if _is_secret_key(str(k)) else _json_safe(v, _depth + 1))
+            (k if k is None or isinstance(k, (str, int, float, bool)) else str(k)): (
+                "***REDACTED***" if _is_secret_key(str(k)) else _json_safe(v, _depth + 1)
+            )
             for k, v in obj.items()
         }
     if isinstance(obj, (list, tuple)):
@@ -239,18 +243,28 @@ class JSONFormatter(logging.Formatter):
 class _ContextAdapter(logging.LoggerAdapter[logging.Logger]):
     """Logger adapter that prefixes messages with structured context."""
 
-    def process(self, msg: str, kwargs: Any) -> tuple[str, Any]:
+    def _prefixed(self, msg: Any, escape: bool) -> Any:
         if not self.extra:
-            return msg, kwargs
+            return msg
 
         context_parts = [
             f"{key}={value}"
             for key, value in self.extra.items()
             if value is not None and value != ""
         ]
-        if context_parts:
-            msg = f"[{' '.join(context_parts)}] {msg}"
-        return msg, kwargs
+        if not context_parts:
+            return msg
+        prefix = f"[{' '.join(context_parts)}] "
+        # With args the message is a %-template, so a literal '%' in a value must be doubled.
+        return f"{prefix.replace('%', '%%') if escape else prefix}{msg}"
+
+    def process(self, msg: str, kwargs: Any) -> tuple[str, Any]:
+        return self._prefixed(msg, escape=False), kwargs
+
+    def log(self, level: int, msg: Any, *args: Any, **kwargs: Any) -> None:
+        if self.isEnabledFor(level):
+            msg = self._prefixed(msg, escape=bool(args))
+            self.logger.log(level, msg, *args, **kwargs)
 
 
 @dataclass
@@ -549,7 +563,7 @@ class MinimalLogger:
         file_path: str | Path | None = None,
         file_level: str | int | None = None,
         file_format: str = "detailed",
-        max_size_mb: int = 10,
+        max_size_mb: float = 10,
         backup_count: int = 5,
         module_levels: Mapping[str, str | int] | None = None,
         force: bool = False,
@@ -593,7 +607,7 @@ class MinimalLogger:
         file_path: str | Path | None = None,
         file_level: str | int | None = None,
         file_format: str = "detailed",
-        max_size_mb: int = 10,
+        max_size_mb: float = 10,
         backup_count: int = 5,
         module_levels: Mapping[str, str | int] | None = None,
         force: bool = False,
@@ -603,6 +617,9 @@ class MinimalLogger:
         """Apply the logging configuration (called under the instance lock)."""
         root_logger = logging.getLogger(self._root_logger_name)
 
+        cleared_managed = force and any(
+            getattr(h, "_xpcsjax_managed", False) for h in root_logger.handlers
+        )
         if force:
             self._clear_managed_handlers(root_logger)
 
@@ -742,6 +759,10 @@ class MinimalLogger:
             # force propagate=True in the no-handler path — that would duplicate
             # records for users who already configure the stdlib root logger.
             root_logger.propagate = False
+        elif cleared_managed:
+            # The reset removed the handlers that justified propagate=False; with none
+            # left, records would otherwise skip the user's root handlers for lastResort.
+            root_logger.propagate = True
 
         # Phase 1b wiring: env/YAML format selection, context filter install,
         # and env DEBUG override. ``root_logger`` and ``console_handler`` are
@@ -826,7 +847,7 @@ class MinimalLogger:
             file_path=file_path,
             file_level=file_cfg.get("level", "DEBUG"),
             file_format=file_cfg.get("format", "detailed"),
-            max_size_mb=int(
+            max_size_mb=float(
                 file_cfg["max_size_mb"] if file_cfg.get("max_size_mb") is not None else 10
             ),
             backup_count=int(
@@ -1031,7 +1052,20 @@ def log_phase(
     >>> print(f"Took {phase.duration:.1f}s")
     # Logs: Phase 'optimization' completed in 45.3s (peak memory: 12.4 GB)
     """
-    resolved_logger = get_logger() if logger is None else logger
+    if logger is None:
+        # Frame 0 is this generator, 1 is contextlib's __enter__, 2 is the caller.
+        caller_name = "unknown"
+        frame = inspect.currentframe()
+        try:
+            for _ in range(2):
+                frame = frame.f_back if frame is not None else None
+            if frame is not None:
+                caller_name = frame.f_globals.get("__name__", "unknown")
+        finally:
+            del frame
+        resolved_logger = get_logger(caller_name)
+    else:
+        resolved_logger = logger
     context = PhaseContext(name=name)
 
     # Track initial memory if requested. Memory probing is best-effort: a probe

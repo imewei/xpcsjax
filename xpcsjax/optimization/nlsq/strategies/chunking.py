@@ -678,6 +678,8 @@ def create_angle_stratified_data(
 
     _start_time = _time.perf_counter()
     n_points = len(phi)
+    if n_points == 0:  # np.min of empty angle counts would raise
+        return phi, t1, t2, g2_exp, []
 
     # Convert to numpy for manipulation (JAX arrays are immutable)
     phi_np = np.array(phi)

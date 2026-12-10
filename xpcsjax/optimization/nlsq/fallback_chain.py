@@ -510,7 +510,7 @@ def execute_optimization_with_fallback(
 
                     _std_kwargs: dict = dict(
                         sigma=sigma,
-                        bounds=nlsq_bounds,
+                        bounds=nlsq_bounds if nlsq_bounds is not None else (-np.inf, np.inf),
                         loss=loss_name,
                         x_scale=x_scale_value,
                         **_conv_kw,

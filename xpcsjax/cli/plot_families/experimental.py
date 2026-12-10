@@ -34,7 +34,9 @@ def _plot_experimental_data(data: dict[str, Any], plots_dir: Path) -> Path | Non
 
     from xpcsjax.viz import plot_simulated_data
 
-    c2_exp = np.asarray(data.get("c2_exp", data.get("c2")))
+    raw_c2 = data.get("c2_exp", data.get("c2"))
+    # np.asarray(None) is a 0-d object array (size 1) and would slip past the empty check.
+    c2_exp = np.asarray(raw_c2) if raw_c2 is not None else np.empty(0)
     phi_list = np.asarray(data.get("phi_angles_list", []), dtype=np.float64)
     t1 = data.get("t1")
     t2 = data.get("t2")

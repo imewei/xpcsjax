@@ -41,3 +41,13 @@ def test_iterations_defaults_to_zero_without_nfev_fallback():
     assert out["iterations"] == 0, (
         f"missing nit/iterations must default to 0, not nfev (321); got {out['iterations']}"
     )
+
+
+def test_quality_metrics_underdetermined_fit_is_unknown_not_good():
+    from xpcsjax.optimization.nlsq.result_builder import compute_quality_metrics
+
+    qm = compute_quality_metrics(np.array([1e-6, 1e-6]), n_data=2, n_params=3)
+    assert np.isnan(qm.reduced_chi_squared)
+    assert qm.quality_flag == "unknown"
+    ok = compute_quality_metrics(np.array([0.1, 0.1, 0.1]), n_data=3, n_params=1)
+    assert ok.reduced_chi_squared == ok.chi_squared / 2

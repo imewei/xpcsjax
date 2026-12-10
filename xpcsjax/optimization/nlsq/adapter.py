@@ -62,6 +62,7 @@ References
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -193,6 +194,35 @@ _model_cache: OrderedDict[ModelCacheKey, CachedModel] = OrderedDict()
 _cache_stats: dict[str, int] = {"hits": 0, "misses": 0}
 _CACHE_MAX_SIZE: int = 64  # LRU eviction threshold
 _model_cache_lock = RLock()
+
+
+def _log_injected_callbacks(curve_fit: Callable[..., Any], callbacks: dict[str, Any]) -> None:
+    """Report which anti-degeneracy kwargs ``curve_fit`` actually accepts.
+
+    ``CurveFit.curve_fit`` warns about and drops keyword arguments it does not
+    name, so a key without a matching named parameter has no effect on the solve.
+
+    Parameters
+    ----------
+    curve_fit : Callable
+        The solver entry point the kwargs are forwarded to.
+    callbacks : dict
+        Keyword arguments produced by ``create_nlsq_callbacks()``.
+    """
+    try:
+        accepted = set(inspect.signature(curve_fit).parameters)
+    except (TypeError, ValueError):
+        accepted = set(callbacks)  # signature unavailable: cannot tell, assume accepted
+    dropped = [k for k in callbacks if k not in accepted]
+    if dropped:
+        logger.warning(
+            "Anti-degeneracy callback kwargs %s are not supported by the installed nlsq "
+            "curve_fit and are ignored; the corresponding L3/L4 behaviour is NOT applied.",
+            dropped,
+        )
+    kept = [k for k in callbacks if k in accepted]
+    if kept:
+        logger.debug("Injected anti-degeneracy callbacks: %s", kept)
 
 
 # =============================================================================
@@ -1143,9 +1173,10 @@ class NLSQAdapter(NLSQAdapterBase):
         # Precompute phi indices to avoid expensive argmin inside JIT
         # This prevents XLA slow_operation_alarm from gather operations
         # during constant folding of large arrays (23M+ points)
-        phi_indices = np.argmin(
-            np.abs(phi_broadcast[:, np.newaxis] - phi_unique[np.newaxis, :]),
-            axis=1,
+        # Every phi value is an exact member of the sorted phi_unique, so searchsorted
+        # gives the same index as a nearest-value argmin without an (N, n_phi) temporary.
+        phi_indices = np.minimum(
+            np.searchsorted(phi_unique, np.asarray(phi_broadcast)), n_phi - 1
         ).astype(np.float64)  # Use float for consistent xdata dtype
 
         xdata = np.column_stack([t1, t2, phi_indices])
@@ -1453,10 +1484,11 @@ class NLSQAdapter(NLSQAdapterBase):
                 # follows the narrowed vector; the except block below rebuilds the
                 # full vector with `failed_fit_vector`.
                 n_params = len(initial_params)
-                bounds = (
-                    strip_by_mask(np.asarray(bounds[0]), _free_mask),
-                    strip_by_mask(np.asarray(bounds[1]), _free_mask),
-                )
+                if bounds is not None:  # None stays None (unbounded)
+                    bounds = (
+                        strip_by_mask(np.asarray(bounds[0]), _free_mask),
+                        strip_by_mask(np.asarray(bounds[1]), _free_mask),
+                    )
                 _base_model_func = model_func
 
                 def _stripped_model_func(x, *params):
@@ -1504,7 +1536,7 @@ class NLSQAdapter(NLSQAdapterBase):
                 callbacks = anti_degeneracy_controller.create_nlsq_callbacks()
                 if callbacks:
                     fit_kwargs.update(callbacks)
-                    logger.debug("Injected anti-degeneracy callbacks: %s", list(callbacks.keys()))
+                    _log_injected_callbacks(self._fitter.curve_fit, callbacks)
 
         # Run optimization via CurveFit.
         # nlsq's own input validators disagree on 2-D xdata orientation: the

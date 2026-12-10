@@ -33,6 +33,7 @@ import numpy as np
 
 # Note: JAX is not used in this module. Data filtering is numpy-only
 # for simplicity and compatibility. See jax_backend.py for JAX operations.
+from xpcsjax.config.types import dict_section
 from xpcsjax.core.physics import PhysicsConstants
 from xpcsjax.data.angle_filtering import (
     angle_mask_in_range,
@@ -92,12 +93,18 @@ class XPCSDataFilter:
             config: Configuration dictionary containing data_filtering parameters
         """
         self.config = config or {}
-        self.filtering_config = self.config.get("data_filtering", {})
-        self.enabled = self.filtering_config.get("enabled", False)
-        self.validation_level = self.filtering_config.get("validation_level", "basic")
-        self.fallback_on_empty = self.filtering_config.get("fallback_on_empty", True)
+        self.filtering_config = dict_section(self.config, "data_filtering")
+
+        # An explicit YAML null reads as absent (``.get(k, d)`` only covers missing keys).
+        def _opt(key: str, default: Any) -> Any:
+            value = self.filtering_config.get(key)
+            return default if value is None else value
+
+        self.enabled = _opt("enabled", False)
+        self.validation_level = _opt("validation_level", "basic")
+        self.fallback_on_empty = _opt("fallback_on_empty", True)
         self.combine_criteria = FilterCriteria(
-            self.filtering_config.get("combine_criteria", "AND"),
+            self.filtering_config.get("combine_criteria") or "AND",
         )
 
         logger.debug(
@@ -306,11 +313,11 @@ class XPCSDataFilter:
         if phi_min is not None and phi_max is not None:
             phi_min, phi_max = normalize_range_bounds(phi_min, phi_max)
             angles = np.asarray(normalize_angle_to_symmetric_range(angles))
-        mask = angle_mask_in_range(
-            angles,
-            -np.inf if phi_min is None else phi_min,
-            np.inf if phi_max is None else phi_max,
-        )
+            mask = angle_mask_in_range(angles, phi_min, phi_max)
+        elif phi_min is not None:
+            mask = angles >= phi_min
+        else:
+            mask = angles <= phi_max
 
         # Statistics
         selected_count = np.sum(mask)

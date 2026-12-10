@@ -373,3 +373,24 @@ def test_run_multistart_all_failed() -> None:
     result = ms.run_multistart_nlsq(data, bounds, cfg, _fit_factory(success=False))
     assert result.n_successful == 0
     assert result.best is result.all_results[0]
+
+
+def test_unpicklable_optimize_func_falls_back_to_sequential() -> None:
+    """A local closure raises pickle.PicklingError in a spawn pool; fall back, don't abort."""
+    from xpcsjax.optimization.nlsq import multistart as ms
+    from xpcsjax.optimization.nlsq.progress import MultiStartProgressTracker
+
+    def local_opt(idx: int, start: np.ndarray) -> ms.SingleStartResult:
+        return ms.SingleStartResult(
+            start_idx=idx,
+            initial_params=start,
+            final_params=start,
+            chi_squared=1.0,
+            success=True,
+            message="sequential",
+        )
+
+    starts = np.ones((2, 3))
+    with MultiStartProgressTracker(n_starts=2) as progress:
+        results = ms._run_parallel_with_progress(local_opt, starts, 2, progress)
+    assert [r.message for r in results] == ["sequential", "sequential"]

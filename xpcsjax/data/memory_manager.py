@@ -185,7 +185,9 @@ class _GCThresholdOwner:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Reentrant: a cyclic-GC pass inside request()/release() can finalize another
+        # manager whose __del__ calls release() on this same thread.
+        self._lock = threading.RLock()
         self._baseline: tuple[int, ...] | None = None
         self._divisors: dict[int, float] = {}
 
@@ -642,12 +644,17 @@ class AdvancedMemoryManager:
             Memory management configuration.
         """
         self.config = config or {}
-        self.memory_config = self.config.get("memory", {})
+        self.memory_config = self.config.get("memory") or {}
 
         # Memory pressure monitoring
-        warning_threshold = self.memory_config.get("warning_threshold", 0.75)
-        critical_threshold = self.memory_config.get("critical_threshold", 0.9)
-        monitoring_interval = self.memory_config.get("monitoring_interval", 1.0)
+        # Explicit YAML nulls fall back to the defaults (``.get(k, d)`` only covers missing keys).
+        def _cfg(key: str, default: float) -> float:
+            value = self.memory_config.get(key)
+            return default if value is None else value
+
+        warning_threshold = _cfg("warning_threshold", 0.75)
+        critical_threshold = _cfg("critical_threshold", 0.9)
+        monitoring_interval = _cfg("monitoring_interval", 1.0)
 
         self.pressure_monitor = MemoryPressureMonitor(
             warning_threshold,
@@ -665,7 +672,8 @@ class AdvancedMemoryManager:
         self.pressure_monitor.register_recovery_callback(self._handle_memory_recovery)
 
         # Garbage collection optimization
-        self._gc_optimization_enabled = self.memory_config.get("gc_optimization", True)
+        gc_optimization = self.memory_config.get("gc_optimization")
+        self._gc_optimization_enabled = True if gc_optimization is None else gc_optimization
         self._gc_threshold_multiplier = 2.0  # Reduce GC frequency under pressure
 
         # Process GC thresholds are tightened/restored through the shared _GC_THRESHOLDS owner.
@@ -692,12 +700,11 @@ class AdvancedMemoryManager:
         # GC is actually freeing anything. Baseline -inf so the FIRST clear is
         # always allowed (monotonic() can be < cooldown on a freshly booted box).
         self._last_jax_cache_clear: float = float("-inf")
-        self._jax_cache_clear_cooldown_s: float = float(
-            self.memory_config.get("jax_cache_clear_cooldown_s", 60.0)
-        )
+        self._jax_cache_clear_cooldown_s: float = float(_cfg("jax_cache_clear_cooldown_s", 60.0))
 
         # Start monitoring
-        if self.memory_config.get("enable_monitoring", True):
+        enable_monitoring = self.memory_config.get("enable_monitoring")
+        if True if enable_monitoring is None else enable_monitoring:
             self.pressure_monitor.start_monitoring()
 
         logger.info("Advanced memory manager initialized")
