@@ -72,13 +72,11 @@ jobs:
     name: Test (ubuntu-latest, py${{ matrix.python-version }}, shard ${{ matrix.shard }}/4)
     needs: lint
     runs-on: ubuntu-latest
-    # Per-job hard cap. Pre-sharding, observed matrix-job durations ranged
-    # 23-90 min. Shard 2/4 is the long pole (37-48 min typical, and py3.12
-    # hit 60 min at ~97% on two consecutive runs), so 90 keeps headroom
-    # for the runner-cancel retry below while still turning any GitHub-side
-    # cancellation into a deterministic timeout instead of an opaque "The
-    # operation was canceled." with no test outcome.
-    timeout-minutes: 90
+    # Per-job hard cap, set to 12 h (720 min) so a slow runner never times
+    # out a healthy run (shard 2/4 typically takes 37-48 min; py3.12 hit a
+    # 60 min cap at ~97% on two consecutive runs). GitHub-hosted runners
+    # enforce their own 360 min ceiling regardless of this value.
+    timeout-minutes: 720
     strategy:
       fail-fast: false
       matrix:
@@ -270,13 +268,10 @@ jobs:
     name: Test (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: lint
     runs-on: ${{ matrix.os }}
-    # Per-job hard cap. GitHub-hosted runners default to 360 min. With the
-    # ~3,900-test suite, healthy runs take 53-90 min, and macos-latest py3.12
-    # needs over 120 min (cancelled at 98% by the old 120-min cap on both of
-    # main's last push runs). 180 leaves headroom for that job. An explicit cap
-    # turns any GitHub-side cancellation into a deterministic timeout instead of
-    # an opaque "The operation was canceled." with no test outcome.
-    timeout-minutes: 180
+    # Per-job hard cap, set to 12 h (720 min). Healthy runs take 53-120+ min
+    # (macos-latest py3.12 was cancelled at 98% by an old 120 min cap). GitHub-
+    # hosted runners enforce their own 360 min ceiling regardless of this value.
+    timeout-minutes: 720
     strategy:
       fail-fast: false
       matrix:
