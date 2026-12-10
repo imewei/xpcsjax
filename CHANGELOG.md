@@ -83,6 +83,11 @@ the rendered documentation.
 - The "at lower/upper bound" report after a fit compares against the bounds the solver
   used, not the registry defaults (#143).
 - `--phi` and `--phi-angles` reject `nan` and `inf` (#143).
+- `data_filtering.phi_range` with only `min` or only `max` is a plain comparison on the raw
+  angles. It used to pass an infinite bound to the wrapped-window mask, which also kept
+  -180 for `min: 170` and +180 for `max: -170` (#143).
+- Saving the fitted-data NPZ with the default LZMA compression falls back to DEFLATE-9,
+  with a warning, when the Python build has no `lzma` module (#143).
 - The config generator rejects non-positive `--q`, `--dt`, `--gap`, `--start-frame` and
   `--time-length`, and any `--frame-step` other than 1, when parsing the flags (#143).
 - Failing to create the output directory after a finished fit no longer aborts the run
