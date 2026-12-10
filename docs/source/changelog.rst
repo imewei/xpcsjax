@@ -32,6 +32,13 @@ Unreleased
 * ``PySide6``, ``pyqtgraph`` and ``filelock`` are required, as is
   ``nlsq>=0.8.2``.
 * ``--initial-*`` changes only the flagged, fitted parameter.
+* Multistart recovers from a dead worker pool by rerunning sequentially, and
+  ``n_starts < 1`` raises.
+* Reduced chi-squared is NaN, not "good", when no data degrees of freedom are
+  left.
+* ``--threads`` replaces an inherited ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS``;
+  ``--phi`` rejects ``nan``/``inf``; the config generator rejects non-positive
+  ``--q``, ``--dt``, ``--gap``.
 * Full details in ``CHANGELOG.md``.
 
 v0.1.8 — codebase-review hardening: data-integrity fixes, covariance-contract unification, dead-code cleanup
