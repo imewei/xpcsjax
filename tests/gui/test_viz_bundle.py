@@ -1,6 +1,9 @@
 """Tests for the JAX-free viz bundle (writer-shape + loader)."""
 
+import json
+
 import numpy as np
+import pytest
 
 from xpcsjax.gui.viz_bundle import VizBundle, load_viz_bundle
 
@@ -75,3 +78,54 @@ def test_truncated_archive_is_a_missing_bundle(tmp_path):
     path = _write_fitted(tmp_path, c2_exp=np.ones((1, 4, 4)))
     path.write_bytes(path.read_bytes()[:-12])
     assert load_viz_bundle(tmp_path) is None
+
+
+def _frame0_arrays(stored: bool):
+    rng = np.random.default_rng(2)
+    n = 40
+    exp = 1.2 + 0.04 * rng.standard_normal((1, n, n))
+    fit = np.full((1, n, n), 1.2)
+    fit[:, 0, :] = fit[:, :, 0] = 0.5  # model placeholder where the fit has no data
+    arrays = {"c2_exp": exp, "c2_fitted": fit, "t1": np.arange(float(n)), "t2": np.arange(float(n))}
+    if stored:  # an artifact written before the fit masked frame 0 itself
+        arrays["residuals"] = exp - fit
+    return arrays
+
+
+def _write_mode(tmp_path, mode):
+    cfg = tmp_path / "plots" / "simulated_data" / "simulation_config_fitted.json"
+    cfg.write_text(json.dumps({"physics": {"analysis_mode": mode}}))
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("mode", ["two_component", "laminar_flow", None])
+def test_frame0_blanked_only_for_two_component(tmp_path, mode, stored):
+    _write_fitted(tmp_path, **_frame0_arrays(stored))
+    if mode is not None:  # None: no JSON beside the NPZ
+        _write_mode(tmp_path, mode)
+    res = load_viz_bundle(tmp_path).residuals
+    blanked = mode == "two_component"
+    assert np.isnan(res[:, 0, :]).all() == blanked
+    assert np.isnan(res[:, :, 0]).all() == blanked
+    assert np.isfinite(res[:, 1:, 1:]).all()
+    assert (np.nanmax(np.abs(res)) < 0.3) == blanked  # frame-0 residuals are ~ +0.7
+
+
+def test_unreadable_mode_json_keeps_residuals(tmp_path):
+    _write_fitted(tmp_path, **_frame0_arrays(stored=True))
+    (tmp_path / "plots" / "simulated_data" / "simulation_config_fitted.json").write_text(
+        "{not json"
+    )
+    assert np.isfinite(load_viz_bundle(tmp_path).residuals).all()
+
+
+def test_two_component_bundle_histogram_has_no_frame0_spike(tmp_path, qtbot):
+    from xpcsjax.gui.views.plots.residuals import ResidualHistogramView
+
+    _write_fitted(tmp_path, **_frame0_arrays(stored=True))
+    _write_mode(tmp_path, "two_component")
+    view = ResidualHistogramView()
+    qtbot.addWidget(view)
+    view.show_distribution(load_viz_bundle(tmp_path).residuals[0])
+    edges, counts = view.listDataItems()[0].getData()
+    assert edges.max() < 0.3 and counts.size > 0

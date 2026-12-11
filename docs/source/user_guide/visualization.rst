@@ -34,6 +34,9 @@ For each phi angle:
 - ``residuals_phi_<idx>_<deg>deg.png`` — 4-panel residual diagnostic
   (Residual Map | Distribution + Normal overlay | Diagonal trace |
   Residuals vs Fitted scatter)
+  For ``two_component`` runs the frame-0 row and column are blanked (NaN) in
+  the residual panels and in the saved ``residuals`` array, because every fit
+  path drops all ``(t1, t2)`` pairs touching frame 0.
 - ``simulated_data/simulated_c2_fitted_phi_<idx>_<deg>deg.png`` — single-panel
   fitted heatmap with annotated stats
 
