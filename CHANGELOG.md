@@ -68,7 +68,30 @@ the rendered documentation.
 - Hybrid streaming failed with `TypeError` on `nlsq` 0.8.2, which removed the
   unused `warmup_lr_refinement` and `warmup_lr_careful` settings. They are no
   longer passed on; the config keys are still accepted and have no effect.
-  The minimum is now `nlsq>=0.8.2`.
+  The minimum is now `nlsq>=0.8.2` (#142).
+- Multistart: a broken worker pool (`BrokenProcessPool`) or a `PicklingError` reruns the
+  starts sequentially instead of recording every pending start as failed. `n_starts < 1`,
+  or no valid starting point, raises `ValueError` (#143).
+- Reduced chi-squared is NaN, and `quality_flag` is `"unknown"` instead of `"good"`, when
+  chi-squared is not finite or no data degrees of freedom are left (#143).
+- A YAML key with no value (`data_filtering:`, `phi_filtering:`, ...) no longer raises;
+  `load_xpcs_config` raises `XPCSConfigurationError` when the top level is not a mapping
+  (#143).
+- `initial_parameters`: two names that resolve to the same parameter (an alias and its
+  canonical name, or a repeat) raise `ValueError`; a non-string entry in
+  `active_parameters` raises; unknown names are skipped with a warning (#143).
+- The "at lower/upper bound" report after a fit compares against the bounds the solver
+  used, not the registry defaults (#143).
+- `--phi` and `--phi-angles` reject `nan` and `inf` (#143).
+- `data_filtering.phi_range` with only `min` or only `max` is a plain comparison on the raw
+  angles. It used to pass an infinite bound to the wrapped-window mask, which also kept
+  -180 for `min: 170` and +180 for `max: -170` (#143).
+- Saving the fitted-data NPZ with the default LZMA compression falls back to DEFLATE-9,
+  with a warning, when the Python build has no `lzma` module (#143).
+- The config generator rejects non-positive `--q`, `--dt`, `--gap`, `--start-frame` and
+  `--time-length`, and any `--frame-step` other than 1, when parsing the flags (#143).
+- Failing to create the output directory after a finished fit no longer aborts the run
+  (#143).
 - **Breaking:** the `laminar_flow` shear factor in c2 is now `[sin x / x]^2`,
   `x = q h cos(phi0 - phi) Gamma / 2` (He et al. 2024, Eq. 13; He et al. 2025, Eq. 1).
   Earlier versions, including v0.1.8, evaluated `[sin(x/pi) / (x/pi)]^4`. Fitted
@@ -199,6 +222,10 @@ the rendered documentation.
 
 ### Changed
 
+- `--threads N` replaces `OMP_NUM_THREADS` / `MKL_NUM_THREADS` inherited from the
+  environment; before, an inherited value won (#143).
+- `${VAR}` and a leading `~` in YAML paths of the output directory settings are expanded;
+  an unset variable stays literal (#143).
 - **Breaking:** `dt` and the gap come only from `analyzer_parameters`, never from the
   data or the time spacing. `compute_theoretical_fits` requires `config=`;
   `calculate_diffusion_coefficient` and `calculate_shear_rate` require `dt`. The `t=0`
