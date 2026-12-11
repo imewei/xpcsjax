@@ -155,6 +155,46 @@ _COEF_ROUNDOFF = 4.0 * _EPS
 _HIDDEN_COEF_TOL = 1e-2
 
 
+def null_space_parameters(
+    J: np.ndarray | None, names: list[str], n_data: int, *, share: float = 0.02
+) -> list[str]:
+    """Names of the parameters that take part in the Jacobian's null space.
+
+    Uses the rank cutoff of :func:`rank_deficient_covariance` on the unit-norm
+    columns. A parameter is named when the null space holds at least ``share`` of
+    its (unit) coordinate direction, i.e. ``sum_k v_k[i]² >= share`` over the null
+    right singular vectors, which does not depend on how the null basis is rotated.
+
+    Parameters
+    ----------
+    J : np.ndarray or None
+        Solver Jacobian at the solution, shape ``(m, len(names))``.
+    names : list of str
+        Parameter names, one per column of ``J``.
+    n_data : int
+        Number of observations (enters the rank cutoff).
+    share : float, optional
+        Smallest null-space share of a parameter's direction that names it.
+
+    Returns
+    -------
+    list of str
+        Names in column order; empty when ``J`` is full rank or unusable.
+    """
+    if J is None:
+        return []
+    J = np.asarray(J, dtype=np.float64)
+    if J.ndim != 2 or not (len(names) == J.shape[1] <= J.shape[0]) or not np.all(np.isfinite(J)):
+        return []
+    norm = np.linalg.norm(J, axis=0)
+    norm[norm == 0.0] = 1.0
+    # RᵀR = JᵀJ: the (p, p) factor has the same right singular vectors as J
+    _, s, vt = np.linalg.svd(np.linalg.qr(J / norm, mode="r"))
+    null = vt[s <= _EPS * max(n_data, J.shape[1]) * s[0]]
+    weight = np.sum(null**2, axis=0)
+    return [name for name, w in zip(names, weight, strict=True) if w >= share]
+
+
 def rank_deficient_covariance(
     J: np.ndarray | None,
     *,

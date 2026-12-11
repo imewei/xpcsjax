@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
+from xpcsjax.optimization.nlsq.covariance import null_space_parameters, rank_deficient_covariance
 from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_result_from_nlsq,
     label_unidentified_fraction_parameters,
@@ -183,3 +183,27 @@ def test_result_builder_keeps_placeholder_without_a_jacobian() -> None:
     result = build_result_from_nlsq(_solver_result(J), ["a", "b", "c"], 4)
     assert result.metadata["covariance_is_placeholder"] is True
     assert np.isnan(result.uncertainties).all()
+
+
+def test_null_space_parameters_names_every_parameter_in_the_null_space() -> None:
+    rng = np.random.default_rng(0)
+    base = rng.standard_normal((50, 4))
+    # d = 2 b - 3 c is exact, whatever the column scales; a is free
+    J = np.column_stack([base[:, 0], base[:, 1], base[:, 2], 2e6 * base[:, 1] - 3e6 * base[:, 2]])
+    names = ["a", "b", "c", "d"]
+    assert null_space_parameters(J, names, 50) == ["b", "c", "d"]
+    assert null_space_parameters(base, names, 50) == []  # full rank
+    assert null_space_parameters(None, names, 50) == []
+    assert null_space_parameters(J, names[:3], 50) == []  # columns do not match names
+
+
+def test_result_builder_names_the_unidentified_parameters(caplog) -> None:
+    # two dependencies: the labelled f0/f2 pair and a second one among x, y
+    base = np.random.default_rng(1).standard_normal((30, 3))
+    J = np.column_stack([base[:, 0], base[:, 1], base[:, 0], base[:, 2], base[:, 2]])
+    solve = _solver_result(J, jac=J, cost=0.5)
+    with caplog.at_level("WARNING"):
+        result = build_result_from_nlsq(solve, ["f0", "x", "f2", "y", "z"], 30)
+    assert np.isnan(result.uncertainties).all()
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "Not identifiable (null space of the Jacobian): f0, f2, y, z." in text
