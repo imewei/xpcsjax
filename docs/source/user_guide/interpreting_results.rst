@@ -570,7 +570,8 @@ but its uncertainties as unavailable. On the L2 (``individual``
 per-angle-mode) branch the covariance is a Gauss-Newton estimate
 (:math:`2 s^2 H^{-1}`) and a singular or indefinite Hessian gives ``NaN``, never
 a pseudo-inverse. On the other branches the streaming solver's covariance is
-kept only if every entry is finite and every variance positive; a missing or
+kept only if its entries are finite and every variance positive (a parameter
+with an all-``NaN`` row and column is reported as ``NaN`` on its own); a missing or
 rank-deficient covariance, a fit masked down to no data degrees of freedom, or
 a fit that carries a data :math:`\sigma` (withheld until the streaming
 covariance gets a rank check) gives ``NaN`` and sets the flag.
@@ -584,8 +585,12 @@ singular or non-positive on the diagonal, or when the dense Jacobian would
 exceed the memory budget. The one exception is a Jacobian whose only
 dependency is the ``f0``/``f2`` pair: it gives a pseudo-inverse with the pair
 listed in ``covariance_unidentified_parameters``. Any other rank deficiency
-gives NaN, because a pseudo-inverse would report zero variance along the
-unidentified direction.
+gives NaN only for the parameters in the Jacobian's null space; a parameter
+whose coordinate axis is orthogonal to the null space keeps its uncertainty,
+because its pseudo-inverse variance does not depend on the null directions.
+The null-space parameters are named in a warning in the log. No parameter is
+treated as estimable when the column norms differ so much that a coupling to
+the null space could hide at round-off level.
 
 Serialisation
 -------------

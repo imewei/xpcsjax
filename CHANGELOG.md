@@ -222,6 +222,13 @@ the rendered documentation.
 
 ### Changed
 
+- The warning for a rank-deficient `two_component` Jacobian now names the parameters
+  that are not identifiable. A one-angle fit also cannot separate `phi0` from `v0` and
+  `v_offset`, because `phi0` enters only through the constant `cos(phi + phi0)`; before,
+  the log said only that the covariance is unknown. Parameters outside the null space
+  now keep their uncertainty instead of every sigma becoming `nan`, on the in-memory
+  and the 1M-point stratified paths. The 1M-point path names the parameters only when
+  at least one stays estimable (#147).
 - `--threads N` replaces `OMP_NUM_THREADS` / `MKL_NUM_THREADS` inherited from the
   environment; before, an inherited value won (#143).
 - `${VAR}` and a leading `~` in YAML paths of the output directory settings are expanded;

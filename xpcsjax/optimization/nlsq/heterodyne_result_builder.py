@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from xpcsjax.optimization.nlsq.covariance import finalize_covariance, rank_deficient_covariance
+from xpcsjax.optimization.nlsq.covariance import (
+    finalize_covariance,
+    rank_deficient_covariance,
+    unidentified_names,
+)
 from xpcsjax.optimization.nlsq.heterodyne_data_prep import compute_degrees_of_freedom
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
 from xpcsjax.utils.logging import get_logger
@@ -486,8 +490,14 @@ def build_result_from_nlsq(
                     "pinv(J^T J) from the other columns."
                 )
             else:
-                # Anything but a clean f0/f2 pair must not look measured.
-                logger.warning("Rank-deficient Jacobian beyond the f0/f2 pair: covariance unknown.")
+                # Anything but a clean f0/f2 pair must not look measured: the
+                # parameters in the null space get NaN, the others keep their sigma.
+                involved = unidentified_names(recomputed, names)
+                logger.warning(
+                    "Rank-deficient Jacobian beyond the f0/f2 pair: no uncertainty for the "
+                    "parameters in its null space: %s.",
+                    ", ".join(involved) or "all (none is separately determined)",
+                )
             pcov = recomputed
 
     # Uncertainties from the covariance diagonal — ONE rule for every
