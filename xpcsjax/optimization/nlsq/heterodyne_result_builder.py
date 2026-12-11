@@ -490,12 +490,13 @@ def build_result_from_nlsq(
                     "pinv(J^T J) from the other columns."
                 )
             else:
-                # Anything but a clean f0/f2 pair must not look measured.
+                # Anything but a clean f0/f2 pair must not look measured: the
+                # parameters in the null space get NaN, the others keep their sigma.
                 involved = null_space_parameters(jac, names, n_data)
                 logger.warning(
-                    "Rank-deficient Jacobian beyond the f0/f2 pair: covariance unknown. "
-                    "Not identifiable (null space of the Jacobian): %s.",
-                    ", ".join(involved) or "undetermined",
+                    "Rank-deficient Jacobian beyond the f0/f2 pair: no uncertainty for the "
+                    "parameters in its null space: %s.",
+                    ", ".join(involved) or "all (none is separately determined)",
                 )
             pcov = recomputed
 

@@ -80,18 +80,27 @@ def _fit_with_host_jacobian(monkeypatch, dependencies):
 
 
 @pytest.mark.parametrize(
-    "dependencies",
+    ("dependencies", "involved"),
     [
-        [("f2", [("f0", 3.0)]), ("f3", [("alpha_ref", 1.0), ("D0_ref", 0.7)])],
-        [("f3", [("alpha_ref", 1.0), ("D0_ref", 0.7)])],
+        (
+            [("f2", [("f0", 3.0)]), ("f3", [("alpha_ref", 1.0), ("D0_ref", 0.7)])],
+            {"f0", "f2", "f3", "alpha_ref", "D0_ref"},
+        ),
+        ([("f3", [("alpha_ref", 1.0), ("D0_ref", 0.7)])], {"f3", "alpha_ref", "D0_ref"}),
     ],
     ids=["beyond-the-pair", "not-the-pair"],
 )
-def test_host_covariance_is_unknown_when_rank_deficient(monkeypatch, dependencies):
-    result, _ = _fit_with_host_jacobian(monkeypatch, dependencies)
+def test_host_covariance_is_unknown_only_for_the_null_space(
+    monkeypatch, caplog, dependencies, involved
+):
+    with caplog.at_level("WARNING"):
+        result, seen = _fit_with_host_jacobian(monkeypatch, dependencies)
 
-    assert np.all(np.isnan(result.uncertainties))
-    assert result.nlsq_diagnostics["covariance_is_placeholder"] is True
+    unknown = {n for n, u in zip(seen["names"], result.uncertainties, strict=True) if np.isnan(u)}
+    assert unknown == involved
+    assert not result.nlsq_diagnostics.get("covariance_is_placeholder")
+    message = next(r.getMessage() for r in caplog.records if "null space" in r.getMessage())
+    assert all(name in message for name in involved)
 
 
 def test_host_covariance_keeps_the_other_parameters_for_the_pair(monkeypatch):

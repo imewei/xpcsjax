@@ -27,6 +27,7 @@ from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import (
     _chunked_jacfwd_dense,
     gauss_newton_covariance,
+    null_space_parameters,
 )
 from xpcsjax.optimization.nlsq.heterodyne_memory import (
     NLSQStrategy,
@@ -1355,7 +1356,8 @@ def fit_heterodyne_stratified_least_squares(
         )[0]
         if _any_held:
             pcov = _expand_cov(pcov)
-        _cov_placeholder = _cov_placeholder or not bool(np.all(np.isfinite(pcov)))
+        # a NaN row/column is one unidentified parameter, not a failed covariance
+        _cov_placeholder = _cov_placeholder or not bool(np.isfinite(np.diag(pcov)).any())
     else:
         n_params = int(vec_free.sum())
         n_data = int(meta["n_data_points"])
@@ -1393,6 +1395,14 @@ def fit_heterodyne_stratified_least_squares(
                 check_rank=True,
                 pair=labelled_pair(_free_names),
             )
+            if not np.all(np.isfinite(pcov)):
+                _unidentified = null_space_parameters(J, _free_names, _n_obs)
+                if _unidentified:
+                    _cov_log.warning(
+                        "Rank-deficient Jacobian: no uncertainty for the parameters in its "
+                        "null space: %s.",
+                        ", ".join(_unidentified),
+                    )
             del J
             if _any_held:
                 pcov = _expand_cov(pcov)

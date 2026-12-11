@@ -70,7 +70,6 @@ def _third_column_involved(weight: float, scale: float) -> np.ndarray:
         (np.column_stack([1e10 * np.eye(4)[0], 1e-10 * np.eye(4)[1], 1e10 * np.eye(4)[0]]), (0, 2)),
         # two dependencies, and a dependency the caller does not know about
         (np.eye(6, 2) @ np.array([[1.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 1.0]]), (0, 2)),
-        (np.column_stack([np.eye(4)[0], np.eye(4)[1], np.eye(4)[0]]), None),
         (np.zeros((6, 2)), (0, 1)),  # rank zero
     ],
 )
@@ -151,9 +150,12 @@ def test_result_builder_reports_only_the_labelled_degeneracy(solver_pcov, names,
         np.testing.assert_allclose(result.covariance, expected, rtol=1e-7, atol=1e-12)
         assert result.metadata["covariance_is_placeholder"] is False
     else:
-        assert np.all(np.isnan(result.covariance))
-        assert np.all(np.isnan(result.uncertainties))
-        assert result.metadata["covariance_is_placeholder"] is True
+        # only the parameter outside the null space is measured
+        expected = np.full((3, 3), np.nan)
+        expected[1, 1] = 1.0
+        np.testing.assert_allclose(result.covariance, expected, rtol=1e-12)
+        np.testing.assert_allclose(result.uncertainties, [np.nan, 1.0, np.nan])
+        assert result.metadata["covariance_is_placeholder"] is False
 
 
 @pytest.mark.parametrize(
@@ -204,6 +206,26 @@ def test_result_builder_names_the_unidentified_parameters(caplog) -> None:
     solve = _solver_result(J, jac=J, cost=0.5)
     with caplog.at_level("WARNING"):
         result = build_result_from_nlsq(solve, ["f0", "x", "f2", "y", "z"], 30)
-    assert np.isnan(result.uncertainties).all()
+    assert np.isnan(result.uncertainties[[0, 2, 3, 4]]).all()
+    assert np.isfinite(result.uncertainties[1])  # x is outside both dependencies
     text = " ".join(r.getMessage() for r in caplog.records)
-    assert "Not identifiable (null space of the Jacobian): f0, f2, y, z." in text
+    assert "in its null space: f0, f2, y, z." in text
+
+
+def test_estimable_parameters_keep_their_covariance_and_the_rest_is_nan() -> None:
+    rng = np.random.default_rng(2)
+    B = rng.standard_normal((40, 3))
+    J = np.column_stack([B[:, 0], B[:, 1], B[:, 2], B[:, 1] - 2.0 * B[:, 2]])  # d = b - 2c
+    pcov = rank_deficient_covariance(J, cost=3.0, n_data=40, pair=None)
+    reference = np.linalg.pinv(J.T @ J) * (2.0 * 3.0 / (40 - 4))
+    # a is free: its variance and every covariance among free parameters is exact
+    assert pcov[0, 0] == pytest.approx(reference[0, 0], rel=1e-9)
+    assert np.isnan(pcov[1:, :]).all() and np.isnan(pcov[:, 1:]).all()
+
+
+def test_no_parameter_is_called_estimable_when_column_scales_hide_the_coupling() -> None:
+    rng = np.random.default_rng(3)
+    B = rng.standard_normal((40, 2))
+    J = np.column_stack([B[:, 0], 1e12 * B[:, 1], 1e12 * B[:, 1]])
+    assert np.isnan(rank_deficient_covariance(J, cost=1.0, n_data=40, pair=None)).all()
+    assert null_space_parameters(J, ["a", "b", "c"], 40) == ["a", "b", "c"]

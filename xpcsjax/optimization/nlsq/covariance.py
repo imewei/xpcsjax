@@ -137,6 +137,22 @@ def finalize_covariance(
     pcov = np.asarray(pcov, dtype=np.float64)
     if pcov.shape != (n_params, n_params):
         return nan_cov, nan_unc, True
+    # A parameter whose whole row and column are NaN is unknown (see
+    # rank_deficient_covariance); the others are judged by the rule above.
+    nan_axis = np.isnan(pcov)
+    unknown = nan_axis.all(axis=0) & nan_axis.all(axis=1)
+    if unknown.any():
+        if unknown.all():
+            return nan_cov, nan_unc, True
+        known = ~unknown
+        cov_known, unc_known, placeholder = finalize_covariance(
+            pcov[np.ix_(known, known)], int(known.sum())
+        )
+        if placeholder:
+            return nan_cov, nan_unc, True
+        nan_cov[np.ix_(known, known)] = cov_known
+        nan_unc[known] = unc_known
+        return nan_cov, nan_unc, False
     diag = np.diag(pcov)
     if not (np.all(np.isfinite(pcov)) and np.all(diag > 0.0)):
         return nan_cov, nan_unc, True
@@ -144,6 +160,13 @@ def finalize_covariance(
 
 
 _EPS = float(np.finfo(np.float64).eps)
+
+# A parameter is estimable when the Jacobian's null space holds less than this share of
+# its unit coordinate direction; its pseudo-inverse variance is then exact.
+_ESTIMABLE_SHARE = 1e-12
+# Column norms that differ by more than this / eps hide a parameter's coupling to the null
+# space at round-off level (coupling ~ eps * spread), so no parameter is called estimable.
+_SPREAD_TOL = 1e-7
 
 # The dependent column must be a multiple of its partner this closely (unit-norm
 # columns); the heterodyne chain rule gives about 10 eps.
@@ -156,7 +179,7 @@ _HIDDEN_COEF_TOL = 1e-2
 
 
 def null_space_parameters(
-    J: np.ndarray | None, names: list[str], n_data: int, *, share: float = 0.02
+    J: np.ndarray | None, names: list[str], n_data: int, *, share: float = _ESTIMABLE_SHARE
 ) -> list[str]:
     """Names of the parameters that take part in the Jacobian's null space.
 
@@ -189,10 +212,46 @@ def null_space_parameters(
     norm = np.linalg.norm(J, axis=0)
     norm[norm == 0.0] = 1.0
     # RᵀR = JᵀJ: the (p, p) factor has the same right singular vectors as J
-    _, s, vt = np.linalg.svd(np.linalg.qr(J / norm, mode="r"))
+    R = np.empty((0, J.shape[1]))
+    for start in range(0, J.shape[0], _QR_BLOCK_ROWS):  # no second copy of a big J
+        R = np.linalg.qr(np.vstack([R, J[start : start + _QR_BLOCK_ROWS] / norm]), mode="r")
+    _, s, vt = np.linalg.svd(R)
     null = vt[s <= _EPS * max(n_data, J.shape[1]) * s[0]]
+    if not null.size:
+        return []
+    if _EPS * norm.max() / norm.min() > _SPREAD_TOL:
+        return list(names)  # no coupling can be ruled out (see _SPREAD_TOL)
     weight = np.sum(null**2, axis=0)
     return [name for name, w in zip(names, weight, strict=True) if w >= share]
+
+
+def _estimable_covariance(
+    Q: np.ndarray, norm: np.ndarray, cutoff: float, cost: float, n_data: int
+) -> np.ndarray:
+    """``pinv(JᵀJ) · 2·cost / (n − p)`` for the estimable parameters, NaN elsewhere.
+
+    ``Q = J / norm`` has unit-norm columns. A parameter whose coordinate axis is
+    orthogonal to the null space is determined by the data whatever the null
+    directions do, so its variance and its covariances with the other estimable
+    parameters do not depend on which generalised inverse is taken. The others get
+    a NaN row and column: their pseudo-inverse values are minimum-norm artefacts.
+    All-NaN when no parameter is estimable.
+    """
+    p = Q.shape[1]
+    covariance = np.full((p, p), np.nan)
+    if _EPS * norm.max() / norm.min() > _SPREAD_TOL:
+        return covariance
+    _, s, vt = np.linalg.svd(Q)
+    kept = s > cutoff
+    estimable = np.sum(vt[~kept] ** 2, axis=0) < _ESTIMABLE_SHARE
+    if not estimable.any() or not kept.any():
+        return covariance
+    factor = (vt[kept].T / s[kept]) / norm[:, None]
+    scale = 2.0 * cost / (n_data - p)
+    covariance[np.ix_(estimable, estimable)] = (factor @ factor.T)[
+        np.ix_(estimable, estimable)
+    ] * scale
+    return covariance
 
 
 def rank_deficient_covariance(
@@ -231,8 +290,9 @@ def rank_deficient_covariance(
         None when ``J`` is not rank-deficient or the inputs are unusable (keep
         the solver covariance). Otherwise a ``(p, p)`` matrix: the pseudo-inverse
         when ``pair`` is the only dependency, whose two entries are minimum-norm
-        values and not individually meaningful; all-NaN (unknown) in every other
-        case.
+        values and not individually meaningful. In every other case the estimable
+        parameters (see :func:`_estimable_covariance`) keep their entries and the
+        rest get a NaN row and column.
     """
     if J is None or cost is None or not (np.isfinite(cost) and cost >= 0):
         return None
@@ -249,7 +309,7 @@ def rank_deficient_covariance(
     rank = int(np.sum(s > cutoff))
     if rank == p:
         return None
-    unknown = np.full((p, p), np.nan)
+    unknown = _estimable_covariance(Q, norm, cutoff, float(cost), n_data)
     if pair is None or rank != p - 1:
         return unknown
 
@@ -355,7 +415,8 @@ def gauss_newton_covariance(
     :func:`finalize_covariance`'s all-``NaN`` placeholder. With ``check_rank``
     a rank-deficient ``J`` goes to :func:`rank_deficient_covariance` with
     ``pair``: its pseudo-inverse when ``pair`` is the only dependency, otherwise
-    the same ``ValueError``. Without it no pseudo-inverse is used.
+    the estimable parameters' entries with NaN for the rest (``ValueError`` when
+    none is estimable). Without it no pseudo-inverse is used.
     """
     _, J_s, cost = robust_scale_residual_jacobian(f, J, loss=loss, f_scale=f_scale)
     pcov = None
@@ -369,7 +430,8 @@ def gauss_newton_covariance(
         JTJ = J_s.T @ J_s
         del J_s
         pcov = np.linalg.inv(JTJ) * s2
-    if not (np.all(np.isfinite(pcov)) and np.all(np.diag(pcov) > 0.0)):
+    _, _, placeholder = finalize_covariance(pcov, pcov.shape[0])
+    if placeholder:
         raise ValueError("covariance non-finite or non-positive diagonal at popt")
     return pcov
 
