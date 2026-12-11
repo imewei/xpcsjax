@@ -195,7 +195,9 @@ the rendered documentation.
 - The warning for a rank-deficient `two_component` Jacobian now names the parameters
   that are not identifiable. A one-angle fit also cannot separate `phi0` from `v0` and
   `v_offset`, because `phi0` enters only through the constant `cos(phi + phi0)`; before,
-  the log said only that the covariance is unknown (#147).
+  the log said only that the covariance is unknown. Parameters outside the null space
+  now keep their uncertainty instead of every sigma becoming `nan`, on the in-memory
+  and the 1M-point stratified paths (#147).
 - **Breaking:** `dt` and the gap come only from `analyzer_parameters`, never from the
   data or the time spacing. `compute_theoretical_fits` requires `config=`;
   `calculate_diffusion_coefficient` and `calculate_shear_rate` require `dt`. The `t=0`
