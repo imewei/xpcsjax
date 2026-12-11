@@ -398,3 +398,60 @@ def test_homodyne_model_no_legacy_plot_methods():
     assert not hasattr(HomodyneModel, "_generate_heatmap_plots"), (
         "HomodyneModel._generate_heatmap_plots was removed — use xpcsjax.viz.generate_nlsq_plots instead"
     )
+
+
+_HET_CONFIG = {
+    "analyzer_parameters": {
+        "dt": 0.1,
+        "start_frame": 1,
+        "end_frame": 64,
+        "frame_step": 1,
+        "time_unit": "seconds",
+        "scattering": {"wavevector_q": 0.0054},
+        "geometry": {"stator_rotor_gap": 2_000_000.0},
+    },
+    "analysis_mode": "heterodyne",
+}
+
+
+@pytest.mark.parametrize("family", ["heterodyne", "homodyne"])
+def test_orchestrator_exclude_frame0_only_for_heterodyne(
+    family, tmp_path, monkeypatch, request, synthetic_multi_angle_data
+):
+    """Frame 0 is blanked (plots + NPZ) for two_component only; homodyne keeps it."""
+    import xpcsjax.viz.nlsq_plots as nlsq_plots
+
+    het = family == "heterodyne"
+    model = request.getfixturevalue("heterodyne_model" if het else "homodyne_model")
+    result = request.getfixturevalue(
+        "converged_heterodyne_result" if het else "converged_homodyne_result"
+    )
+    config = _HET_CONFIG if het else request.getfixturevalue("minimal_homodyne_config")
+
+    seen: dict[str, list[bool]] = {"plot_residual_map": [], "plot_nlsq_fit": []}
+    for name in seen:
+        real = getattr(nlsq_plots, name)
+
+        def spy(*a, _real=real, _name=name, **kw):
+            seen[_name].append(kw["exclude_frame0"])
+            return _real(*a, **kw)
+
+        monkeypatch.setattr(nlsq_plots, name, spy)
+
+    generate_nlsq_plots(
+        model=model,
+        result=result,
+        data=synthetic_multi_angle_data,
+        config=config,
+        output_dir=tmp_path,
+        plots=("comparison", "residuals"),
+        parallel=False,
+        use_datashader=False,
+    )
+    n_phi = len(synthetic_multi_angle_data["phi_angles_list"])
+    for name, flags in seen.items():
+        assert flags == [het] * n_phi, name
+    res = np.load(tmp_path / "simulated_data" / "c2_fitted_data.npz")["residuals"]
+    assert np.isnan(res[:, 0, :]).all() == het
+    assert np.isnan(res[:, :, 0]).all() == het
+    assert np.isfinite(res[:, 1:, 1:]).all()

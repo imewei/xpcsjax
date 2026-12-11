@@ -82,7 +82,8 @@ Key fit flags:
    ``laminar_flow``, ``two_component``); overrides the YAML.
 ``--phi``
    Space-separated φ angles in degrees to analyse (``type=float``,
-   ``nargs="+"``, e.g. ``--phi 0 45 90``); overrides the config. The
+   ``nargs="+"``, e.g. ``--phi 0 45 90``); overrides the config. Every angle
+   must be finite (``nan`` and ``inf`` are rejected). The
    comma-separated string flag is the separate ``--phi-angles``, scoped to
    simulated-data plotting.
 ``--multistart`` / ``--no-multistart`` / ``--multistart-n N``
@@ -105,8 +106,9 @@ Key fit flags:
 Execution control:
 
 ``--threads N``
-   Sets ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS`` (if unset) and enables XLA
-   multi-threaded Eigen before the JAX import.
+   Sets ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS``, replacing any value
+   inherited from the environment, and enables XLA multi-threaded Eigen before
+   the JAX import.
 ``--no-jit``
    Disable JIT compilation — debugging only, much slower.
 ``-v/--verbose`` (repeatable), ``-q/--quiet``
@@ -163,8 +165,10 @@ Use ``--overwrite`` to replace an existing output file.
 The instrument settings can be given as flags: ``--dt``, ``--q``,
 ``--start-frame``, ``--time-length`` (the last frame, inclusive),
 ``--frame-step`` (must be 1), ``--time-unit`` (must be ``seconds``) and, for
-``laminar_flow``, ``--gap`` (the stator-rotor gap in Å). Settings left unset stay
-``null`` in the file and must be filled in before a fit.
+``laminar_flow``, ``--gap`` (the stator-rotor gap in Å). ``--dt``, ``--q`` and
+``--gap`` must be positive numbers, ``--start-frame`` and ``--time-length``
+positive integers; anything else is rejected when the flags are parsed.
+Settings left unset stay ``null`` in the file and must be filled in before a fit.
 
 Validating the installation
 ---------------------------
