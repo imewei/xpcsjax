@@ -101,18 +101,36 @@ def rescale_covariance_dof(
     return pcov * (dof_solver / dof_valid)
 
 
+def unknown_parameters(pcov: np.ndarray) -> np.ndarray:
+    """Boolean mask of the parameters whose whole row and column of ``pcov`` are NaN.
+
+    This is the one convention for "this parameter has no uncertainty" inside an
+    otherwise usable covariance (see :func:`rank_deficient_covariance`).
+    """
+    nan = np.isnan(np.asarray(pcov, dtype=np.float64))
+    return nan.all(axis=0) & nan.all(axis=1)
+
+
+def unidentified_names(pcov: np.ndarray, names: list[str]) -> list[str]:
+    """Names of the parameters that :func:`unknown_parameters` marks, in column order."""
+    return [names[i] for i in np.flatnonzero(unknown_parameters(pcov)) if i < len(names)]
+
+
 def finalize_covariance(
     pcov: np.ndarray | None, n_params: int, held: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, bool]:
     """Turn a solver covariance into ``(covariance, uncertainties, is_placeholder)``.
 
-    One rule for every path: a covariance is REAL only when every entry is
-    finite and every variance is strictly positive. Anything else — the
-    solver's all-``inf`` singular marker, a pseudo-inverse whose null-space
-    directions read as exactly ``0.0`` variance ("infinite precision"), a
-    negative diagonal from a non-PD Hessian, or no covariance at all — is
-    reported as all-``NaN`` with ``is_placeholder=True`` so it can never be
-    mistaken for a measured uncertainty.
+    One rule for every path: a covariance is REAL only when its entries are
+    finite and every variance is strictly positive. A parameter whose whole row
+    and column are ``NaN`` is unknown (:func:`unknown_parameters`): it stays
+    ``NaN`` and the others are judged on their own block, with
+    ``is_placeholder=False``. Anything else — the solver's all-``inf`` singular
+    marker, a pseudo-inverse whose null-space directions read as exactly ``0.0``
+    variance ("infinite precision"), a negative diagonal from a non-PD Hessian,
+    or no covariance at all — is reported as all-``NaN`` with
+    ``is_placeholder=True`` so it can never be mistaken for a measured
+    uncertainty.
 
     ``held`` marks parameters held by equal bounds. They are not estimated, so their
     covariance row and column are structural zeros: the rule is applied to the free
@@ -137,10 +155,9 @@ def finalize_covariance(
     pcov = np.asarray(pcov, dtype=np.float64)
     if pcov.shape != (n_params, n_params):
         return nan_cov, nan_unc, True
-    # A parameter whose whole row and column are NaN is unknown (see
-    # rank_deficient_covariance); the others are judged by the rule above.
-    nan_axis = np.isnan(pcov)
-    unknown = nan_axis.all(axis=0) & nan_axis.all(axis=1)
+    # An unknown parameter (see unknown_parameters) is skipped; the others are judged
+    # by the rule above.
+    unknown = unknown_parameters(pcov)
     if unknown.any():
         if unknown.all():
             return nan_cov, nan_unc, True
@@ -176,53 +193,6 @@ _COEF_ROUNDOFF = 4.0 * _EPS
 # Largest change, in units of sd_i * sd_j, that coefficients hidden within
 # round-off may make to the covariance of the identifiable parameters.
 _HIDDEN_COEF_TOL = 1e-2
-
-
-def null_space_parameters(
-    J: np.ndarray | None, names: list[str], n_data: int, *, share: float = _ESTIMABLE_SHARE
-) -> list[str]:
-    """Names of the parameters that take part in the Jacobian's null space.
-
-    Uses the rank cutoff of :func:`rank_deficient_covariance` on the unit-norm
-    columns. A parameter is named when the null space holds at least ``share`` of
-    its (unit) coordinate direction, i.e. ``sum_k v_k[i]² >= share`` over the null
-    right singular vectors, which does not depend on how the null basis is rotated.
-
-    Parameters
-    ----------
-    J : np.ndarray or None
-        Solver Jacobian at the solution, shape ``(m, len(names))``.
-    names : list of str
-        Parameter names, one per column of ``J``.
-    n_data : int
-        Number of observations (enters the rank cutoff).
-    share : float, optional
-        Smallest null-space share of a parameter's direction that names it.
-
-    Returns
-    -------
-    list of str
-        Names in column order; empty when ``J`` is full rank or unusable.
-    """
-    if J is None:
-        return []
-    J = np.asarray(J, dtype=np.float64)
-    if J.ndim != 2 or not (len(names) == J.shape[1] <= J.shape[0]) or not np.all(np.isfinite(J)):
-        return []
-    norm = np.linalg.norm(J, axis=0)
-    norm[norm == 0.0] = 1.0
-    # RᵀR = JᵀJ: the (p, p) factor has the same right singular vectors as J
-    R = np.empty((0, J.shape[1]))
-    for start in range(0, J.shape[0], _QR_BLOCK_ROWS):  # no second copy of a big J
-        R = np.linalg.qr(np.vstack([R, J[start : start + _QR_BLOCK_ROWS] / norm]), mode="r")
-    _, s, vt = np.linalg.svd(R)
-    null = vt[s <= _EPS * max(n_data, J.shape[1]) * s[0]]
-    if not null.size:
-        return []
-    if _EPS * norm.max() / norm.min() > _SPREAD_TOL:
-        return list(names)  # no coupling can be ruled out (see _SPREAD_TOL)
-    weight = np.sum(null**2, axis=0)
-    return [name for name, w in zip(names, weight, strict=True) if w >= share]
 
 
 def _estimable_covariance(
@@ -410,9 +380,9 @@ def gauss_newton_covariance(
     """Strict ``s² (JᵀJ)⁻¹`` on the same robust-loss convention as the solver.
 
     ``s² = cost / max(n_valid − n_params, 1)``. A singular ``JᵀJ`` raises
-    ``numpy.linalg.LinAlgError`` and a non-finite or non-positive-diagonal
-    result raises ``ValueError`` — callers map both to
-    :func:`finalize_covariance`'s all-``NaN`` placeholder. With ``check_rank``
+    ``numpy.linalg.LinAlgError`` and a result that :func:`finalize_covariance`
+    reports as a placeholder raises ``ValueError`` — callers map both to its
+    all-``NaN`` placeholder. With ``check_rank``
     a rank-deficient ``J`` goes to :func:`rank_deficient_covariance` with
     ``pair``: its pseudo-inverse when ``pair`` is the only dependency, otherwise
     the estimable parameters' entries with NaN for the rest (``ValueError`` when

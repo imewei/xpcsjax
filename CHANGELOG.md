@@ -197,7 +197,8 @@ the rendered documentation.
   `v_offset`, because `phi0` enters only through the constant `cos(phi + phi0)`; before,
   the log said only that the covariance is unknown. Parameters outside the null space
   now keep their uncertainty instead of every sigma becoming `nan`, on the in-memory
-  and the 1M-point stratified paths (#147).
+  and the 1M-point stratified paths. The 1M-point path names the parameters only when
+  at least one stays estimable (#147).
 - **Breaking:** `dt` and the gap come only from `analyzer_parameters`, never from the
   data or the time spacing. `compute_theoretical_fits` requires `config=`;
   `calculate_diffusion_coefficient` and `calculate_shear_rate` require `dt`. The `t=0`

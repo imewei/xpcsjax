@@ -26,8 +26,9 @@ import numpy as np
 from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import (
     _chunked_jacfwd_dense,
+    finalize_covariance,
     gauss_newton_covariance,
-    null_space_parameters,
+    unidentified_names,
 )
 from xpcsjax.optimization.nlsq.heterodyne_memory import (
     NLSQStrategy,
@@ -1333,9 +1334,11 @@ def fit_heterodyne_stratified_least_squares(
     # them (so an accepted-layer popt and an adapter popt are judged by the same
     # estimator). A rank-deficient Jacobian is judged as on the adapter path:
     # the pseudo-inverse only when the f0/f2 pair is its one dependency (those
-    # two sigmas are labelled not identifiable); anything else, a singular
-    # ``JᵀJ`` or a non-finite / non-positive diagonal is a failure → all-NaN +
-    # ``covariance_is_placeholder``. A bounded accepted-layer popt need not be an
+    # two sigmas are labelled not identifiable); any other dependency leaves NaN
+    # for the parameters in the null space only (``rank_deficient_covariance``),
+    # and the placeholder flag is set only when no parameter is measured. A
+    # singular ``JᵀJ`` or a non-finite / non-positive diagonal is a failure →
+    # all-NaN + ``covariance_is_placeholder``. A bounded accepted-layer popt need not be an
     # interior stationary point, so that case is expected there.
     # The dense-J recompute is also skipped up-front (same all-NaN outcome) when
     # it would exceed the memory budget — the same ``select_nlsq_strategy``
@@ -1354,10 +1357,11 @@ def fit_heterodyne_stratified_least_squares(
             n_valid=_n_obs,
             n_params=int(vec_free.sum()),
         )[0]
+        # Judged on the free block, before held zeros are put back. A NaN row and column
+        # is one unidentified parameter; anything else non-finite or non-positive fails.
+        _cov_placeholder = _cov_placeholder or finalize_covariance(pcov, pcov.shape[0])[2]
         if _any_held:
             pcov = _expand_cov(pcov)
-        # a NaN row/column is one unidentified parameter, not a failed covariance
-        _cov_placeholder = _cov_placeholder or not bool(np.isfinite(np.diag(pcov)).any())
     else:
         n_params = int(vec_free.sum())
         n_data = int(meta["n_data_points"])
@@ -1395,15 +1399,14 @@ def fit_heterodyne_stratified_least_squares(
                 check_rank=True,
                 pair=labelled_pair(_free_names),
             )
-            if not np.all(np.isfinite(pcov)):
-                _unidentified = null_space_parameters(J, _free_names, _n_obs)
-                if _unidentified:
-                    _cov_log.warning(
-                        "Rank-deficient Jacobian: no uncertainty for the parameters in its "
-                        "null space: %s.",
-                        ", ".join(_unidentified),
-                    )
             del J
+            _unidentified = unidentified_names(pcov, _free_names)
+            if _unidentified:
+                _cov_log.warning(
+                    "Rank-deficient Jacobian: no uncertainty for the parameters in its "
+                    "null space: %s.",
+                    ", ".join(_unidentified),
+                )
             if _any_held:
                 pcov = _expand_cov(pcov)
         except (MemoryError, np.linalg.LinAlgError, ValueError, RuntimeError) as _exc:

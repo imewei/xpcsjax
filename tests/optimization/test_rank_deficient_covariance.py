@@ -13,7 +13,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from xpcsjax.optimization.nlsq.covariance import null_space_parameters, rank_deficient_covariance
+from xpcsjax.optimization.nlsq.covariance import (
+    finalize_covariance,
+    gauss_newton_covariance,
+    rank_deficient_covariance,
+    unidentified_names,
+)
 from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_result_from_nlsq,
     label_unidentified_fraction_parameters,
@@ -187,16 +192,13 @@ def test_result_builder_keeps_placeholder_without_a_jacobian() -> None:
     assert np.isnan(result.uncertainties).all()
 
 
-def test_null_space_parameters_names_every_parameter_in_the_null_space() -> None:
-    rng = np.random.default_rng(0)
-    base = rng.standard_normal((50, 4))
-    # d = 2 b - 3 c is exact, whatever the column scales; a is free
-    J = np.column_stack([base[:, 0], base[:, 1], base[:, 2], 2e6 * base[:, 1] - 3e6 * base[:, 2]])
-    names = ["a", "b", "c", "d"]
-    assert null_space_parameters(J, names, 50) == ["b", "c", "d"]
-    assert null_space_parameters(base, names, 50) == []  # full rank
-    assert null_space_parameters(None, names, 50) == []
-    assert null_space_parameters(J, names[:3], 50) == []  # columns do not match names
+def test_unidentified_names_follow_the_nan_pattern() -> None:
+    nan = np.nan
+    pcov = np.array([[1.0, nan, nan], [nan, nan, nan], [nan, nan, 4.0]])
+    assert unidentified_names(pcov, ["a", "b", "c"]) == ["b"]
+    assert unidentified_names(np.eye(3), ["a", "b", "c"]) == []
+    # a NaN in a row only, or in an off-diagonal entry, is not "unknown"
+    assert unidentified_names(np.array([[1.0, nan], [0.0, 1.0]]), ["a", "b"]) == []
 
 
 def test_result_builder_names_the_unidentified_parameters(caplog) -> None:
@@ -214,13 +216,75 @@ def test_result_builder_names_the_unidentified_parameters(caplog) -> None:
 
 def test_estimable_parameters_keep_their_covariance_and_the_rest_is_nan() -> None:
     rng = np.random.default_rng(2)
-    B = rng.standard_normal((40, 3))
-    J = np.column_stack([B[:, 0], B[:, 1], B[:, 2], B[:, 1] - 2.0 * B[:, 2]])  # d = b - 2c
-    pcov = rank_deficient_covariance(J, cost=3.0, n_data=40, pair=None)
-    reference = np.linalg.pinv(J.T @ J) * (2.0 * 3.0 / (40 - 4))
-    # a is free: its variance and every covariance among free parameters is exact
-    assert pcov[0, 0] == pytest.approx(reference[0, 0], rel=1e-9)
-    assert np.isnan(pcov[1:, :]).all() and np.isnan(pcov[:, 1:]).all()
+    B = rng.standard_normal((40, 4))
+    J = np.column_stack([B[:, 0], B[:, 1], B[:, 2], B[:, 3], B[:, 2] - 2.0 * B[:, 3]])
+    pcov = rank_deficient_covariance(J, cost=3.0, n_data=40, pair=None)  # e = c - 2 d
+    # a and b are outside the dependency: their variance and covariance are exact, and
+    # they equal the inverse of the independent columns alone
+    free = [0, 1, 2, 3]
+    reference = np.linalg.inv(J[:, free].T @ J[:, free]) * (2.0 * 3.0 / (40 - 5))
+    np.testing.assert_allclose(pcov[:2, :2], reference[:2, :2], rtol=1e-9)
+    assert unidentified_names(pcov, list("abcde")) == ["c", "d", "e"]
+    assert np.isnan(pcov[2:, :]).all() and np.isnan(pcov[:, 2:]).all()
+
+
+def test_a_zero_column_is_unidentified() -> None:
+    B = np.random.default_rng(4).standard_normal((30, 2))
+    J = np.column_stack([B[:, 0], np.zeros(30), B[:, 1]])
+    pcov = rank_deficient_covariance(J, cost=1.0, n_data=30, pair=None)
+    assert unidentified_names(pcov, ["a", "z", "b"]) == ["z"]
+    assert np.isfinite(pcov[np.ix_([0, 2], [0, 2])]).all()
+
+
+@pytest.mark.parametrize(
+    ("pcov", "held", "expected_unc", "placeholder"),
+    [
+        # one measured parameter among unknown ones
+        (
+            np.array([[np.nan] * 3, [np.nan, 4.0, np.nan], [np.nan] * 3]),
+            None,
+            [np.nan, 2.0, np.nan],
+            False,
+        ),
+        # every parameter unknown
+        (np.full((2, 2), np.nan), None, [np.nan, np.nan], True),
+        # a non-positive variance among the measured ones rejects the whole matrix
+        (np.array([[0.0, np.nan], [np.nan, np.nan]]), None, [np.nan, np.nan], True),
+        # a NaN confined to a row (not row and column) is a failure, not an unknown parameter
+        (np.array([[1.0, np.nan], [0.0, 1.0]]), None, [np.nan, np.nan], True),
+        # held zeros are kept beside an unknown parameter
+        (
+            np.array([[np.nan, np.nan, np.nan], [np.nan, 9.0, np.nan], [np.nan, np.nan, np.nan]]),
+            np.array([False, False, True]),
+            [np.nan, 3.0, 0.0],
+            False,
+        ),
+    ],
+)
+def test_finalize_covariance_partial_rule(pcov, held, expected_unc, placeholder) -> None:
+    n = len(pcov)
+    held_arg = None if held is None else held
+    if held is not None:
+        # the free block is pcov without the held row/column
+        pcov = pcov[np.ix_(~held, ~held)] if pcov.shape[0] == len(held) else pcov
+        pcov = np.pad(pcov, ((0, 1), (0, 1))) if pcov.shape[0] == n - 1 else pcov
+    _, unc, flag = finalize_covariance(pcov, n, held=held_arg)
+    np.testing.assert_allclose(unc, expected_unc)
+    assert flag is placeholder
+
+
+def test_gauss_newton_covariance_returns_the_partial_matrix() -> None:
+    rng = np.random.default_rng(5)
+    B = rng.standard_normal((60, 3))
+    J = np.column_stack([B[:, 0], B[:, 1], B[:, 2], B[:, 1] + B[:, 2]])
+    f = rng.standard_normal(60)
+    pcov = gauss_newton_covariance(f, J, n_valid=60, n_params=4, check_rank=True, pair=None)
+    assert unidentified_names(pcov, list("abcd")) == ["b", "c", "d"]
+    assert np.isfinite(pcov[0, 0]) and pcov[0, 0] > 0
+    with pytest.raises(ValueError):  # nothing is estimable
+        gauss_newton_covariance(
+            f, np.zeros((60, 2)) + B[:, :1], n_valid=60, n_params=2, check_rank=True, pair=None
+        )
 
 
 def test_no_parameter_is_called_estimable_when_column_scales_hide_the_coupling() -> None:
@@ -228,4 +292,3 @@ def test_no_parameter_is_called_estimable_when_column_scales_hide_the_coupling()
     B = rng.standard_normal((40, 2))
     J = np.column_stack([B[:, 0], 1e12 * B[:, 1], 1e12 * B[:, 1]])
     assert np.isnan(rank_deficient_covariance(J, cost=1.0, n_data=40, pair=None)).all()
-    assert null_space_parameters(J, ["a", "b", "c"], 40) == ["a", "b", "c"]
