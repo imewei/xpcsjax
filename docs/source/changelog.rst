@@ -13,7 +13,7 @@ Unreleased
 v0.1.9 — shear-factor fix, stricter inputs, large-data fit fixes, far-lag noise diagnostic
 ------------------------------------------------------------------------------------------
 
-*Released 2026-12-11.*
+*Released 2026-12-12.*
 
 * **Breaking:** the ``laminar_flow`` shear factor was wrong and is fixed (see
   :eq:`hm_c2_laminar`). Refit earlier ``laminar_flow`` data: fitted shear

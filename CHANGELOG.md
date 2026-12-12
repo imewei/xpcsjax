@@ -11,7 +11,7 @@ the rendered documentation.
 
 ## [Unreleased]
 
-## [0.1.9] - 2026-12-11
+## [0.1.9] - 2026-12-12
 
 ### Added
 
