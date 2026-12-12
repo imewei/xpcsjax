@@ -120,19 +120,19 @@ help:
 	@echo "$(BOLD)$(GREEN)TESTING$(RESET)"
 	@echo "  $(CYAN)test$(RESET)                   Run all tests"
 	@echo "  $(CYAN)test-smoke$(RESET)             Run smoke tests (critical tests, fast)"
-	@echo "  $(CYAN)test-fast$(RESET)              Run tests excluding slow tests"
+	@echo "  $(CYAN)test-fast$(RESET)              Alias for test-parallel (no slow marker is defined)"
 	@echo "  $(CYAN)test-ci$(RESET)                Run CI test suite (matches GitHub Actions)"
 	@echo "  $(CYAN)test-ci-full$(RESET)           Run full CI suite with coverage"
 	@echo "  $(CYAN)test-parallel$(RESET)          Run tests in parallel (2-4x faster)"
 	@echo "  $(CYAN)test-all-parallel$(RESET)      Run full test suite in parallel"
-	@echo "  $(CYAN)test-parallel-fast$(RESET)     Run fast tests in parallel"
-	@echo "  $(CYAN)test-heavy-serial$(RESET)      Run heavy live-fit oracles serially (no xdist)"
+	@echo "  $(CYAN)test-parallel-fast$(RESET)     Alias for test-parallel"
+	@echo "  $(CYAN)test-heavy-serial$(RESET)      Run the HEAVY_NODES (slow/flaky synthetic fits) serially, no xdist"
 	@echo "  $(CYAN)test-coverage$(RESET)          Run tests with coverage report"
 	@echo "  $(CYAN)test-coverage-parallel$(RESET) Run coverage with parallel execution"
 	@echo "  $(CYAN)test-core$(RESET)              Run core/model tests only"
 	@echo "  $(CYAN)test-optimization$(RESET)      Run optimization (NLSQ) tests only"
 	@echo "  $(CYAN)test-heterodyne$(RESET)        Run heterodyne tests only"
-	@echo "  $(CYAN)test-characterization$(RESET)  Run characterization (residual-parity) tests"
+	@echo "  $(CYAN)test-characterization$(RESET)  Run characterization (heterodyne residual-parity) tests"
 	@echo "  $(CYAN)test-property$(RESET)          Run property-based tests (Hypothesis)"
 	@echo "  $(CYAN)test-viz$(RESET)               Run viz tests with pytest-mpl snapshot comparison"
 	@echo "  $(CYAN)test-nlsq$(RESET)              Alias for test-optimization"
@@ -153,8 +153,10 @@ help:
 	@echo "  $(CYAN)verify-fast$(RESET)      Quick verification (lint + type-check only, no tests)"
 	@echo ""
 	@echo "$(BOLD)$(GREEN)PERFORMANCE$(RESET)"
-	@echo "  $(CYAN)benchmark$(RESET)        Run performance benchmarks"
-	@echo "  $(CYAN)profile-nlsq$(RESET)     Profile NLSQ optimization"
+	@echo "  $(CYAN)benchmark$(RESET)        Run tests/benchmarks once (no baseline save/compare)"
+	@echo "  $(CYAN)perf-baseline$(RESET)    Pin wall-clock baseline in .benchmarks/"
+	@echo "  $(CYAN)perf-compare$(RESET)     Fail on >25% mean regression vs baseline"
+	@echo "  $(CYAN)profile-nlsq$(RESET)     Check fit_nlsq imports, ready for profiling"
 	@echo ""
 	@echo "$(BOLD)$(GREEN)BUILD & RELEASE$(RESET)"
 	@echo "  $(CYAN)build$(RESET)            Build distribution packages"
@@ -238,9 +240,11 @@ deps-check:
 	@echo "$(BOLD)$(BLUE)Checking xpcsjax core dependencies...$(RESET)"
 	@$(PYTHON) -c "import importlib.util as u; \
 		mods = ['jax', 'jaxlib', 'jaxopt', 'nlsq', 'evosax', \
-		        'numpy', 'scipy', 'h5py', 'yaml', 'psutil', 'tqdm']; \
+		        'numpy', 'scipy', 'h5py', 'yaml', 'filelock', 'psutil', 'tqdm', \
+		        'matplotlib', 'PIL', 'datashader', 'xarray', 'colorcet', \
+		        'PySide6', 'pyqtgraph', 'packaging']; \
 		print('Core deps:'); \
-		[print(f'  {m:10s} = ' + ('OK' if u.find_spec(m) else 'MISSING')) for m in mods]"
+		[print(f'  {m:12s} = ' + ('OK' if u.find_spec(m) else 'MISSING')) for m in mods]"
 
 info:
 	@echo "$(BOLD)$(BLUE)Project Information$(RESET)"
@@ -276,9 +280,10 @@ test-smoke:
 	$(RUN_CMD) $(PYTEST) $(TEST_DIR) -n auto -v --tb=short -x -q $(PARALLEL_DESELECT)
 	@echo "$(BOLD)$(GREEN)✓ Smoke tests passed!$(RESET)"
 
-test-fast:
-	@echo "$(BOLD)$(BLUE)Running fast tests (excluding slow tests)...$(RESET)"
-	$(RUN_CMD) $(PYTEST) $(TEST_DIR) -n auto -m "not slow" -v --tb=short $(PARALLEL_DESELECT)
+# No test carries a `slow` marker (none is registered in pyproject.toml), so the
+# old `-m "not slow"` filter selected the whole suite. Slow nodes are handled by
+# HEAVY_NODES instead; these names are kept as aliases of test-parallel.
+test-fast: test-parallel
 
 test-parallel:
 	@echo "$(BOLD)$(BLUE)Running tests in parallel (2-4x speedup)...$(RESET)"
@@ -298,9 +303,7 @@ test-heavy-serial:
 	@echo "$(BOLD)$(BLUE)Running heavy (slow/flaky) nodes SERIALLY (no xdist)...$(RESET)"
 	$(RUN_CMD) $(PYTEST) $(HEAVY_NODES) $(HEAVY_FILES) -p no:xdist -v --tb=short -rs
 
-test-parallel-fast:
-	@echo "$(BOLD)$(BLUE)Running fast tests in parallel...$(RESET)"
-	$(RUN_CMD) $(PYTEST) $(TEST_DIR) -n auto -m "not slow" -v --tb=short $(PARALLEL_DESELECT)
+test-parallel-fast: test-parallel
 
 test-ci:
 	@echo "$(BOLD)$(BLUE)Running CI test suite (matches GitHub Actions)...$(RESET)"
@@ -337,7 +340,7 @@ test-heterodyne:
 	$(RUN_CMD) $(PYTEST) $(TEST_DIR)/heterodyne -v --tb=short
 
 test-characterization:
-	@echo "$(BOLD)$(BLUE)Running characterization tests (homodyne equivalence)...$(RESET)"
+	@echo "$(BOLD)$(BLUE)Running characterization tests (heterodyne residual parity)...$(RESET)"
 	$(RUN_CMD) $(PYTEST) $(TEST_DIR)/characterization -v --tb=short
 
 test-property:
@@ -401,7 +404,7 @@ quick: format test-smoke
 security:
 	@echo "$(BOLD)$(BLUE)Running SAST (bandit) + dependency CVE scan (pip-audit)...$(RESET)"
 	@$(RUN_CMD) bandit -c pyproject.toml -r $(SRC_DIR) -q
-	@uv export --format requirements-txt --no-hashes -o requirements-audit.txt 2>/dev/null
+	@uv export --format requirements-txt --no-hashes --extra dev -o requirements-audit.txt 2>/dev/null
 	@$(RUN_CMD) pip-audit --requirement requirements-audit.txt --desc --skip-editable
 	@echo "$(BOLD)$(GREEN)✓ Security scan clean!$(RESET)"
 
@@ -475,9 +478,10 @@ verify-fast:
 # ===================
 # Performance targets
 # ===================
+# The suite is opt-in via XPCSJAX_RUN_BENCHMARKS (no `performance` marker exists).
 benchmark:
 	@echo "$(BOLD)$(BLUE)Running performance benchmarks...$(RESET)"
-	$(RUN_CMD) $(PYTEST) $(TEST_DIR) -v -m performance --tb=short
+	@XPCSJAX_RUN_BENCHMARKS=1 $(RUN_CMD) $(PYTEST) tests/benchmarks/ --timeout=300 -v --tb=short
 
 profile-nlsq:
 	@echo "$(BOLD)$(BLUE)Profiling NLSQ optimization...$(RESET)"
@@ -615,7 +619,7 @@ clean: clean-build clean-pyc clean-test
 
 clean-all: clean clean-cache
 	@echo "$(BOLD)$(BLUE)Performing deep clean...$(RESET)"
-	rm -rf data/test_* scripts/output/ .tox/ .nox/ .eggs/
+	rm -rf data/test_* .tox/ .nox/ .eggs/
 	@echo "$(BOLD)$(GREEN)✓ Deep clean complete!$(RESET)"
 	@echo "$(BOLD)Protected directories preserved:$(RESET) .venv/, venv/, .claude/, .codex/, .gemini/, .agent/"
 

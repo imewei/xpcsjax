@@ -13,8 +13,8 @@ dependencies = [
     # JAX ecosystem (CPU-only in v0.1; GPU support is v0.2+)
     "jax>=0.8.2",
     "jaxlib>=0.8.2",
-    "jaxopt>=0.8.3",            # L-BFGS warmup for HYBRID_STREAMING strategy
-    "nlsq>=0.8.2",               # JAX-native trf + CMA-ES + memory routing
+    "jaxopt>=0.8.3",            # L2 hierarchical bounded L-BFGS warm-start (hierarchical.py); unmaintained upstream
+    "nlsq>=0.8.2",               # JAX-native trust-region solve (CurveFit) + CMA-ES; xpcsjax owns strategy routing
     "evosax>=0.2.0",            # CMA-ES JAX backend (BIPOP restart)
     # Data handling
     "h5py>=3.15",
@@ -133,7 +133,8 @@ env = [
 filterwarnings = [
     # jaxopt is no longer maintained; it emits a DeprecationWarning at import
     # time that would fail collection under -W error. Suppress until LBFGSB
-    # in hierarchical.py is migrated to an alternative (tracked as v0.2 work).
+    # in hierarchical.py is migrated to an alternative (optimistix is the planned
+    # replacement but is not a dependency; no migration is scheduled).
     "ignore::DeprecationWarning:jaxopt",
     # pytest-benchmark auto-disables benchmarks when the xdist plugin is active
     # (``make verify`` runs the suite under ``-n auto``). The warning is purely
@@ -178,14 +179,14 @@ markers = [
 
 [tool.coverage.run]
 source = ["xpcsjax"]
-# Slow paths only exercised under the env-gated characterization gate
-# (XPCSJAX_RUN_CHARACTERIZATION=1) or with real >1 GB Twotime HDF5 fixtures.
-# Including them in the default-run denominator misleadingly drops coverage
-# from ~60% (unit-runnable code) to ~23% (whole package). The Phase 5 gate is
-# how these paths get certified; cov reporting should not pretend otherwise.
+# Engine-orchestration and I/O modules whose value is end-to-end behaviour, not
+# line coverage. They are certified by the synthetic parity suite (tests/parity,
+# golden snapshots at rtol=1e-10; the CPU-microarch-gated value compares are
+# forced by `make test-full-local`), since the real-data oracles were removed.
+# Including them in the default-run denominator misleadingly lowers coverage.
 omit = [
-    # Engine orchestration — entry points exercised end-to-end by
-    # tests/characterization (env-gated) and tests/heterodyne (env-gated).
+    # Engine orchestration — entry points exercised end-to-end by tests/parity
+    # and tests/heterodyne.
     "xpcsjax/optimization/nlsq/core.py",
     "xpcsjax/optimization/nlsq/wrapper.py",
     "xpcsjax/optimization/nlsq/strategies/hybrid_streaming.py",
@@ -195,7 +196,7 @@ omit = [
     "xpcsjax/optimization/nlsq/recovery.py",
     "xpcsjax/optimization/nlsq/progress.py",
     "xpcsjax/optimization/nlsq/result_builder.py",
-    # I/O and perf infra — only meaningful with real HDF5 fixtures.
+    # I/O and memory infra — only meaningful with real HDF5 files / host RAM.
     "xpcsjax/data/memory_manager.py",
     "xpcsjax/utils/path_validation.py",
 ]
@@ -237,8 +238,8 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "D", "T20", "RET", "PERF", "RUF100
 #   The xpcsjax/ surface is held at zero D-violations; this gate keeps docstrings
 #   consistent (numpydoc sections, imperative summaries) and prevents drift back
 #   to the mixed Google-style the codebase started from. Enforced on xpcsjax/
-#   only — tests/ and scripts/ are exempt below (their docstrings are not part of
-#   the public / Sphinx-rendered API).
+#   only — tests/ is exempt below (its docstrings are not part of the public /
+#   Sphinx-rendered API).
 # PERF401/PERF403 — "rewrite this loop as a comprehension": the remaining sites
 #   are small, readable loops; the rewrite buys nothing measurable.
 ignore = ["E501", "N806", "N803", "PERF401", "PERF403"]
@@ -249,12 +250,11 @@ ignore = ["E501", "N806", "N803", "PERF401", "PERF403"]
 convention = "numpy"
 
 [tool.ruff.lint.per-file-ignores]
-# tests/ and scripts/ are not part of the rendered API surface; do not enforce the
-# pydocstyle (D) gate there. (They carry pre-existing Google-style/undocumented
-# docstrings; converting them is out of scope and the D406/D407 autofix would
-# half-convert Google sections into a broken hybrid.)
+# tests/ is not part of the rendered API surface; do not enforce the pydocstyle
+# (D) gate there. (It carries pre-existing Google-style/undocumented docstrings;
+# converting them is out of scope and the D406/D407 autofix would half-convert
+# Google sections into a broken hybrid.)
 "tests/**" = ["D", "T20"]
-"scripts/**" = ["D"]
 # These modules intentionally execute code before their module-level imports:
 # the package __init__ sets JAX env vars (JAX_ENABLE_X64, XLA_FLAGS) before any
 # JAX import, and the viz module probes optional deps before importing them. So
@@ -273,8 +273,8 @@ convention = "numpy"
 # Mirrors homodyne and heterodyne. Skips rationale:
 #   B101 — asserts are used for invariants in physics / NLSQ hot paths
 #   B110 — try/except/pass common in I/O fallback shims
-#   B403 — serialization import required for HYBRID_STREAMING worker pool
-#   B404 — subprocess used in scripts/ for baseline generation
+#   B403 — pickle import in optimization/nlsq/multistart.py (ProcessPool workers)
+#   B404 — subprocess import in device/cpu.py (CPU/NUMA topology probing)
 #   B603 — subprocess calls are controlled, no untrusted input
 exclude_dirs = ["tests", "docs", "build", "dist"]
 skips = ["B101", "B110", "B403", "B404", "B603"]

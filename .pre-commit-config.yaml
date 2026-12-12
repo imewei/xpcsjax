@@ -5,7 +5,7 @@
 # Derived from homodyne/.pre-commit-config.yaml. Divergences:
 #   - Python pinned to 3.12 (xpcsjax requires-python = ">=3.12")
 #   - mypy additional_dependencies tuned for xpcsjax: arviz dropped
-#     (Bayesian/CMC is permanently out of scope), evosax/jaxopt
+#     (no posterior-sampling pathway ships in the package), evosax/jaxopt
 #     added (xpcsjax-specific deps), and homodyne's web/CLI stubs
 #     (types-requests/Pygments/colorama/decorator/setuptools) dropped —
 #     xpcsjax imports none of those modules.
@@ -35,7 +35,7 @@ repos:
 
   # Python linting and formatting (ruff replaces flake8, isort, black)
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.5
+    rev: v0.17.7
     hooks:
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
@@ -63,7 +63,7 @@ repos:
     # Pinned to match the mypy version uv.lock resolves (CI runs `uv run mypy`).
     # A stale rev here (older mypy) diverges from CI: e.g. mypy 1.19 flagged a
     # dict.get(...) chain that 2.1 infers cleanly. Bump in lockstep with uv.lock.
-    rev: v2.1.0
+    rev: v2.4.1
     hooks:
       - id: mypy
         # Mirror the CI type gate exactly: `uv run mypy xpcsjax` (ci.yml "Type
@@ -111,7 +111,7 @@ repos:
     hooks:
       - id: nbqa-ruff
         args: [--ignore=E402, --ignore=B905]
-        additional_dependencies: [ruff>=0.15.5]
+        additional_dependencies: [ruff>=0.17.7]
 
 default_language_version:
   python: python3.12
