@@ -3,8 +3,8 @@
 # Unified JAX-native XPCS NLSQ fitting (homodyne + heterodyne)
 
 .PHONY: help install dev dev-install env-info deps-check version info \
-        test test-smoke test-fast test-ci test-ci-full test-coverage test-coverage-parallel \
-        test-parallel test-all-parallel test-parallel-fast test-heavy-serial \
+        test test-smoke test-ci test-ci-full test-coverage test-coverage-parallel \
+        test-parallel test-all-parallel test-heavy-serial \
         test-core test-optimization test-heterodyne test-characterization test-property \
         test-viz test-nlsq test-quick test-full-local \
         format lint type-check check quality quick pre-commit install-hooks completion \
@@ -120,12 +120,10 @@ help:
 	@echo "$(BOLD)$(GREEN)TESTING$(RESET)"
 	@echo "  $(CYAN)test$(RESET)                   Run all tests"
 	@echo "  $(CYAN)test-smoke$(RESET)             Run smoke tests (critical tests, fast)"
-	@echo "  $(CYAN)test-fast$(RESET)              Alias for test-parallel (no slow marker is defined)"
 	@echo "  $(CYAN)test-ci$(RESET)                Run CI test suite (matches GitHub Actions)"
 	@echo "  $(CYAN)test-ci-full$(RESET)           Run full CI suite with coverage"
 	@echo "  $(CYAN)test-parallel$(RESET)          Run tests in parallel (2-4x faster)"
 	@echo "  $(CYAN)test-all-parallel$(RESET)      Run full test suite in parallel"
-	@echo "  $(CYAN)test-parallel-fast$(RESET)     Alias for test-parallel"
 	@echo "  $(CYAN)test-heavy-serial$(RESET)      Run the HEAVY_NODES (slow/flaky synthetic fits) serially, no xdist"
 	@echo "  $(CYAN)test-coverage$(RESET)          Run tests with coverage report"
 	@echo "  $(CYAN)test-coverage-parallel$(RESET) Run coverage with parallel execution"
@@ -244,7 +242,9 @@ deps-check:
 		        'matplotlib', 'PIL', 'datashader', 'xarray', 'colorcet', \
 		        'PySide6', 'pyqtgraph', 'packaging']; \
 		print('Core deps:'); \
-		[print(f'  {m:12s} = ' + ('OK' if u.find_spec(m) else 'MISSING')) for m in mods]"
+		[print(f'  {m:12s} = ' + ('OK' if u.find_spec(m) else 'MISSING')) for m in mods]; \
+		missing = [m for m in mods if not u.find_spec(m)]; \
+		raise SystemExit(f'Missing dependencies: {missing}' if missing else 0)"
 
 info:
 	@echo "$(BOLD)$(BLUE)Project Information$(RESET)"
@@ -280,11 +280,6 @@ test-smoke:
 	$(RUN_CMD) $(PYTEST) $(TEST_DIR) -n auto -v --tb=short -x -q $(PARALLEL_DESELECT)
 	@echo "$(BOLD)$(GREEN)✓ Smoke tests passed!$(RESET)"
 
-# No test carries a `slow` marker (none is registered in pyproject.toml), so the
-# old `-m "not slow"` filter selected the whole suite. Slow nodes are handled by
-# HEAVY_NODES instead; these names are kept as aliases of test-parallel.
-test-fast: test-parallel
-
 test-parallel:
 	@echo "$(BOLD)$(BLUE)Running tests in parallel (2-4x speedup)...$(RESET)"
 	$(RUN_CMD) $(PYTEST) $(TEST_DIR) -n auto -v --tb=short $(PARALLEL_DESELECT)
@@ -302,8 +297,6 @@ test-all-parallel:
 test-heavy-serial:
 	@echo "$(BOLD)$(BLUE)Running heavy (slow/flaky) nodes SERIALLY (no xdist)...$(RESET)"
 	$(RUN_CMD) $(PYTEST) $(HEAVY_NODES) $(HEAVY_FILES) -p no:xdist -v --tb=short -rs
-
-test-parallel-fast: test-parallel
 
 test-ci:
 	@echo "$(BOLD)$(BLUE)Running CI test suite (matches GitHub Actions)...$(RESET)"
@@ -408,19 +401,21 @@ security:
 	@$(RUN_CMD) pip-audit --requirement requirements-audit.txt --desc --skip-editable
 	@echo "$(BOLD)$(GREEN)✓ Security scan clean!$(RESET)"
 
-# Perf-regression suite. Opt-in via env var so dev smoke stays fast. Saves a
-# baseline JSON to .benchmarks/ for cross-run comparison.
+# Perf-regression suite (tests/benchmarks). It is NOT gated: the default suite
+# runs it too, as ordinary tests (pytest-benchmark disables itself under xdist).
+# These targets run it alone with a timeout and save/compare a baseline JSON in
+# .benchmarks/.
 #   make perf-baseline      → pin current wall-clocks as the baseline
 #   make perf-compare       → run and fail on >25% mean regression
 perf-baseline:
 	@echo "$(BOLD)$(BLUE)Running performance regression suite (baseline)...$(RESET)"
-	@XPCSJAX_RUN_BENCHMARKS=1 $(RUN_CMD) $(PYTEST) tests/benchmarks/ \
+	@$(RUN_CMD) $(PYTEST) tests/benchmarks/ \
 		--benchmark-save=baseline --timeout=300 -v
 	@echo "$(BOLD)$(GREEN)✓ Baseline pinned in .benchmarks/$(RESET)"
 
 perf-compare:
 	@echo "$(BOLD)$(BLUE)Running performance regression suite (compare to baseline)...$(RESET)"
-	@XPCSJAX_RUN_BENCHMARKS=1 $(RUN_CMD) $(PYTEST) tests/benchmarks/ \
+	@$(RUN_CMD) $(PYTEST) tests/benchmarks/ \
 		--benchmark-compare=baseline --benchmark-compare-fail=mean:25% \
 		--timeout=300 -v
 	@echo "$(BOLD)$(GREEN)✓ Within 25% of baseline$(RESET)"
@@ -478,10 +473,10 @@ verify-fast:
 # ===================
 # Performance targets
 # ===================
-# The suite is opt-in via XPCSJAX_RUN_BENCHMARKS (no `performance` marker exists).
+# No `performance` marker exists; select the suite by path.
 benchmark:
 	@echo "$(BOLD)$(BLUE)Running performance benchmarks...$(RESET)"
-	@XPCSJAX_RUN_BENCHMARKS=1 $(RUN_CMD) $(PYTEST) tests/benchmarks/ --timeout=300 -v --tb=short
+	@$(RUN_CMD) $(PYTEST) tests/benchmarks/ --timeout=300 -v --tb=short
 
 profile-nlsq:
 	@echo "$(BOLD)$(BLUE)Profiling NLSQ optimization...$(RESET)"

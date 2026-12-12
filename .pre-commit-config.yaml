@@ -35,7 +35,7 @@ repos:
 
   # Python linting and formatting (ruff replaces flake8, isort, black)
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.6
     hooks:
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
@@ -111,7 +111,7 @@ repos:
     hooks:
       - id: nbqa-ruff
         args: [--ignore=E402, --ignore=B905]
-        additional_dependencies: [ruff>=0.17.7]
+        additional_dependencies: [ruff>=0.17.6]
 
 default_language_version:
   python: python3.12

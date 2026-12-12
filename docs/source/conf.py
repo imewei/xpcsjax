@@ -258,8 +258,7 @@ latex_elements = {
     #   \LT@p@ftntext, but Sphinx pins longtable to v4.13, so every build warned
     #   "Command \LT@p@ftntext has changed". The document has no footnotes.
     "passoptionstopackages": r"""
-\PassOptionsToPackage{unicode,pdfencoding=auto,psdextra}{hyperref}
-\PassOptionsToPackage{hyperfootnotes=false}{hyperref}
+\PassOptionsToPackage{unicode,pdfencoding=auto,psdextra,hyperfootnotes=false}{hyperref}
 """,
     "preamble": r"""
 \usepackage{amsmath}

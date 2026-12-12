@@ -23,12 +23,11 @@ closes that gap with three ``pytest-benchmark`` micro-benchmarks:
 Output:
     Pytest-benchmark writes per-run JSON to ``.benchmarks/``. Use::
 
-        XPCSJAX_RUN_BENCHMARKS=1 uv run pytest tests/benchmarks/ \\
-            --benchmark-save=baseline
+        uv run pytest tests/benchmarks/ --benchmark-save=baseline
 
     to pin a baseline, and::
 
-        XPCSJAX_RUN_BENCHMARKS=1 uv run pytest tests/benchmarks/ \\
+        uv run pytest tests/benchmarks/ \\
             --benchmark-compare=baseline --benchmark-compare-fail=mean:25%
 
     to fail CI on a >25% mean regression.

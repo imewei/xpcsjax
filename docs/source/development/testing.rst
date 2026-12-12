@@ -129,7 +129,6 @@ To run everything in parallel (recommended on multi-core machines):
 .. code-block:: shell
 
    make test-parallel          # tests/ with -n auto
-   make test-parallel-fast     # alias of test-parallel (no slow marker is defined)
 
 Smoke and verify gates
 ----------------------
