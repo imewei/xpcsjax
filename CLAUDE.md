@@ -283,6 +283,8 @@ through the shared `AntiDegeneracyController`) and aligning heterodyne's standar
 L2 onto `HierarchicalOptimizer` (currently an inline two-stage implementation).
 Neither is required for mechanism parity; both are architectural cleanups.
 
+> **Historical (pre-Phase-1).** The "Gap A" stance below is superseded by the Phase 1 block that follows; see that block for current policy.
+
 **Gap A is NOT a parity gap — do not "fix" it by routing heterodyne through the
 controller.** The parity target is laminar's *standard* path, and that path is
 itself inline: `wrapper.py` has **zero** `AntiDegeneracyController` uses. The
@@ -398,11 +400,11 @@ Default five canonical labels (needs-triage, needs-info, ready-for-agent, ready-
 
 ### Domain docs
 
-Single-context (`CONTEXT.md` + `docs/adr/` at repo root). See `docs/agents/domain.md`.
+Single-context (`docs/adr/` at repo root; `CONTEXT.md` is local-only/gitignored and may be absent). See `docs/agents/domain.md`.
 
 ## .context 项目上下文
 
-> 项目使用 `.context/` 管理开发决策上下文。
+> 项目使用 `.context/` 管理开发决策上下文。**本地专用、已 gitignore，新克隆中可能不存在；缺失时直接跳过，不视为错误。**
 
 - 编码规范：`.context/prefs/coding-style.md`
 - 工作流规则：`.context/prefs/workflow.md`
