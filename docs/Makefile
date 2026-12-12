@@ -54,9 +54,11 @@ latexpdf:
 	  > "$(BUILDDIR)/latexpdf.stdout.log" 2>&1 \
 	  && echo "make latexpdf: PDF written to $(BUILDDIR)/latex/xpcsjax.pdf" \
 	  || (cat "$(BUILDDIR)/latexpdf.stdout.log"; exit 1)
-	@if grep -qE "(Warning|Error|undefined|multiply|Underfull|Overfull|^!)" \
-	   "$(BUILDDIR)/latex/xpcsjax.log" 2>/dev/null \
-	   | grep -vE "^(Package: |\\\\TU/|infwarerr|FreeMono|FreeSerif)"; then \
+	@test -f "$(BUILDDIR)/latex/xpcsjax.log" \
+	  || { echo "ERROR: $(BUILDDIR)/latex/xpcsjax.log not found"; exit 1; }
+	@if grep -E "(Warning|Error|undefined|multiply|Underfull|Overfull|^!)" \
+	   "$(BUILDDIR)/latex/xpcsjax.log" \
+	   | grep -vE "^(Package: |\\\\TU/|infwarerr|FreeMono|FreeSerif)" | grep -q .; then \
 	  echo "ERROR: real warnings in $(BUILDDIR)/latex/xpcsjax.log"; \
 	  exit 1; \
 	fi
