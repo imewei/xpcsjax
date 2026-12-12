@@ -182,8 +182,8 @@ the residual weighting was a default value and the absolute scale of
 :math:`\chi^2_\nu` should be treated as advisory rather than
 absolute. The ranking between fits is still meaningful.
 
-Which :math:`\sigma` each route divided by
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Which sigma each route divided by
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :math:`\chi^2` is only comparable between fits that divided by the same
 :math:`\sigma`. The routes do not. ``device_info["sigma_basis"]`` records what

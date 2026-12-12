@@ -250,13 +250,21 @@ latex_elements = {
     # cmap is a pdftex-only package; under xelatex it just prints a warning
     # at start and exits. Skip it entirely.
     "cmappkg": "",
+    # hyperref is loaded by Sphinx before the "preamble" below, so its options must
+    # be passed here (emitted ahead of \usepackage{hyperref}), not in "preamble".
+    # unicode/psdextra: xelatex would otherwise crash on math in section headings
+    #   such as ``:math:`\chi^2``` when hyperref builds the PDF bookmark.
+    # hyperfootnotes=false: hyperref's longtable footnote patch CheckCommand-compares
+    #   \LT@p@ftntext, but Sphinx pins longtable to v4.13, so every build warned
+    #   "Command \LT@p@ftntext has changed". The document has no footnotes.
+    "passoptionstopackages": r"""
+\PassOptionsToPackage{unicode,pdfencoding=auto,psdextra}{hyperref}
+\PassOptionsToPackage{hyperfootnotes=false}{hyperref}
+""",
     "preamble": r"""
 \usepackage{amsmath}
 \usepackage{amssymb}
 \usepackage{unicode-math}
-% Help hyperref render Unicode/math characters in PDF bookmarks. Without this,
-% xelatex crashes on section headings that contain math like ``:math:`\chi^2```.
-\PassOptionsToPackage{unicode,pdfencoding=auto,psdextra}{hyperref}
 % Sphinx-rendered autodoc can produce deeply nested itemize blocks (NumPy-style
 % docstrings → field lists → bullet lists → ...). LaTeX caps nesting at 4 by
 % default; bump it so xelatex can render them.

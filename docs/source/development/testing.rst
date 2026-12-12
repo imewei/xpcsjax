@@ -129,7 +129,7 @@ To run everything in parallel (recommended on multi-core machines):
 .. code-block:: shell
 
    make test-parallel          # tests/ with -n auto
-   make test-parallel-fast     # tests/ with -n auto and -m "not slow"
+   make test-parallel-fast     # alias of test-parallel (no slow marker is defined)
 
 Smoke and verify gates
 ----------------------
@@ -144,11 +144,10 @@ checkpoint.
 
     .. code-block:: shell
 
-       uv run pytest tests -n auto -v --tb=short -x -q \
-         --deselect "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
-         --deselect "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
-         --deselect "tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit" \
-         --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout"
+       uv run pytest tests -n auto -v --tb=short -x -q $(PARALLEL_DESELECT)
+
+    where ``PARALLEL_DESELECT`` expands to one ``--deselect`` per ``HEAVY_NODES``
+    entry.
 
     Run ``make test-smoke`` directly rather than copying this by hand —
     the Makefile's ``HEAVY_NODES``/``PARALLEL_DESELECT`` variables are the
