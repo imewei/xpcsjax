@@ -32,7 +32,7 @@ from nlsq import curve_fit, curve_fit_large  # noqa: E402
 
 from xpcsjax.optimization.nlsq.chunked_gls import (  # noqa: E402
     chunked_gls_strategy,
-    used_chunked_gls,
+    flag_chunked_gls,
 )
 from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks  # noqa: E402
 
@@ -321,8 +321,7 @@ class LargeDatasetExecutor(OptimizationExecutor):
             # explicit success flag means the solve completed — infer success.
             info.setdefault("success", True)
             info["strategy"] = "large"
-            if used_chunked_gls(large_strategy, len(ydata)):
-                info["chunked_gls_approximation"] = True
+            flag_chunked_gls(info, large_strategy, len(ydata))
             if dropped_chunks:
                 # Chunks left out of the fit: not converged, as in recovery.py.
                 info["dropped_chunks"] = list(dropped_chunks)

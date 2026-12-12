@@ -18,6 +18,7 @@ import numpy as np
 # nlsq imports — MUST precede any JAX import so nlsq can set x64 mode
 # ---------------------------------------------------------------------------
 from nlsq import CurveFit, curve_fit, curve_fit_large
+from nlsq.streaming import Auto
 
 try:
     from nlsq import AdaptiveHybridStreamingOptimizer, HybridStreamingConfig
@@ -30,7 +31,7 @@ except ImportError:
 
 import jax.numpy as jnp
 
-from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, used_chunked_gls
+from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, flag_chunked_gls
 from xpcsjax.optimization.nlsq.fallback_chain import is_allocation_failure
 from xpcsjax.optimization.nlsq.gradient_monitor import _get_debug_curvefit_callback
 from xpcsjax.optimization.nlsq.heterodyne_adapter_base import NLSQAdapterBase
@@ -1053,21 +1054,15 @@ class NLSQWrapper(NLSQAdapterBase):
                         config=config,
                     )
                 wall_time = time.perf_counter() - start_time
+                metadata: dict[str, Any] = {"strategy": tier.value, "attempt": attempt}
+                if tier == NLSQStrategy.LARGE:
+                    flag_chunked_gls(metadata, self._large_strategy(config), len(ydata))
                 result = build_result_from_nlsq(
                     nlsq_result=raw_result,
                     parameter_names=self._parameter_names,
                     n_data=n_data,
                     wall_time=wall_time,
-                    metadata={
-                        "strategy": tier.value,
-                        "attempt": attempt,
-                        **(
-                            {"chunked_gls_approximation": True}
-                            if tier == NLSQStrategy.LARGE
-                            and used_chunked_gls(self._large_strategy(config), len(ydata))
-                            else {}
-                        ),
-                    },
+                    metadata=metadata,
                 )
 
                 if dropped_chunks:
@@ -1200,7 +1195,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 solver_kwargs["max_nfev"] = config.max_nfev
         return solver_kwargs
 
-    def _large_strategy(self, config: NLSQConfig | None) -> Any:
+    def _large_strategy(self, config: NLSQConfig | None) -> Auto:
         """Explicit ``curve_fit_large`` strategy; chunked GLS at >= 1M points."""
         return chunked_gls_strategy(**self._solver_kwargs(config))
 

@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, used_chunked_gls
+from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, flag_chunked_gls
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -397,7 +397,7 @@ def execute_optimization_with_fallback(
     """
     current_strategy = strategy
     strategy_attempts: list[OptimizationStrategy] = []
-    _conv_kw: dict[str, float] = {
+    _conv_kw: dict[str, Any] = {
         "gtol": 1e-6,
         "ftol": 1e-6,
         "max_nfev": 5000,
@@ -507,8 +507,7 @@ def execute_optimization_with_fallback(
                     popt, pcov, info = handle_nlsq_result(result, current_strategy)
                     if dropped_chunks:
                         info["dropped_chunks"] = list(dropped_chunks)
-                    if used_chunked_gls(_large_strategy, len(ydata)):
-                        info["chunked_gls_approximation"] = True
+                    flag_chunked_gls(info, _large_strategy, len(ydata))
                 else:
                     from xpcsjax.optimization.nlsq.gradient_monitor import (
                         _get_debug_curvefit_callback,

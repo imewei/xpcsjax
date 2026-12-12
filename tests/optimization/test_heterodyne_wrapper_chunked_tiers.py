@@ -55,6 +55,20 @@ def test_chunked_tier_fits_64_rows_in_16_row_batches(tier, monkeypatch):
     np.testing.assert_allclose(result.parameters, [2.0, 1.0], rtol=1e-3, atol=1e-3)
 
 
+def test_large_tier_metadata_flags_chunked_gls_only_when_it_ran_in_chunks(monkeypatch):
+    plain = _fit(NLSQStrategy.LARGE, monkeypatch)
+    assert "chunked_gls_approximation" not in plain.metadata  # 64 points: below the 1M threshold
+
+    real = ad.NLSQWrapper._large_strategy
+    monkeypatch.setattr(
+        ad.NLSQWrapper,
+        "_large_strategy",
+        lambda self, config: dataclasses.replace(real(self, config), size_threshold=1),
+    )
+    flagged = _fit(NLSQStrategy.LARGE, monkeypatch)
+    assert flagged.metadata["chunked_gls_approximation"] is True
+
+
 def _allocation_run(monkeypatch, failure, enable_recovery):
     """Fail the LARGE tier with ``failure``; the STANDARD tier is the real solver."""
     wrapper = ad.NLSQWrapper(["a", "b"], enable_recovery=enable_recovery)

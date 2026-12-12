@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, used_chunked_gls
+from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, flag_chunked_gls
 from xpcsjax.optimization.nlsq.covariance import _rho
 from xpcsjax.optimization.nlsq.fallback_chain import (
     OptimizationStrategy,
@@ -251,7 +251,7 @@ def execute_with_recovery(
     _conv = convergence or {}
     # ``recovery.max_attempts`` (floor of 1); unset keeps the historical 3.
     max_retries = 3 if max_attempts is None else max(1, int(max_attempts))
-    _tol_kwargs: dict[str, float] = {
+    _tol_kwargs: dict[str, Any] = {
         "gtol": float(_conv.get("gtol", 1e-6)),
         "ftol": float(_conv.get("ftol", 1e-6)),
         "max_nfev": int(_conv.get("max_nfev", 5000)),
@@ -355,8 +355,7 @@ def execute_with_recovery(
                     )
                 popt, pcov, info = handle_nlsq_result_fn(result, OptimizationStrategy.LARGE)
                 info["initial_cost"] = initial_cost
-                if used_chunked_gls(_large_strategy, len(ydata)):
-                    info["chunked_gls_approximation"] = True
+                flag_chunked_gls(info, _large_strategy, len(ydata))
                 if dropped_chunks:
                     info["dropped_chunks"] = list(dropped_chunks)
             else:
@@ -673,7 +672,7 @@ def diagnose_error(
             "  - Reduce time points via subsampling (1001x1001 -> 200x200)",
             "  - Use smaller time window in config (frames: 1000-2000 -> 1000-1500)",
             "ALTERNATIVE: Increase system memory or use machine with more RAM",
-            "NOTE: curve_fit_large() is disabled - residual function not chunk-aware",
+            "NOTE: the chunked large-data tier does not lower memory use; reduce the data first",
         ]
         diagnostic["recovery_strategy"] = {
             "action": "no_recovery_available",

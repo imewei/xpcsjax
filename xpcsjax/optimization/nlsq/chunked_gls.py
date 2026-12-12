@@ -6,8 +6,9 @@ uses the exact full-batch streaming solver, which does not support the options x
 always passes (``loss``, ``x_scale``, ``verbose``, ``tr_solver``). It then falls back to
 chunked GLS with a ``UserWarning``. Chunked GLS fits each chunk separately and combines
 the chunk optima by precision, so it is **not** full-batch equivalent for nonlinear,
-robust-loss or bounded fits. It stays reachable from xpcsjax only through an explicit
-``strategy_override`` or as a fallback after a better route fails.
+robust-loss or bounded fits. It stays reachable from xpcsjax through an explicit
+``strategy_override``, as a fallback after a better route fails, or as the heterodyne LARGE
+tier when the Jacobian exceeds memory.
 
 ``chunked_gls_strategy`` makes that choice explicit without changing routing: the same
 in-memory/chunked split nlsq builds from the legacy keywords, with ``exact=None`` so the
@@ -17,12 +18,17 @@ whether a call actually took the chunked path, so the result can say so.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from nlsq.streaming import Auto, Chunked, InMemory
 
+from xpcsjax.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+CHUNKED_GLS_KEY = "chunked_gls_approximation"
 CHUNKED_GLS_NOTE = (
-    "chunked_gls_approximation: the fit combined per-chunk optima (nlsq chunked GLS), "
+    f"{CHUNKED_GLS_KEY}: the fit combined per-chunk optima (nlsq chunked GLS), "
     "which is not equivalent to a full-batch fit for nonlinear, robust-loss or bounded "
     "problems; parameters and covariance can differ from a single full-data solve"
 )
@@ -30,7 +36,7 @@ CHUNKED_GLS_NOTE = (
 
 def chunked_gls_strategy(
     *,
-    stability: Any = False,
+    stability: Literal["auto", "check", False] | None = False,
     rescale_data: bool = True,
     size_threshold: int = 1_000_000,
     chunk_size: int | None = None,
@@ -61,3 +67,17 @@ def chunked_gls_strategy(
 def used_chunked_gls(strategy: Auto, n_points: int) -> bool:
     """Return whether ``curve_fit_large(strategy=...)`` fits ``n_points`` points in chunks."""
     return isinstance(strategy.resolve(int(n_points)), Chunked)
+
+
+def flag_chunked_gls(info: dict[str, Any], strategy: Auto, n_points: int) -> None:
+    """Set the approximation flag on ``info`` when the call fit ``n_points`` in chunks."""
+    if used_chunked_gls(strategy, n_points):
+        info[CHUNKED_GLS_KEY] = True
+
+
+def surface_chunked_gls(info: Any, recovery_actions: list[str] | None) -> list[str] | None:
+    """Log the approximation note and append it to ``recovery_actions`` when ``info`` is flagged."""
+    if not (isinstance(info, dict) and info.get(CHUNKED_GLS_KEY)):
+        return recovery_actions
+    logger.warning(CHUNKED_GLS_NOTE)
+    return [*(recovery_actions or []), CHUNKED_GLS_NOTE]

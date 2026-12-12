@@ -311,6 +311,9 @@ Typical tags are:
   unknown covariance was kept.
 * ``"strategy_fallback_to_<strategy>"`` — the strategy router fell back
   to another strategy mid-fit (e.g. ``strategy_fallback_to_standard``).
+* ``"chunked_gls_approximation: <note>"`` — the fit was solved by NLSQ's chunked
+  GLS (1,000,000 or more points, or an explicit chunked strategy), which combines
+  per-chunk optima; parameters and covariance can differ from a full-batch fit.
 * ``"nlsq_dropped_chunks: <report>"`` — NLSQ's chunked solver (1,000,000 or
   more residual rows) left chunks out of the fit because they failed or had an
   unusable covariance. The result is ``"partial"`` (a single fit that is

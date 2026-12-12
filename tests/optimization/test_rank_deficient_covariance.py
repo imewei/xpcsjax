@@ -220,7 +220,7 @@ def test_estimable_parameters_keep_their_covariance_and_the_rest_is_nan() -> Non
     J = np.column_stack([B[:, 0], B[:, 1], B[:, 2], B[:, 3], B[:, 2] - 2.0 * B[:, 3]])
     pcov = rank_deficient_covariance(J, cost=3.0, n_data=40, pair=None)  # e = c - 2 d
     # a and b are outside the dependency: their variance and covariance are exact, and
-    # they equal the inverse of the columns outside the dependency alone
+    # they equal the leading block of the inverse over a-d (e = c - 2 d dropped)
     free = [0, 1, 2, 3]
     reference = np.linalg.inv(J[:, free].T @ J[:, free]) * (2.0 * 3.0 / (40 - 5))
     np.testing.assert_allclose(pcov[:2, :2], reference[:2, :2], rtol=1e-9)

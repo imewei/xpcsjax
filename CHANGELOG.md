@@ -82,9 +82,9 @@ the rendered documentation.
 - **Chunked GLS is explicit and reported.** The four `curve_fit_large` call sites pass
   `Auto(exact=None, ...)` (`xpcsjax/optimization/nlsq/chunked_gls.py`), which keeps their
   routing and numerics and drops the `nlsq` "exact streaming not used" warning. A fit that
-  took the chunked path (1M points or more) logs a warning and carries a
-  `chunked_gls_approximation:` entry in `recovery_actions` (homodyne) or
-  `metadata["chunked_gls_approximation"]` (heterodyne).
+  took the chunked path (1M points or more) carries a `chunked_gls_approximation:`
+  entry in `recovery_actions` and logs a warning (homodyne), or sets
+  `metadata["chunked_gls_approximation"]` (heterodyne, no log line).
 - Hybrid streaming failed with `TypeError` on `nlsq` 0.8.2, which removed the
   unused `warmup_lr_refinement` and `warmup_lr_careful` settings. They are no
   longer passed on; the config keys are still accepted and have no effect.
