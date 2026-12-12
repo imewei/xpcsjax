@@ -1,5 +1,6 @@
 """Parameter counts, per-row sigma, dropped chunks and sigma uniformity."""
 
+import dataclasses
 import inspect
 import logging
 import threading
@@ -402,8 +403,13 @@ def _break_chunk(monkeypatch, fault):
     original_chunk_fit = CurveFit.curve_fit
     solved = []
 
-    def large(*args, **kwargs):
-        out = original_large(*args, **kwargs, size_threshold=10, chunk_size=_CHUNK)
+    def large(*args, strategy, **kwargs):
+        small_strategy = dataclasses.replace(
+            strategy,
+            size_threshold=10,
+            chunked=dataclasses.replace(strategy.chunked, chunk_size=_CHUNK),
+        )
+        out = original_large(*args, strategy=small_strategy, **kwargs)
         solved.append(np.asarray(out[0]))
         return out
 

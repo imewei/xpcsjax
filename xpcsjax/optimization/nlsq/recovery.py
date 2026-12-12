@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, used_chunked_gls
 from xpcsjax.optimization.nlsq.covariance import _rho
 from xpcsjax.optimization.nlsq.fallback_chain import (
     OptimizationStrategy,
@@ -334,6 +335,13 @@ def execute_with_recovery(
                     # only a bare numeric scalar needs conversion.
                     x_scale_large = x_scale_value
 
+                _large_strategy = chunked_gls_strategy(
+                    stability="auto",
+                    loss=loss_name,
+                    x_scale=x_scale_large,
+                    verbose=_solver_verbose,
+                    **_tol_kwargs,
+                )
                 with capture_dropped_chunks() as dropped_chunks:
                     result = curve_fit_large_fn(
                         residual_fn,
@@ -342,15 +350,13 @@ def execute_with_recovery(
                         p0=current_params.tolist(),
                         sigma=sigma,
                         bounds=_solver_bounds,
-                        loss=loss_name,
-                        x_scale=x_scale_large,
-                        verbose=_solver_verbose,
                         show_progress=show_progress,
-                        stability="auto",
-                        **_tol_kwargs,
+                        strategy=_large_strategy,
                     )
                 popt, pcov, info = handle_nlsq_result_fn(result, OptimizationStrategy.LARGE)
                 info["initial_cost"] = initial_cost
+                if used_chunked_gls(_large_strategy, len(ydata)):
+                    info["chunked_gls_approximation"] = True
                 if dropped_chunks:
                     info["dropped_chunks"] = list(dropped_chunks)
             else:

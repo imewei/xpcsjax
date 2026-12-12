@@ -162,14 +162,6 @@ filterwarnings = [
     # OptimizationResult, never from this warning. Scoped to the stagnation
     # message only: nlsq's sibling oscillation/divergence warnings stay visible.
     "ignore:Optimization may be stagnant:RuntimeWarning",
-    # nlsq's curve_fit_large warns "exact streaming not used (... not supported by
-    # exact); using chunked GLS" when a call passes loss/x_scale/tr_solver/verbose
-    # (which xpcsjax always does on the LARGE tier). The tests that force the chunked
-    # tier on tiny data (tests/optimization/test_large_tier_dropped_chunks.py,
-    # test_heterodyne_wrapper_chunked_tiers.py, test_count_and_sigma_gaps.py) hit it
-    # by construction. Routing is unchanged by design; whether chunked GLS is
-    # acceptable for nonlinear fits is a maintainer decision, not a test-time signal.
-    "ignore:curve_fit_large. exact streaming not used:UserWarning",
     # nlsq's stability guard warns "Ill-conditioned Jacobian" on the deliberately
     # degenerate synthetic fixtures (rank-deficient / equal-bounds / duplicate-phi
     # fits). The tests assert the resulting covariance/flags, not this warning.

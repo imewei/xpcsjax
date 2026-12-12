@@ -1,5 +1,7 @@
 """A63 sibling: NLSQWrapper tiers that evaluate the residual in row batches get matching rows."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -29,7 +31,14 @@ def _fit(tier, monkeypatch):
         monkeypatch.setattr(
             ad,
             "curve_fit_large",
-            lambda **kw: real_large(chunk_size=16, size_threshold=1, **kw),
+            lambda *, strategy, **kw: real_large(
+                strategy=dataclasses.replace(
+                    strategy,
+                    size_threshold=1,
+                    chunked=dataclasses.replace(strategy.chunked, chunk_size=16),
+                ),
+                **kw,
+            ),
         )
     return wrapper.fit(
         _residual,

@@ -55,8 +55,9 @@ def test_compressed_modes_x_scale_matches_x0_on_large_tiers(
     original = wrapper_module.curve_fit_large
 
     def spy(*args, **kwargs):
-        seen.append((np.asarray(kwargs["x_scale"]), np.asarray(kwargs["p0"])))
-        convergence.append((kwargs.get("gtol"), kwargs.get("max_nfev")))
+        options = kwargs["strategy"].chunked.options
+        seen.append((np.asarray(options["x_scale"]), np.asarray(kwargs["p0"])))
+        convergence.append((options.get("gtol"), options.get("max_nfev")))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(wrapper_module, "curve_fit_large", spy)
@@ -94,7 +95,8 @@ def _run(strategy, convergence, spies):
         return curve_fit(*args, **kwargs)
 
     def large(*args, **kwargs):
-        spies.append(kwargs)
+        # Solver options travel inside the strategy; record them as plain keywords.
+        spies.append({**kwargs, **kwargs["strategy"].chunked.options})
         return curve_fit_large(*args, **kwargs)
 
     return execute_optimization_with_fallback(
