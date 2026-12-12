@@ -1,9 +1,7 @@
 # xpcsjax Fitting Workflow
 
-The NLSQ fitting pipeline, derived from the graphify knowledge graph hyperedges
-(`Two-Function Fit Pipeline`, `Heterodyne Memory Tier Dispatch`, `Memory routing
-strategy tiers`, `Five-Layer Anti-Degeneracy Stack`) in
-`graphify-out/GRAPH_REPORT.md`.
+The NLSQ fitting pipeline, checked against the dispatch code in
+`xpcsjax/optimization/nlsq/` (`__init__.py`, `core.py`, `wrapper.py`).
 
 A fit enters through `fit_nlsq`, is dispatched by analysis mode, config and size,
 and returns an `OptimizationResult`. Which anti-degeneracy layers run depends on
@@ -19,13 +17,15 @@ graph TB
 
     HOM -->|"cmaes.enable"| CMAES["CMA-ES"]
     HOM -->|"multi_start.enable"| MULTI["LHS multistart"]
-    HOM -->|"otherwise"| WRAP["NLSQWrapper: standard / stratified-LS / out-of-core / hybrid-streaming"]
+    HOM -->|"otherwise"| WRAP["NLSQWrapper: hybrid-streaming / out-of-core / sequential per-angle / stratified-LS / standard"]
 
-    HET -->|"1: enable_cmaes or flat multistart"| FMP["fit_nlsq_multi_phi (joint escape)"]
+    HET -->|"1: enable_cmaes or flat multistart"| FMP["fit_nlsq_multi_phi (joint fit)"]
     HET -->|"2: multi_start.enable"| MULTI
     HET -->|"3: streaming enabled, LARGE or STREAMING"| HYB["hybrid-streaming"]
     HET -->|"4: >= 1M points, stratification on"| STRAT["stratified-LS (double-chunking)"]
     HET -->|"5: otherwise"| INMEM["engine route (StratifiedResidualFunctionJIT)"]
+    STRAT -.->|"failed"| INMEM
+    INMEM -.->|"declined or failed"| FMP
 
     CMAES & MULTI & WRAP & FMP & HYB & STRAT & INMEM --> OR["OptimizationResult (params, chi2, uncertainties, diagnostics)"]
     OR --> VIZ["generate_nlsq_plots / GUI"]
@@ -54,7 +54,13 @@ graph TB
 ## Notes
 
 - **The numbered order** is that of `_fit_nlsq_heterodyne`. The first applicable
-  path wins.
+  path wins; dotted arrows are fallbacks.
+- **Chunked GLS** (nlsq's `curve_fit_large` at 1M points or more) is not
+  full-batch equivalent for nonlinear models. A memory-selected homodyne
+  `STANDARD` fit uses `trf` at every size; chunked GLS is reachable through
+  `performance.strategy_override`, as a fallback after a better route fails, or
+  as the `LARGE` tier of the heterodyne `NLSQWrapper` (`heterodyne_adapter.py`). A result it
+  produced carries `chunked_gls_approximation`.
 - **Anti-degeneracy layers L1, L3, L4** are available in all analysis modes. **L2
   (Hierarchical Optimization)** only constructs for `per_angle_mode_actual ==
   "individual"` (`averaged`/`constant` skip the `.fit()` call even when a setup
@@ -68,4 +74,6 @@ graph TB
   `nlsq_diagnostics["global_escape"]` and carries NaN covariance by construction.
 - **Engine route**: the in-memory in-scope-mode path routes through the shared
   `StratifiedResidualFunctionJIT` engine for procedural parity between homodyne
-  and heterodyne (no-worse SSR, not bit-identical).
+  and heterodyne (no-worse SSR, not bit-identical). If it declines or fails,
+  `fit_nlsq_multi_phi` runs instead. A single-angle fit runs both and keeps the
+  lower chi-squared.

@@ -1,9 +1,10 @@
 # xpcsjax Architecture
 
-Layered architecture of the xpcsjax package, derived from the graphify knowledge
-graph (`graphify-out/GRAPH_REPORT.md`): the named community hubs and the top god
-nodes (`AnalysisMode`, `OptimizationResult`, `ConfigManager`, `NLSQConfig`,
-`fit_nlsq_multi_phi`, `ParameterManager`, `StratifiedResidualFunctionJIT`).
+Layered architecture of the xpcsjax package, checked against the code and the
+graphify knowledge graph (`graphify-out/GRAPH_REPORT.md`, whose top god nodes
+include `ConfigManager`, `NLSQConfig`, `fit_nlsq_multi_phi`, `OptimizationResult`
+and `AnalysisMode`). The support packages `device`, `runtime` and `utils` are not
+drawn.
 
 Data flows top-to-bottom: configuration and raw data enter at the top, the core
 physics models and the NLSQ engine sit in the middle, and results / visualization /
@@ -46,11 +47,14 @@ graph TB
         SEL["select_nlsq_strategy (memory routing)"]
         ADC["AntiDegeneracyController (L1-L5)"]
         ADAPT["NLSQ adapters (CurveFit, trust-region)"]
-        SRJ["StratifiedResidualFunctionJIT (engine route)"]
-        FIT -->|"two_component"| FMP
+        SRJ["StratifiedResidualFunctionJIT (stratified-LS, two_component engine route)"]
+        FIT -->|"two_component, in memory"| SRJ
+        SRJ -.->|"declined or failed"| FMP
+        FIT -->|"two_component joint escape"| FMP
+        FMP --> ADAPT
         FIT --> SEL
         SEL --> ADAPT
-        FIT --> SRJ
+        SEL --> SRJ
         ADC -.->|"CMA-ES and stratified-LS only"| ADAPT
     end
 
@@ -61,6 +65,7 @@ graph TB
         SPLOTS["service.plots"]
         SPERSIST["service.persist"]
         SEVT["service.events"]
+        SQUAL["service.fit_quality, service.noise_scale"]
     end
 
     subgraph front["Front Ends"]
@@ -74,6 +79,8 @@ graph TB
         GUI["MainWindow (PySide6 workbench)"]
         OR --> VIZ
         OR --> GUI
+        IO["io (result writers, JSON helpers)"]
+        OR --> IO
     end
 
     api --> engine
@@ -89,6 +96,8 @@ graph TB
     SDATA --> LOAD
     SCFG --> CM
     SPLOTS --> VIZ
+    SPERSIST --> IO
+    CLI --> IO
     GUI -.->|IPC| WORKER
 
     classDef cfg fill:#e7f5ff,stroke:#1971c2,color:#0b3d66;
@@ -101,8 +110,8 @@ graph TB
     class LOAD,DQC,MEM dat;
     class HOM,HET,KG2,KC2 phys;
     class FIT,FMP,SEL,ADC,ADAPT,SRJ eng;
-    class OR,VIZ,GUI res;
-    class SFIT,SDATA,SCFG,SPLOTS,SPERSIST,SEVT,CLI,WORKER svcCls;
+    class OR,VIZ,GUI,IO res;
+    class SFIT,SDATA,SCFG,SPLOTS,SPERSIST,SEVT,SQUAL,CLI,WORKER svcCls;
 ```
 
 ## Notes
@@ -117,7 +126,13 @@ graph TB
   xpcsjax routes memory (`select_nlsq_strategy`) and builds the anti-degeneracy
   controller on the CMA-ES and stratified-LS paths; the NLSQ library performs the
   trust-region least-squares solve.
-- **`OptimizationResult`** is the cross-cutting bridge node (182 edges) consumed
+- **Memory-selected `STANDARD` fits stay full-batch**, using `trf` at every size.
+  nlsq's `curve_fit_large` chunked GLS, which is not full-batch equivalent for
+  nonlinear models, remains reachable through `performance.strategy_override`, as
+  a fallback after a better route fails, or as the heterodyne `LARGE` tier; a
+  result it produced carries
+  `chunked_gls_approximation` (`optimization/nlsq/chunked_gls.py`).
+- **`OptimizationResult`** is the cross-cutting bridge node (152 edges) consumed
   by visualization and the GUI workbench.
 - **`service`** is the headless, argparse/Qt-free orchestration seam shared by
   the CLI and the GUI worker subprocess — both front ends load data and config
