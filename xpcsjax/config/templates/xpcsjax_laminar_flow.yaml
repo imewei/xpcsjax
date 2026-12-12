@@ -5,7 +5,7 @@
 # File information.
 metadata:
   # Template version; leave as is.
-  config_version: "0.1.8"
+  config_version: "0.1.9"
 
 # Model to fit; keep it matched to this template.
 analysis_mode: "laminar_flow"

@@ -272,7 +272,7 @@ To cite the software itself:
   author      = {Chen, Wei},
   title       = {XPCSJAX: JAX-native NLSQ fitting for X-ray Photon Correlation Spectroscopy},
   year        = {2026},
-  version     = {0.1.8},
+  version     = {0.1.9},
   institution = {Argonne National Laboratory},
   url         = {https://gitlab.osti.gov/wchen/xpcsjax}
 }

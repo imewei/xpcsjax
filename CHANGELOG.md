@@ -11,6 +11,8 @@ the rendered documentation.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-11
+
 ### Added
 
 - `filelock>=3.12` is a runtime dependency; without it, normal installs lost the
@@ -1543,7 +1545,8 @@ results, public API, and config formats are identical to 0.1.0.
 - GPU support. v0.1 sets `NLSQ_SKIP_GPU_CHECK=1` and runs CPU-only;
   GPU paths are planned for v0.2+.
 
-[Unreleased]: https://github.com/imewei/xpcsjax/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/imewei/xpcsjax/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/imewei/xpcsjax/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/imewei/xpcsjax/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/imewei/xpcsjax/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/imewei/xpcsjax/compare/v0.1.5...v0.1.6
