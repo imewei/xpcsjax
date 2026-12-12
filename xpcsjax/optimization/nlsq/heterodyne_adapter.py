@@ -18,6 +18,7 @@ import numpy as np
 # nlsq imports — MUST precede any JAX import so nlsq can set x64 mode
 # ---------------------------------------------------------------------------
 from nlsq import CurveFit, curve_fit, curve_fit_large
+from nlsq.streaming import Auto
 
 try:
     from nlsq import AdaptiveHybridStreamingOptimizer, HybridStreamingConfig
@@ -30,6 +31,7 @@ except ImportError:
 
 import jax.numpy as jnp
 
+from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, flag_chunked_gls
 from xpcsjax.optimization.nlsq.fallback_chain import is_allocation_failure
 from xpcsjax.optimization.nlsq.gradient_monitor import _get_debug_curvefit_callback
 from xpcsjax.optimization.nlsq.heterodyne_adapter_base import NLSQAdapterBase
@@ -1052,12 +1054,15 @@ class NLSQWrapper(NLSQAdapterBase):
                         config=config,
                     )
                 wall_time = time.perf_counter() - start_time
+                metadata: dict[str, Any] = {"strategy": tier.value, "attempt": attempt}
+                if tier == NLSQStrategy.LARGE:
+                    flag_chunked_gls(metadata, self._large_strategy(config), len(ydata))
                 result = build_result_from_nlsq(
                     nlsq_result=raw_result,
                     parameter_names=self._parameter_names,
                     n_data=n_data,
                     wall_time=wall_time,
-                    metadata={"strategy": tier.value, "attempt": attempt},
+                    metadata=metadata,
                 )
 
                 if dropped_chunks:
@@ -1177,6 +1182,23 @@ class NLSQWrapper(NLSQAdapterBase):
 
         return last_poor_result
 
+    @staticmethod
+    def _solver_kwargs(config: NLSQConfig | None) -> dict[str, Any]:
+        """Solver kwargs propagated to the STANDARD and LARGE tiers."""
+        solver_kwargs: dict[str, Any] = {}
+        if config is not None:
+            solver_kwargs["ftol"] = config.ftol
+            solver_kwargs["xtol"] = config.xtol
+            solver_kwargs["gtol"] = config.gtol
+            solver_kwargs["x_scale"] = config.x_scale
+            if config.max_nfev is not None:
+                solver_kwargs["max_nfev"] = config.max_nfev
+        return solver_kwargs
+
+    def _large_strategy(self, config: NLSQConfig | None) -> Auto:
+        """Explicit ``curve_fit_large`` strategy; chunked GLS at >= 1M points."""
+        return chunked_gls_strategy(**self._solver_kwargs(config))
+
     def _call_tier(
         self,
         tier: NLSQStrategy,
@@ -1203,15 +1225,7 @@ class NLSQWrapper(NLSQAdapterBase):
         STREAMING tier ignores tolerances (fixed ``AdaptiveHybridStreamingOptimizer``
         signature).
         """
-        # Solver kwargs propagated to STANDARD and LARGE tiers.
-        solver_kwargs: dict[str, Any] = {}
-        if config is not None:
-            solver_kwargs["ftol"] = config.ftol
-            solver_kwargs["xtol"] = config.xtol
-            solver_kwargs["gtol"] = config.gtol
-            solver_kwargs["x_scale"] = config.x_scale
-            if config.max_nfev is not None:
-                solver_kwargs["max_nfev"] = config.max_nfev
+        solver_kwargs = self._solver_kwargs(config)
 
         if tier == NLSQStrategy.STREAMING:
             if not STREAMING_AVAILABLE or AdaptiveHybridStreamingOptimizer is None:
@@ -1233,7 +1247,7 @@ class NLSQWrapper(NLSQAdapterBase):
                 ydata=ydata,
                 p0=p0,
                 bounds=(lower_bounds, upper_bounds),
-                **solver_kwargs,
+                strategy=self._large_strategy(config),
             )
 
         # STANDARD tier.  loss intentionally omitted — see docstring.

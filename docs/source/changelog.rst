@@ -46,6 +46,11 @@ v0.1.9 — shear-factor fix, stricter inputs, large-data fit fixes, far-lag nois
 * ``--threads`` replaces an inherited ``OMP_NUM_THREADS`` / ``MKL_NUM_THREADS``;
   ``--phi`` rejects ``nan``/``inf``; the config generator rejects non-positive
   ``--q``, ``--dt``, ``--gap``.
+* Homodyne fits of 1M points or more that fit in memory are solved in full again
+  (standard ``trf``), not by ``curve_fit_large``'s chunked GLS, which is not
+  equivalent to a full-batch fit for nonlinear, robust-loss or bounded problems. Fitted
+  values and covariances on those fits can change. Remaining chunked-GLS fits are
+  explicit and flagged ``chunked_gls_approximation``.
 * Full details in ``CHANGELOG.md``.
 
 v0.1.8 — codebase-review hardening: data-integrity fixes, covariance-contract unification, dead-code cleanup

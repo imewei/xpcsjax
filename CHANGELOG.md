@@ -67,6 +67,24 @@ the rendered documentation.
 
 ### Fixed
 
+- **A homodyne fit of 1M points or more whose dense solve fits in memory is solved
+  in full again.** The memory decision said "standard", but a point-count split then
+  sent the fit to `curve_fit_large` (`LARGE` from 1M points, `CHUNKED` from 10M). With
+  the `loss` and `x_scale` xpcsjax passes, `nlsq` 0.8.2 cannot use its exact streaming
+  solver and falls back to chunked GLS: it fits each chunk on its own and combines the
+  chunk optima by precision, which is not equivalent to a full-batch fit for nonlinear,
+  robust-loss or bounded problems. In a 1.2M-point probe it used 10 chunks and moved the
+  parameters by about 1e-4 (relative) from the full-batch `trf` fit. Such fits now go
+  through the standard `trf` solve. Fitted values and covariances on those fits can
+  change. `performance.strategy_override: large|chunked`, a failed `STREAMING` tier and
+  the heterodyne `LARGE` tier (chosen when the Jacobian does not fit in memory) still
+  reach chunked GLS.
+- **Chunked GLS is explicit and reported.** The four `curve_fit_large` call sites pass
+  `Auto(exact=None, ...)` (`xpcsjax/optimization/nlsq/chunked_gls.py`), which keeps their
+  routing and numerics and drops the `nlsq` "exact streaming not used" warning. A fit that
+  took the chunked path (1M points or more) carries a `chunked_gls_approximation:`
+  entry in `recovery_actions` and logs a warning (homodyne), or sets
+  `metadata["chunked_gls_approximation"]` (heterodyne, no log line).
 - Hybrid streaming failed with `TypeError` on `nlsq` 0.8.2, which removed the
   unused `warmup_lr_refinement` and `warmup_lr_careful` settings. They are no
   longer passed on; the config keys are still accepted and have no effect.

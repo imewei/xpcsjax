@@ -4,6 +4,7 @@
 report chunks NLSQ left out instead of dropping to the in-memory tier.
 """
 
+import dataclasses
 import logging
 import time
 
@@ -50,8 +51,14 @@ def _run(large_fn, strategy=OptimizationStrategy.LARGE, n=400):
     )
 
 
-def _chunked(*args, **kwargs):
-    return curve_fit_large(*args, **kwargs, size_threshold=10, chunk_size=_CHUNK)
+def _chunked(*args, strategy, **kwargs):
+    """Force the chunked path on tiny data by lowering the strategy's size threshold."""
+    small = dataclasses.replace(
+        strategy,
+        size_threshold=10,
+        chunked=dataclasses.replace(strategy.chunked, chunk_size=_CHUNK),
+    )
+    return curve_fit_large(*args, strategy=small, **kwargs)
 
 
 @pytest.mark.parametrize("large_fn", [curve_fit_large, _chunked], ids=["in_memory", "chunked"])

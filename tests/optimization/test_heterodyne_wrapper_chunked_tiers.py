@@ -1,5 +1,7 @@
 """A63 sibling: NLSQWrapper tiers that evaluate the residual in row batches get matching rows."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -29,7 +31,14 @@ def _fit(tier, monkeypatch):
         monkeypatch.setattr(
             ad,
             "curve_fit_large",
-            lambda **kw: real_large(chunk_size=16, size_threshold=1, **kw),
+            lambda *, strategy, **kw: real_large(
+                strategy=dataclasses.replace(
+                    strategy,
+                    size_threshold=1,
+                    chunked=dataclasses.replace(strategy.chunked, chunk_size=16),
+                ),
+                **kw,
+            ),
         )
     return wrapper.fit(
         _residual,
@@ -44,6 +53,20 @@ def test_chunked_tier_fits_64_rows_in_16_row_batches(tier, monkeypatch):
     result = _fit(tier, monkeypatch)
     assert result.success, result.message
     np.testing.assert_allclose(result.parameters, [2.0, 1.0], rtol=1e-3, atol=1e-3)
+
+
+def test_large_tier_metadata_flags_chunked_gls_only_when_it_ran_in_chunks(monkeypatch):
+    plain = _fit(NLSQStrategy.LARGE, monkeypatch)
+    assert "chunked_gls_approximation" not in plain.metadata  # 64 points: below the 1M threshold
+
+    real = ad.NLSQWrapper._large_strategy
+    monkeypatch.setattr(
+        ad.NLSQWrapper,
+        "_large_strategy",
+        lambda self, config: dataclasses.replace(real(self, config), size_threshold=1),
+    )
+    flagged = _fit(NLSQStrategy.LARGE, monkeypatch)
+    assert flagged.metadata["chunked_gls_approximation"] is True
 
 
 def _allocation_run(monkeypatch, failure, enable_recovery):

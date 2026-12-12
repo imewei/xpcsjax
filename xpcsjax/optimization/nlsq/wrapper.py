@@ -154,6 +154,8 @@ from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
 )
 
+from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls
+
 # Fallback chain logic (extracted to fallback_chain.py)
 from xpcsjax.optimization.nlsq.fallback_chain import (
     OptimizationStrategy,
@@ -238,6 +240,26 @@ _memory_logger = get_logger(__name__)
 # Stratified data of at least this many points takes the stratified least-squares route
 # (a module constant so a test can reach the route on a small dataset).
 STRATIFIED_LS_MIN_POINTS = 1_000_000
+
+
+def memory_decision_to_strategy(decision: NLSQStrategy) -> OptimizationStrategy:
+    """Map the memory-based decision onto the fallback chain's strategy.
+
+    When the dense solve fits in memory (``STANDARD``) it is solved in full with NLSQ's
+    ``trf`` at every size. The ``OptimizationStrategy.LARGE`` and ``CHUNKED`` tiers (the latter from an ``OUT_OF_CORE``
+    decision) go
+    through ``curve_fit_large``, which at 1M points or more fits chunks separately and
+    combines them: not full-batch equivalent for nonlinear, robust-loss or bounded fits.
+    ``LARGE`` stays reachable through ``performance.strategy_override`` and as a fallback,
+    where the result is flagged as approximate.
+    """
+    if decision == NLSQStrategy.HYBRID_STREAMING:
+        return OptimizationStrategy.STREAMING
+    if decision == NLSQStrategy.OUT_OF_CORE:
+        return OptimizationStrategy.CHUNKED
+    if decision == NLSQStrategy.STANDARD:
+        return OptimizationStrategy.STANDARD
+    raise ValueError(f"unhandled memory strategy decision: {decision!r}")
 
 
 def _resolve_recovery_convergence(nlsq_settings: Mapping[str, Any]) -> dict[str, float]:
@@ -784,7 +806,8 @@ class NLSQWrapper(NLSQAdapterBase):
         Parameters
         ----------
         enable_large_dataset : bool, default True
-            Use ``curve_fit_large`` for datasets >1M points.
+            Permit the ``curve_fit_large`` tier (chunked GLS at 1M points or more, flagged
+            approximate). Fits that fit in memory use ``trf`` at any size.
         enable_recovery : bool, default True
             Enable automatic error-recovery strategies.
         max_retries : int, default 2
@@ -1876,18 +1899,7 @@ class NLSQWrapper(NLSQAdapterBase):
         if not strategy_override:
             # Map memory-based decision to OptimizationStrategy for fallback chain
             decision = select_nlsq_strategy(n_data, n_parameters, config_memory_fraction(config))
-            if decision.strategy == NLSQStrategy.HYBRID_STREAMING:
-                strategy = OptimizationStrategy.STREAMING
-            elif decision.strategy == NLSQStrategy.OUT_OF_CORE:
-                strategy = OptimizationStrategy.CHUNKED
-            else:
-                # STANDARD: use size-based selection for STANDARD/LARGE distinction
-                if n_data < 1_000_000:
-                    strategy = OptimizationStrategy.STANDARD
-                elif n_data < 10_000_000:
-                    strategy = OptimizationStrategy.LARGE
-                else:
-                    strategy = OptimizationStrategy.CHUNKED
+            strategy = memory_decision_to_strategy(decision.strategy)
 
         logger.info(
             f"Selected {strategy.value} strategy for {n_data:,} points "
@@ -2342,6 +2354,7 @@ class NLSQWrapper(NLSQAdapterBase):
             f"  Iterations: {n_iters if n_iters is not None else 'not reported'}"
             f"; function evaluations: {n_evals if n_evals is not None else 'not reported'}"
         )
+        recovery_actions = surface_chunked_gls(info, recovery_actions)
         if recovery_actions:
             logger.info(f"Recovery actions applied: {len(recovery_actions)}")
 

@@ -162,6 +162,10 @@ filterwarnings = [
     # OptimizationResult, never from this warning. Scoped to the stagnation
     # message only: nlsq's sibling oscillation/divergence warnings stay visible.
     "ignore:Optimization may be stagnant:RuntimeWarning",
+    # nlsq's stability guard warns "Ill-conditioned Jacobian" on the deliberately
+    # degenerate synthetic fixtures (rank-deficient / equal-bounds / duplicate-phi
+    # fits). The tests assert the resulting covariance/flags, not this warning.
+    "ignore:Ill-conditioned Jacobian:UserWarning",
     # numba emits NumbaSystemWarning from tests/viz/test_orchestrator.py
     # ::test_parallel_fallback_on_pool_failure, which INTENTIONALLY simulates a
     # multiprocessing-spawn failure to verify the sequential fallback. The
