@@ -343,13 +343,30 @@ def test_single_angle_2d_c2_no_worse_than_production(monkeypatch):
 
     record(heterodyne_engine_route, "fit_two_component_via_engine")
     record(heterodyne_core, "fit_nlsq_multi_phi")
+    # The config is ``soft_l1``: the dispatcher ranks the two fits by the configured cost of the
+    # data-only residual, which it hands to the keep-better gate as (engine, production).
+    gates: list[tuple[float, float, bool]] = []
+    real_gate = heterodyne_core._escape_keeps_candidate
+
+    def gate(*args, **kwargs):  # the fits' own floors call it too, by keyword
+        keep_production = real_gate(*args, **kwargs)
+        gates.append((*args, keep_production))
+        return keep_production
+
+    monkeypatch.setattr(heterodyne_core, "_escape_keeps_candidate", gate)
     phi = np.array([12.0], dtype=np.float64)
     c2_2d = _single_angle_c2(_build_single_angle_model(), float(phi[0]))[0]
 
     result = fit_nlsq({"c2": c2_2d, "phi": phi}, _single_angle_config())
 
     assert set(chi2) == {"fit_two_component_via_engine", "fit_nlsq_multi_phi"}
-    assert result.chi_squared <= min(chi2.values()) * (1.0 + 1e-11), chi2
+    # the single-angle comparison is the last call, made by position after both fits ran
+    engine_cost, production_cost, keep_production = gates[-1]
+    assert np.isfinite(engine_cost) and np.isfinite(production_cost)
+    kept_cost = production_cost if keep_production else engine_cost
+    assert kept_cost <= min(engine_cost, production_cost) * (1.0 + 1e-11), gates[-1]
+    kept = "fit_nlsq_multi_phi" if keep_production else "fit_two_component_via_engine"
+    assert result.chi_squared == pytest.approx(chi2[kept], rel=1e-9, abs=1e-30), (chi2, gates[-1])
 
 
 @pytest.mark.parametrize(

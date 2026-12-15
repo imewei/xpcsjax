@@ -81,3 +81,23 @@ def record_nlsq_loss() -> Iterator[list[str]]:
         yield losses
     finally:
         LeastSquares.least_squares = original  # type: ignore[method-assign]
+
+
+def configured_cost_of(calls: list[dict[str, Any]]) -> Any:
+    """``cost(parameters, loss)``: configured-loss cost of the data residual of the first recorded solve.
+
+    ``calls`` comes from :func:`record_nlsq_calls` around a fit with the layers off, so its first
+    solve is the baseline over the data rows only. ``loss="linear"`` gives the plain sum of squares
+    (the published ``chi_squared`` / ``final_cost``), which lets a test check the replay itself.
+    """
+    import numpy as np
+
+    from tests.optimization.test_unified_loss_reference import _residual
+    from xpcsjax.optimization.nlsq.robust_loss import host_cost
+
+    residual = _residual(calls[0])
+
+    def cost(parameters: Any, loss: str) -> float:
+        return host_cost(np.asarray(residual(np.asarray(parameters, dtype=np.float64))), loss)
+
+    return cost

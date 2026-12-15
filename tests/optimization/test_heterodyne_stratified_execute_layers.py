@@ -25,8 +25,10 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
+import pytest
 
 from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+from tests.optimization._loss_spy import configured_cost_of, record_nlsq_calls
 from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as _hsl
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
 from xpcsjax.optimization.nlsq.heterodyne_core import _resolve_effective_mode
@@ -39,6 +41,19 @@ def _fit(model, c2, phi, cfg):
     return fit_heterodyne_stratified_least_squares(
         model=model, c2=c2, phi=phi, config=cfg, weights=None, shuffle=False
     )
+
+
+def _baseline_and_cost(model, c2, phi, cfg):
+    """Flag-off fit plus ``cost(parameters, loss)`` of its data-only residual.
+
+    The replayed residual is checked against the published plain SSR, so the cost is of the data
+    rows only (no penalty rows, no weights).
+    """
+    with record_nlsq_calls() as calls:
+        baseline = _fit(model, c2, phi, cfg)
+    cost = configured_cost_of(calls)
+    assert cost(baseline.parameters, "linear") == pytest.approx(baseline.chi_squared, rel=1e-6)
+    return baseline, cost
 
 
 # ---------------------------------------------------------------------------
@@ -124,24 +139,28 @@ def test_execute_layers_honors_hierarchical_budget():
     assert "execute_layers_converged" in diag
 
 
-def test_execute_layers_keep_better_never_worse():
-    """The accepted L2 result is never worse than baseline beyond tol."""
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_execute_layers_keep_better_never_worse(loss):
+    """The accepted L2 result is never worse than baseline beyond tol, in the configured loss."""
     model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=20)
     base_cfg = NLSQConfig.from_dict(
-        {"analysis_mode": "two_component", "per_angle_mode": "individual"}
+        {"analysis_mode": "two_component", "per_angle_mode": "individual", "loss": loss}
     )
     on_cfg = NLSQConfig.from_dict(
         {
             "analysis_mode": "two_component",
             "per_angle_mode": "individual",
+            "loss": loss,
             "execute_layers": True,
             "enable_hierarchical": True,
             "hierarchical_max_outer_iterations": 3,
         }
     )
-    ssr_off = _fit(model, c2, phi, base_cfg).chi_squared
-    ssr_on = _fit(model, c2, phi, on_cfg).chi_squared
-    assert ssr_on <= ssr_off * (1.0 + 1e-3)
+    baseline, cost = _baseline_and_cost(model, c2, phi, base_cfg)
+    res_on = _fit(model, c2, phi, on_cfg)
+    # the L2 candidate ran and was kept (otherwise the comparison below is baseline vs itself)
+    assert res_on.nlsq_diagnostics["hierarchical_active"] is True
+    assert cost(res_on.parameters, loss) <= cost(baseline.parameters, loss) * (1.0 + 1e-3)
 
 
 # ---------------------------------------------------------------------------
@@ -176,31 +195,35 @@ def test_execute_layers_l3_objective_separation():
 # ---------------------------------------------------------------------------
 
 
-def test_execute_layers_l3_only_individual_row_append():
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_execute_layers_l3_only_individual_row_append(loss):
     """L3 configured but L2 disabled (individual) runs a row-append re-solve.
 
     ``regularization_active`` flips True; the keep-better guard ensures the
-    data-only SSR is never worse than baseline; ``hierarchical_active`` stays
+    data-only cost in the configured loss is never worse than baseline; ``hierarchical_active`` stays
     False (L2 was not enabled); the reported chi^2 is data-only (penalty rows
     never contaminate it).
     """
     model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=20)
-    base = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": "individual"})
+    base = NLSQConfig.from_dict(
+        {"analysis_mode": "two_component", "per_angle_mode": "individual", "loss": loss}
+    )
     on = NLSQConfig.from_dict(
         {
             "analysis_mode": "two_component",
             "per_angle_mode": "individual",
+            "loss": loss,
             "execute_layers": True,
             "enable_hierarchical": False,
             "regularization_mode": "adaptive",
             "group_variance_lambda": 0.01,
         }
     )
-    ssr_off = _fit(model, c2, phi, base).chi_squared
+    baseline, cost = _baseline_and_cost(model, c2, phi, base)
     res = _fit(model, c2, phi, on)
     assert res.nlsq_diagnostics["regularization_active"] is True
     assert res.nlsq_diagnostics["hierarchical_active"] is False
-    assert res.chi_squared <= ssr_off * (1.0 + 1e-3)
+    assert cost(res.parameters, loss) <= cost(baseline.parameters, loss) * (1.0 + 1e-3)
     chi2_pa = np.asarray(res.nlsq_diagnostics["chi2_per_angle"], dtype=np.float64)
     assert np.isclose(chi2_pa.sum(), res.chi_squared, rtol=1e-6, atol=1e-9)
 

@@ -17,8 +17,9 @@ keep-better holds / markers are honest is structural):
   L2 (no ``"hierarchical"`` key), honest inactive markers, byte-identical path.
 * **flag ON:** L2 executes via the controller's hierarchical optimizer
   (``"hierarchical"`` present, ``execute_layers_status == "executed"``) and the
-  keep-better guard holds (data-only SSR never worse than the flag-OFF baseline
-  beyond tol); L3 (``regularization``) rides inside when configured.
+  keep-better guard holds (data-only cost never worse than the flag-OFF baseline
+  beyond tol, measured in the configured ``loss``); L3 (``regularization``) rides inside when
+  configured.
 * **objective separation:** the reported ``final_cost`` is the data-only SSR
   (penalty rows never contaminate it).
 """
@@ -30,6 +31,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from tests.optimization._loss_spy import configured_cost_of, record_nlsq_calls
 
 # The synthetic data is self-consistent g2 *at truth* (see ``_build_laminar_stratified_data``),
 # so a converged fit drives residuals → 0 and the Jacobian becomes rank-deficient. Upstream
@@ -110,7 +113,13 @@ def _build_laminar_stratified_data():
     return strat, init, (lower, upper), n_phi
 
 
-def _fit(execute_layers: bool, *, regularization: bool = True, nlsq_config: dict | None = None):
+def _fit(
+    execute_layers: bool,
+    *,
+    regularization: bool = True,
+    nlsq_config: dict | None = None,
+    loss: str | None = None,
+):
     from xpcsjax.config.parameter_registry import AnalysisMode
     from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
         fit_with_stratified_least_squares,
@@ -142,7 +151,11 @@ def _fit(execute_layers: bool, *, regularization: bool = True, nlsq_config: dict
         _LOG,
         target_chunk_size=2000,
         anti_degeneracy_config=ad,
-        nlsq_config_dict={"max_iterations": 100} if nlsq_config is None else nlsq_config,
+        nlsq_config_dict=(
+            {"max_iterations": 100, **({} if loss is None else {"loss": loss})}
+            if nlsq_config is None
+            else nlsq_config
+        ),
         analysis_mode=AnalysisMode.LAMINAR_FLOW,
     )
     return popt, info
@@ -167,13 +180,24 @@ def test_flag_off_is_single_solve_no_l2():
     assert len(popt) == 17  # 2*5 + 7, individual layout
 
 
-def test_flag_on_executes_l2_and_l3_keep_better():
-    """Flag ON: L2 executes (+ L3), keep-better holds, objective is data-only."""
-    _popt_off, info_off = _fit(execute_layers=False)
-    popt_on, info_on = _fit(execute_layers=True)
+def _off_and_on(loss: str, *, regularization: bool):
+    """Flag-off and flag-on fits plus ``cost(parameters, loss)`` of the data-only baseline residual."""
+    with record_nlsq_calls() as calls:
+        popt_off, info_off = _fit(False, regularization=regularization, loss=loss)
+    cost = configured_cost_of(calls)
+    popt_on, info_on = _fit(True, regularization=regularization, loss=loss)
+    # The replayed residual is the data-only one: it reproduces the published plain SSR.
+    assert cost(popt_off, "linear") == pytest.approx(info_off["final_cost"], rel=1e-6)
+    return (popt_off, info_off), (popt_on, info_on), cost
+
+
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_flag_on_executes_l2_and_l3_keep_better(loss):
+    """Flag ON: L2 executes (+ L3), keep-better holds in the configured loss, objective data-only."""
+    (popt_off, _info_off), (popt_on, info_on), cost = _off_and_on(loss, regularization=True)
 
     ad_on = info_on["anti_degeneracy"]
-    # L2 executed via the controller's hierarchical optimizer.
+    # L2 executed via the controller's hierarchical optimizer (the candidate was kept).
     assert "hierarchical" in ad_on
     assert ad_on["execute_layers_status"] in ("executed", "executed_not_converged")
     assert ad_on["execute_layers_kind"] == "L2_hierarchical"
@@ -182,20 +206,20 @@ def test_flag_on_executes_l2_and_l3_keep_better():
     assert "regularization" in ad_on
     # NaN-placeholder covariance flagged on the accepted L2 branch (no identity).
     assert ad_on.get("covariance_is_placeholder") is True
-    # Keep-better: the executed data-only objective is never worse than baseline.
-    assert info_on["final_cost"] <= info_off["final_cost"] * (1.0 + 1e-3)
+    # Keep-better: the data-only cost in the configured loss is never worse than baseline.
+    assert cost(popt_on, loss) <= cost(popt_off, loss) * (1.0 + 1e-3)
     assert len(popt_on) == 17
     assert np.isfinite(info_on["final_cost"])
 
 
-def test_flag_on_l2_without_l3():
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_flag_on_l2_without_l3(loss):
     """L2 alone (no regularization configured) still executes and keeps better."""
-    _popt_off, info_off = _fit(execute_layers=False, regularization=False)
-    _popt_on, info_on = _fit(execute_layers=True, regularization=False)
+    (popt_off, _info_off), (popt_on, info_on), cost = _off_and_on(loss, regularization=False)
     ad_on = info_on["anti_degeneracy"]
     assert "hierarchical" in ad_on
     assert "regularization" not in ad_on  # L3 not configured
-    assert info_on["final_cost"] <= info_off["final_cost"] * (1.0 + 1e-3)
+    assert cost(popt_on, loss) <= cost(popt_off, loss) * (1.0 + 1e-3)
 
 
 @pytest.mark.parametrize("bad", [float("inf"), float("nan"), 10**400, "oops"])
