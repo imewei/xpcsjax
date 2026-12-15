@@ -1365,6 +1365,12 @@ class NLSQWrapper(NLSQAdapterBase):
                 raise RuntimeError(
                     "AdaptiveHybridStreamingOptimizer not available in this nlsq build"
                 )
+            if loss != "linear":
+                logger.warning(
+                    "STREAMING tier minimizes plain least squares, not the configured loss "
+                    "%r (streaming does not support robust losses yet)",
+                    loss,
+                )
             optimizer = AdaptiveHybridStreamingOptimizer()
             return optimizer.fit(
                 data_source=(xdata, ydata),

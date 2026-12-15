@@ -978,6 +978,30 @@ def test_wrapper_lm_with_a_robust_loss_warns_and_uses_trf(monkeypatch, caplog, t
     assert sum("'lm'" in r.getMessage() and "'trf'" in r.getMessage() for r in caplog.records) == 1
 
 
+@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
+def test_streaming_tier_warns_that_it_ignores_a_robust_loss(monkeypatch, caplog, loss):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    class _Streaming:
+        def fit(self, **kwargs):
+            return "streamed"
+
+    monkeypatch.setattr(ad, "STREAMING_AVAILABLE", True)
+    monkeypatch.setattr(ad, "AdaptiveHybridStreamingOptimizer", _Streaming)
+    wrapper = ad.NLSQWrapper(["a"], True)
+    p = np.zeros(1)
+    with caplog.at_level(logging.WARNING):
+        out = wrapper._call_tier(
+            ad.NLSQStrategy.STREAMING, None, p, p, p, p - 1, p + 1, 1, 1, "trf", loss, None
+        )
+    assert out == "streamed"
+    warned = [r.getMessage() for r in caplog.records if "STREAMING" in r.getMessage()]
+    if loss == "linear":
+        assert warned == []
+    else:
+        assert len(warned) == 1 and repr(loss) in warned[0]
+
+
 def test_wrapper_lm_with_the_linear_loss_is_unchanged(monkeypatch, caplog):
     from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
 
