@@ -632,7 +632,13 @@ def check_route(route, loss, run):
     if run.layer2 is not None:
         _check_layer2(route, loss, run)
         if route != "two_component_layer2":
-            return  # a penalty or an unconvergeable SciPy replay: the rebuilt objective decides
+            # A penalty or an unconvergeable SciPy replay: the rebuilt objective decides. For the
+            # unregularized laminar cell (soft_l1) SciPy ``trf`` with ftol/xtol 1e-12 ended with
+            # status 0 in all three settings tried (max_nfev 2000 and 20000 with x_scale "jac",
+            # 20000 with x_scale 1.0), and our cost was lower than SciPy's best by 8.5e-4 to
+            # 9.8e-4. A SciPy comparison would rest on the weaker solve, so the L-BFGS-B minimum
+            # of the rebuilt objective, required to converge, is the reference.
+            return
     if run.combined:
         # Independent fits combined: exempt from the SciPy comparison (the runner asserted that
         # the loss reached every sub-fit). SciPy cannot replay a sequential sub-fit either: 6 of

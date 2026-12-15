@@ -301,19 +301,24 @@ def _rank_key(result: SingleStartResult, loss: str) -> tuple[int, float]:
     Tier 0 is a scored start (value: the finite configured-loss ``data_cost``). Tier 1 is an
     unscored start: its route attached no cost (a route that is not loss-aware yet), so it ranks
     after every scored start and among its peers by chi-squared. Tier 2 is an ineligible start:
-    a cost that is not finite, or an unscored start whose parameters or chi-squared are not finite.
+    a cost that is not finite, parameters that are not finite, a fit that dropped chunks (a
+    recovery note), or an unscored start whose chi-squared is not finite. A dropped-chunk start
+    keeps its score as the value, so dropped starts still order among themselves.
     ``linear`` is the legacy chi-squared order (every start tier 0).
     """
     if loss == "linear":
         return 0, _rank_chi2(result)
+    if not np.all(np.isfinite(np.asarray(result.final_params, dtype=np.float64))):
+        return 2, np.inf
     cost = result.data_cost
     if cost is None:
         # No cost to check, so the fit itself must at least be finite.
-        finite = math.isfinite(result.chi_squared) and bool(
-            np.all(np.isfinite(np.asarray(result.final_params, dtype=np.float64)))
-        )
-        return (1, _rank_chi2(result)) if finite else (2, np.inf)
-    return (0, float(cost)) if math.isfinite(cost) else (2, np.inf)
+        key = (1, _rank_chi2(result)) if math.isfinite(result.chi_squared) else (2, np.inf)
+    else:
+        key = (0, float(cost)) if math.isfinite(cost) else (2, np.inf)
+    if any(a.startswith(DROPPED_CHUNKS_NOTE) for a in result.recovery_actions):
+        return 2, key[1]  # incomplete: never eligible, whatever its score
+    return key
 
 
 def _eligible(result: SingleStartResult, loss: str) -> bool:

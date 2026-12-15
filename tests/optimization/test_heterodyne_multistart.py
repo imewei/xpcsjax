@@ -402,3 +402,42 @@ def test_dispatch_unrepresentable_multistart_options_use_defaults(monkeypatch, b
         1e-12,
         0.1,
     )
+
+
+def test_a_duplicated_start_never_replaces_the_fit_the_ranker_picked(monkeypatch):
+    """Two starts share one seed: the first fit wins on cost and is the one returned."""
+    from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR
+
+    model = _StubModel()
+    model.param_manager.get_full_values = lambda: np.zeros(2)
+    model.scaling = types.SimpleNamespace(contrast=np.zeros(1), offset=np.zeros(1))
+    model.set_params = lambda _values: None
+    fits = [_StubResult([1.0, 1.0], chi2=1.0), _StubResult([2.0, 2.0], chi2=5.0)]
+    fits[0].__dict__[COST_ATTR], fits[1].__dict__[COST_ATTR] = 1.0, 5.0
+    queue = list(fits)
+
+    def _fake_run_multistart(
+        data, bounds, config, single_fit_func, cost_func=None, custom_starts=None
+    ):
+        seed = np.asarray(custom_starts[0], dtype=np.float64)
+        first, second = (single_fit_func(data, seed) for _ in range(2))  # the same seed twice
+        return MultiStartResult(
+            best=first,
+            all_results=[first, second],
+            config=config,
+            strategy_used="full",
+            n_unique_basins=2,
+            degeneracy_detected=False,
+        )
+
+    monkeypatch.setattr(hm, "run_multistart_nlsq", _fake_run_multistart)
+    monkeypatch.setattr(hm, "fit_nlsq_multi_phi", lambda *a, **k: queue.pop(0))
+    out = hm.fit_nlsq_multistart_heterodyne(
+        model,
+        np.ones((1, 4, 4)),
+        np.array([0.0]),
+        nlsq_cfg=types.SimpleNamespace(loss="soft_l1", verbose=0),
+        weights=None,
+        ms_cfg=hm.build_multistart_config({"enable": True, "n_starts": 2}),
+    )
+    assert out is fits[0]

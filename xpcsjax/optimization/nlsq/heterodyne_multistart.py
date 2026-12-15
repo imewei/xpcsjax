@@ -93,13 +93,15 @@ def fit_nlsq_multistart_heterodyne(
     data = {"c2_exp": c2, "phi_angles_list": phi}
 
     # Under a non-linear loss each start's fit is kept with the model state it left, so the
-    # winner is returned as fitted (a rerun from its seed need not reproduce it).
+    # winner is returned as fitted (a rerun from its seed need not reproduce it). Keyed by the
+    # fitted vector, not the seed: two starts with one seed can fit differently (each begins
+    # from the scaling state the previous fit left), and the later must not replace the winner.
     loss = str(getattr(nlsq_cfg, "loss", "linear"))
     ms_cfg = replace(ms_cfg, ranking_loss=loss)
     fitted_starts: dict[bytes, tuple[OptimizationResult, tuple[np.ndarray, ...]]] = {}
 
-    def _seed_key(start: np.ndarray) -> bytes:
-        return np.ascontiguousarray(start, dtype=np.float64).tobytes()
+    def _vector_key(vector: np.ndarray) -> bytes:
+        return np.ascontiguousarray(vector, dtype=np.float64).tobytes()
 
     def _single_fit(_data, start_params):
         import time
@@ -119,7 +121,7 @@ def fit_nlsq_multistart_heterodyne(
                 res = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
             cost = take_cost(res)
             if loss != "linear":
-                fitted_starts[_seed_key(start_params)] = (
+                fitted_starts[_vector_key(res.parameters)] = (
                     res,
                     (
                         np.array(pm.get_full_values(), dtype=np.float64),
@@ -173,7 +175,7 @@ def fit_nlsq_multistart_heterodyne(
     pm.reseed_initial_values(
         {name: float(v) for name, v in zip(varying_names, best_start, strict=True)}
     )
-    kept = fitted_starts.get(_seed_key(best_start))
+    kept = fitted_starts.get(_vector_key(ms_result.best.final_params))
     if kept is not None:
         # The winner as it was fitted: its result, and the model state that fit left.
         final, (full_values, contrast, offset) = kept

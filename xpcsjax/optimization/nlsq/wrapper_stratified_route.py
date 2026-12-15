@@ -574,9 +574,8 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
-                rank_loss = getattr(wrapper, "_rank_loss", None)
-                if rank_loss is not None:
-                    stamp_cost(result, final_residuals, str(rank_loss))
+                # No cost is attached: the hybrid solve does not minimize the configured loss
+                # yet, so a multistart ranks this start as unscored (ruling R6).
                 return result
 
             except AntiDegeneracyConfigError:
