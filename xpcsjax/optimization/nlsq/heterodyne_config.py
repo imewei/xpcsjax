@@ -409,7 +409,9 @@ class NLSQConfig:
         Convergence tolerance for the cost function.
     method : {"trf", "lm", "dogbox"}
         Trust-region algorithm variant passed to the ``nlsq CurveFit``
-        optimizer. ``dogbox`` is coerced to ``trf`` by the strategy layer.
+        optimizer. ``dogbox`` is coerced to ``trf`` by the strategy layer, and so is
+        ``lm`` under any loss other than ``linear`` (nlsq supports ``lm`` only with
+        ``linear``).
     multistart : bool
         Whether to run multi-start optimisation to avoid local minima.
     multistart_n : int

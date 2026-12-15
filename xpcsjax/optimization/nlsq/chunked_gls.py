@@ -85,6 +85,19 @@ def flag_chunked_gls(info: dict[str, Any], strategy: Auto, n_points: int) -> Non
         info[CHUNKED_GLS_KEY] = True
 
 
+def surface_chunked_gls_diagnostics(info: Any, diagnostics: dict[str, Any]) -> list[str]:
+    """Flag ``diagnostics`` and return the recovery actions for a fit that is flagged in ``info``.
+
+    ``info`` is the metadata of the solver result that supplied the returned parameters (or
+    ``None`` when a global escape or a floor revert supplied them): the public result then
+    says, like every other chunked-GLS route, that its parameters combine per-chunk optima.
+    """
+    actions = surface_chunked_gls(info, [])
+    if actions:
+        diagnostics[CHUNKED_GLS_KEY] = True
+    return actions or []
+
+
 def surface_chunked_gls(info: Any, recovery_actions: list[str] | None) -> list[str] | None:
     """Log the approximation note and append it to ``recovery_actions`` when ``info`` is flagged."""
     if not (isinstance(info, dict) and info.get(CHUNKED_GLS_KEY)):

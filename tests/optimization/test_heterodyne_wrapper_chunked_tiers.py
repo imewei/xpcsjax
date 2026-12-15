@@ -63,7 +63,9 @@ def test_large_tier_metadata_flags_chunked_gls_only_when_it_ran_in_chunks(monkey
     monkeypatch.setattr(
         ad.NLSQWrapper,
         "_large_strategy",
-        lambda self, config: dataclasses.replace(real(self, config), size_threshold=1),
+        lambda self, config, loss="linear": dataclasses.replace(
+            real(self, config, loss), size_threshold=1
+        ),
     )
     flagged = _fit(NLSQStrategy.LARGE, monkeypatch)
     assert flagged.metadata["chunked_gls_approximation"] is True

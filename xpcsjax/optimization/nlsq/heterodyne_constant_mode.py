@@ -37,6 +37,7 @@ from xpcsjax.core.heterodyne_scaling_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
+from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls_diagnostics
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, joint_x_scale
 from xpcsjax.optimization.nlsq.heterodyne_results import is_budget_stop
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
@@ -527,6 +528,12 @@ def _fit_joint_constant_multi_phi(
         fitted_physics, covariance, uncertainties, n_scaling=0, scaling_first=False
     )
 
+    # The marker of a chunked LARGE-tier fit reaches the public result only when that fit
+    # supplied the returned parameters (not a global escape or a floor revert).
+    recovery_actions = surface_chunked_gls_diagnostics(
+        None if is_escape else nlsq_result.metadata, diagnostics
+    )
+
     return OptimizationResult(
         parameters=parameters_full,
         uncertainties=uncertainties_full,
@@ -537,7 +544,7 @@ def _fit_joint_constant_multi_phi(
         iterations=(0 if is_escape else int(nlsq_result.n_iterations or 0)),
         execution_time=wall_time,
         device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=[],
+        recovery_actions=recovery_actions,
         quality_flag=quality_flag,
         streaming_diagnostics=None,
         stratification_diagnostics=None,

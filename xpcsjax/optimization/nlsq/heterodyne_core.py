@@ -28,6 +28,7 @@ from xpcsjax.core.heterodyne_jax_backend import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
+from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls_diagnostics
 from xpcsjax.optimization.nlsq.heterodyne_config import (
     NLSQConfig,
     ResolvedPerAngleMode,
@@ -1693,6 +1694,7 @@ def _fit_joint_averaged_multi_phi(
             initial_params=x0,
             bounds=(lb, ub),
             config=joint_config,
+            base_residual_fn=base_residual_fn,  # ranks the tiers without the penalty rows
         )
 
     if joint_result is None:
@@ -2056,6 +2058,12 @@ def _fit_joint_averaged_multi_phi(
         mode="averaged", physics_names=list(ALL_PARAM_NAMES), n_phi=n_phi
     )
 
+    # The marker of a chunked LARGE-tier fit reaches the public result only when that fit
+    # supplied the returned parameters (not a global escape or a floor revert).
+    recovery_actions = surface_chunked_gls_diagnostics(
+        None if is_escape else joint_result.metadata, diagnostics
+    )
+
     return OptimizationResult(
         parameters=parameters_full,
         uncertainties=uncertainties_full,
@@ -2066,7 +2074,7 @@ def _fit_joint_averaged_multi_phi(
         iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
         execution_time=wall_time,
         device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=[],
+        recovery_actions=recovery_actions,
         quality_flag=quality_flag,
         streaming_diagnostics=None,
         stratification_diagnostics=None,
@@ -3899,6 +3907,7 @@ def _fit_joint_multi_phi(
             initial_params=x0,
             bounds=(lb, ub),
             config=joint_config,
+            base_residual_fn=prob.meta["base_residual_fn"],  # ranks the tiers without penalties
         )
 
     if joint_result is None:
@@ -4325,6 +4334,11 @@ def _build_joint_result(
         mode=resolved_mode, physics_names=list(ALL_PARAM_NAMES), n_phi=n_phi
     )
 
+    # ``joint_result`` is None when a global escape or a floor revert supplied the parameters.
+    recovery_actions = surface_chunked_gls_diagnostics(
+        None if joint_result is None else joint_result.metadata, diagnostics
+    )
+
     return OptimizationResult(
         parameters=parameters_full,
         uncertainties=uncertainties_full,
@@ -4335,7 +4349,7 @@ def _build_joint_result(
         iterations=n_iterations,
         execution_time=wall_time,
         device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=[],
+        recovery_actions=recovery_actions,
         quality_flag=quality_flag,
         streaming_diagnostics=None,
         stratification_diagnostics=None,

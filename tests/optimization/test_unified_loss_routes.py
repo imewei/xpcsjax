@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from tests.optimization import test_fixed_parameters_integration as base
-from tests.optimization._loss_spy import record_nlsq_loss
+from tests.optimization._loss_spy import record_nlsq_loss, record_nlsq_solves
 from xpcsjax.config import ConfigManager
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
@@ -433,7 +433,7 @@ def test_two_component_stratified_solves_carry_the_configured_loss(loss):
     }
 
 
-def _two_component_route(monkeypatch, loss: str):
+def _two_component_route(monkeypatch, loss: str, **nlsq_settings):
     import copy
 
     from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
@@ -442,7 +442,7 @@ def _two_component_route(monkeypatch, loss: str):
 
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
-    raw["optimization"]["nlsq"]["loss"] = loss
+    raw["optimization"]["nlsq"].update({"loss": loss, **nlsq_settings})
     raw["optimization"]["stratification"] = {"enabled": True, "target_chunk_size": 150}
     monkeypatch.setattr(nlsq_pkg, "_estimate_heterodyne_points", lambda *_a, **_k: 2_000_000)
     drivers: list = []
@@ -805,3 +805,389 @@ def test_sequential_non_finite_combined_parameters_are_a_failed_result(monkeypat
     with pytest.warns(RuntimeWarning, match="Mean of empty slice"):
         result = _sequential_fit("soft_l1")
     assert result.convergence_status == "failed" and result.quality_flag == "poor"
+
+
+# --- two_component: the NLSQWrapper fallback tiers ---------------------------------------------
+
+
+def _decline_the_better_routes(monkeypatch, tiers):
+    """Decline the engine route and the primary adapter, so the wrapper runs ``tiers``."""
+    from xpcsjax.optimization.exceptions import EngineRouteDeclined
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+    from xpcsjax.optimization.nlsq import heterodyne_engine_route
+
+    def declined(*_args, **_kwargs):
+        raise EngineRouteDeclined("forced by the test")
+
+    def adapter_declines(*_args, **_kwargs):
+        raise RuntimeError("primary adapter declines")
+
+    monkeypatch.setattr(heterodyne_engine_route, "fit_two_component_via_engine", declined)
+    monkeypatch.setattr(ad.NLSQAdapter, "fit", adapter_declines)
+    monkeypatch.setattr(ad.NLSQWrapper, "_build_tier_list", lambda _self, _strategy: list(tiers))
+
+
+def _wrapper_route(monkeypatch, tier, loss, *, mode="averaged", chunked=False, **nlsq_settings):
+    """A ``fit_nlsq`` two_component fit that ends in one wrapper tier; returns what ran there."""
+    import copy
+    import dataclasses
+
+    from nlsq.streaming import Chunked, InMemory
+
+    from tests.optimization._heterodyne_fixtures import make_cfgmgr_and_data
+    from xpcsjax.optimization.nlsq import fit_nlsq
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
+    raw = copy.deepcopy(cfg.config)
+    raw["optimization"]["nlsq"].update({"loss": loss, "per_angle_mode": mode, **nlsq_settings})
+    _decline_the_better_routes(monkeypatch, [tier])
+
+    tiers: list = []
+    branches: list = []
+    large_kwargs: list = []
+    real_call_tier = ad.NLSQWrapper._call_tier
+    real_large = ad.curve_fit_large
+    real_strategy = ad.NLSQWrapper._large_strategy
+
+    def call_tier(self, *, tier, **kwargs):
+        tiers.append(tier)
+        return real_call_tier(self, tier=tier, **kwargs)
+
+    def large_strategy(self, config, loss="linear"):
+        strategy = real_strategy(self, config, loss)
+        if not chunked:
+            return strategy
+        # The real chunked path, forced onto this small fixture (the result flag reads it too).
+        return dataclasses.replace(
+            strategy,
+            size_threshold=10,
+            chunked=dataclasses.replace(strategy.chunked, chunk_size=150),
+        )
+
+    def large(**kwargs):
+        if chunked == "flag":  # solve in memory; the result is still flagged as chunked
+            kwargs["strategy"] = dataclasses.replace(kwargs["strategy"], size_threshold=10**9)
+        branches.append(type(kwargs["strategy"].resolve(len(kwargs["ydata"]))))
+        large_kwargs.append(kwargs)
+        return real_large(**kwargs)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", call_tier)
+    monkeypatch.setattr(ad.NLSQWrapper, "_large_strategy", large_strategy)
+    monkeypatch.setattr(ad, "curve_fit_large", large)
+    with record_nlsq_solves() as solves:
+        result = fit_nlsq(data, ConfigManager(config_override=raw))
+    assert set(tiers) == {tier}, "the forced wrapper tier did not run alone"
+    if tier == ad.NLSQStrategy.LARGE:
+        assert set(branches) == {Chunked if chunked is True else InMemory}
+    return SimpleNamespace(result=result, solves=solves, large_kwargs=large_kwargs)
+
+
+def _tier(name):
+    from xpcsjax.optimization.nlsq.heterodyne_memory import NLSQStrategy
+
+    return NLSQStrategy[name]
+
+
+@pytest.mark.parametrize("loss", ["linear", *ROBUST_LOSSES])
+def test_wrapper_standard_tier_receives_the_loss(monkeypatch, loss):
+    run = _wrapper_route(monkeypatch, _tier("STANDARD"), loss)
+    assert run.solves and {configured for _, configured in run.solves} == {loss}
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["in_memory", "chunked"])
+@pytest.mark.parametrize("loss", ["linear", "soft_l1", "cauchy"])
+def test_wrapper_large_tier_receives_the_loss_through_the_strategy(monkeypatch, loss, chunked):
+    run = _wrapper_route(monkeypatch, _tier("LARGE"), loss, chunked=chunked)
+    # curve_fit_large raises TypeError for ``loss=`` beside ``strategy=``: only the strategy has it.
+    assert run.large_kwargs and all("loss" not in kw for kw in run.large_kwargs)
+    for kwargs in run.large_kwargs:
+        strategy = kwargs["strategy"]
+        for options in (strategy.in_memory.options, strategy.chunked.options):
+            assert options.get("loss", "linear") == loss
+    assert run.solves and {configured for _, configured in run.solves} == {loss}
+
+
+@pytest.mark.parametrize("mode", ["averaged", "individual", "constant"])
+def test_wrapper_large_tier_marks_the_chunked_fit_on_the_public_result(monkeypatch, mode):
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
+
+    # The ``individual`` fixture has 20 parameters of which 19 are identifiable: every real
+    # chunk has an unusable covariance and is dropped, so that mode solves in memory under the
+    # chunked flag (the mark is what is tested; the real chunked solve is covered above).
+    chunked = _wrapper_route(
+        monkeypatch,
+        _tier("LARGE"),
+        "soft_l1",
+        mode=mode,
+        chunked="flag" if mode == "individual" else True,
+    )
+    assert chunked.result.nlsq_diagnostics[CHUNKED_GLS_KEY] is True
+    assert CHUNKED_GLS_NOTE in chunked.result.recovery_actions
+
+
+def test_wrapper_large_tier_marks_a_linear_chunked_fit_too(monkeypatch):
+    # The marker says how the parameters were produced: it is not tied to the loss.
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY
+
+    run = _wrapper_route(monkeypatch, _tier("LARGE"), "linear", chunked=True)
+    assert run.result.nlsq_diagnostics[CHUNKED_GLS_KEY] is True
+
+
+@pytest.mark.parametrize("mode", ["averaged", "individual", "constant"])
+def test_wrapper_large_tier_in_memory_fit_carries_no_chunked_marker(monkeypatch, mode):
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
+
+    in_memory = _wrapper_route(monkeypatch, _tier("LARGE"), "soft_l1", mode=mode)
+    assert CHUNKED_GLS_KEY not in in_memory.result.nlsq_diagnostics
+    assert CHUNKED_GLS_NOTE not in in_memory.result.recovery_actions
+
+
+# ``lm`` supports only the linear loss (nlsq/core/least_squares.py); the coercion to ``trf`` is
+# shared by the primary adapter and the wrapper, like the existing ``dogbox`` one.
+
+_T_LM = np.linspace(0.0, 1.0, 64)
+
+
+def _line(p):
+    return p[0] * _T_LM + p[1] - (2.0 * _T_LM + 1.0)
+
+
+def _lm_fit(wrapper_or_adapter, loss):
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    return wrapper_or_adapter.fit(
+        _line,
+        np.array([1.5, 2.0]),
+        (np.array([0.0, 0.0]), np.array([3.0, 3.0])),
+        NLSQConfig(method="lm", loss=loss, max_nfev=200),
+    )
+
+
+@pytest.mark.parametrize("tier", ["STANDARD", "LARGE"])
+@pytest.mark.parametrize("loss", ["soft_l1", "huber", "cauchy", "arctan"])
+def test_wrapper_lm_with_a_robust_loss_warns_and_uses_trf(monkeypatch, caplog, tier, loss):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_build_tier_list", lambda _s, _t: [_tier(tier)])
+    wrapper = ad.NLSQWrapper(["a", "b"], enable_recovery=False, max_retries=1)
+    with record_nlsq_solves() as solves, caplog.at_level(logging.WARNING):
+        result = _lm_fit(wrapper, loss)
+    assert result.success, result.message  # the ValueError would otherwise end as a failed fit
+    assert {method for method, _ in solves} == {"trf"} and {lo for _, lo in solves} == {loss}
+    assert sum("'lm'" in r.getMessage() and "'trf'" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_wrapper_lm_with_the_linear_loss_is_unchanged(monkeypatch, caplog):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_build_tier_list", lambda _s, _t: [_tier("STANDARD")])
+    wrapper = ad.NLSQWrapper(["a", "b"], enable_recovery=False, max_retries=1)
+    with record_nlsq_solves() as solves, caplog.at_level(logging.WARNING):
+        _lm_fit(wrapper, "linear")
+    assert {method for method, _ in solves} == {"lm"}
+    assert not [r for r in caplog.records if "'trf'" in r.getMessage()]
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_primary_adapter_lm_with_a_robust_loss_warns_and_uses_trf(caplog, loss):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    with record_nlsq_solves() as solves, caplog.at_level(logging.WARNING):
+        result = _lm_fit(ad.NLSQAdapter(["a", "b"]), loss)
+    assert result.success, result.message
+    assert {method for method, _ in solves} == {"trf"} and {lo for _, lo in solves} == {loss}
+    assert sum("'lm'" in r.getMessage() and "'trf'" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_primary_adapter_lm_with_the_linear_loss_is_unchanged(caplog):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    with record_nlsq_solves() as solves, caplog.at_level(logging.WARNING):
+        _lm_fit(ad.NLSQAdapter(["a", "b"]), "linear")
+    assert {method for method, _ in solves} == {"lm"}
+    assert not [r for r in caplog.records if "'trf'" in r.getMessage()]
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_stratified_route_lm_with_a_robust_loss_solves_with_trf(monkeypatch, loss):
+    with record_nlsq_solves() as solves:
+        result, _ = _two_component_route(monkeypatch, loss, method="lm")
+    assert solves and {method for method, _ in solves} == {"trf"}
+    assert {lo for _, lo in solves} == {loss}
+    assert np.all(np.isfinite(result.parameters))
+
+
+# Scripted tiers: ``_call_tier`` returns what the test says, so ranking and eligibility are
+# judged on known candidates. The vector is ``[a, held, b]``; ``held`` has equal bounds.
+
+_HELD = 0.5
+_BOUNDS = (np.array([0.0, _HELD, 0.0]), np.array([3.0, _HELD, 3.0]))
+_START = np.array([1.5, _HELD, 1.5])
+_POOR = (1.5, 1.5)  # the start itself: "no progress", a complete but poor fit; data cost ~0.47
+_BEST = (1.0, 2.0)  # data cost 0, but the penalty row (100 * (a - b)) makes the joint cost ~2e4
+_NAN_RESIDUAL = (2.9, 1.0)  # finite parameters; the data residual is not finite there
+
+
+def _data_rows(p):
+    p = np.asarray(p, dtype=np.float64)
+    if p[0] > 2.5:
+        return np.full(3, np.nan)
+    return np.array([p[0] - 1.0, p[2] - 2.0, p[1] - _HELD])
+
+
+def _joint_rows(p):
+    p = np.asarray(p, dtype=np.float64)
+    return np.concatenate([_data_rows(p), [100.0 * (p[0] - p[2])]])
+
+
+def _scripted(monkeypatch, script, loss, *, max_retries=1, base=_data_rows, poor=False):
+    """Fit with a wrapper whose ``_call_tier`` hands out ``script`` = [(tier, [attempt, ...])]."""
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    # The held slot makes ``fit`` solve on a child wrapper, so the patches are on the class.
+    wrapper = ad.NLSQWrapper(["a", "h", "b"], enable_recovery=True, max_retries=max_retries)
+    monkeypatch.setattr(
+        ad.NLSQWrapper, "_build_tier_list", lambda _self, _s: [_tier(t) for t, _ in script]
+    )
+    queues = {_tier(t): list(attempts) for t, attempts in script}
+    if poor:  # every candidate is a complete fit that does not pass the quality check
+        monkeypatch.setattr(ad, "_assess_convergence", lambda **_: (False, "poor", "poor_fit"))
+
+    def call_tier(_self, *, tier, **_kwargs):
+        attempt = queues[tier].pop(0)
+        if isinstance(attempt, tuple) and len(attempt) == 2 and np.ndim(attempt[0]) == 0:
+            return np.array(attempt, dtype=np.float64), np.eye(2)  # a free-vector (popt, pcov)
+        return attempt
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", call_tier)
+    return wrapper.fit(
+        _joint_rows, _START, _BOUNDS, NLSQConfig(loss=loss, max_nfev=50), base_residual_fn=base
+    )
+
+
+def _free(result):
+    return tuple(np.asarray(result.parameters)[[0, 2]])
+
+
+@pytest.mark.parametrize("order", [("LARGE", "STANDARD"), ("STANDARD", "LARGE")])
+def test_poor_candidates_across_tiers_rank_by_the_data_only_cost(monkeypatch, order):
+    # Counting the penalty row would pick _POOR; the data alone picks _BEST, in either tier.
+    script = [(order[0], [_POOR]), (order[1], [_BEST])]
+    result = _scripted(monkeypatch, script, "soft_l1", poor=True)
+    assert not result.success
+    assert _free(result) == pytest.approx(_BEST)
+    assert result.parameters[1] == _HELD  # the held slot is restored, not ranked as a free one
+    assert result.metadata["strategy"] == order[1].lower()
+    assert "_candidate_cost" not in result.metadata
+
+
+def test_the_best_complete_candidate_wins_whichever_tier_produced_it(monkeypatch):
+    script = [("LARGE", [_BEST]), ("STANDARD", [_POOR])]
+    result = _scripted(monkeypatch, script, "soft_l1", poor=True)
+    assert _free(result) == pytest.approx(_BEST) and result.metadata["strategy"] == "large"
+
+
+def test_without_a_data_only_residual_the_penalty_rows_decide_the_ranking(monkeypatch):
+    # The control for the ranking test: ranking the joint residual itself keeps _POOR, so only
+    # the data-only residual reverses the order.
+    script = [("LARGE", [_POOR]), ("STANDARD", [_BEST])]
+    result = _scripted(monkeypatch, script, "soft_l1", poor=True, base=None)
+    assert _free(result) == pytest.approx(_POOR)
+
+
+def test_core_hands_the_wrapper_the_data_only_residual(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    real_fit = ad.NLSQWrapper.fit
+    seen: list = []
+
+    def spy(self, residual_fn, initial_params, bounds, config, base_residual_fn=None):
+        seen.append((residual_fn, base_residual_fn))
+        return real_fit(self, residual_fn, initial_params, bounds, config, base_residual_fn)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "fit", spy)
+    # Layer 3 on: the solve residual carries penalty rows the ranking must not see.
+    for mode in ("averaged", "individual"):
+        seen.clear()
+        _wrapper_route(
+            monkeypatch,
+            _tier("STANDARD"),
+            "soft_l1",
+            mode=mode,
+            regularization_mode="adaptive",
+        )
+        assert seen, mode
+        for residual_fn, base_residual_fn in seen:
+            assert base_residual_fn is not None and base_residual_fn is not residual_fn, mode
+
+
+def test_linear_loss_keeps_the_first_poor_candidate(monkeypatch):
+    script = [("LARGE", [_POOR]), ("STANDARD", [_BEST])]
+    result = _scripted(monkeypatch, script, "linear", poor=True)
+    assert _free(result) == pytest.approx(_POOR) and result.metadata["strategy"] == "large"
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_a_complete_candidate_with_a_non_finite_residual_is_not_a_success(monkeypatch, loss):
+    # Finite parameters pass the convergence heuristics; the data residual there is NaN.
+    script = [("LARGE", [_NAN_RESIDUAL]), ("STANDARD", [_BEST])]
+    result = _scripted(monkeypatch, script, loss)
+    assert result.success and _free(result) == pytest.approx(_BEST)
+    assert result.metadata["strategy"] == "standard"
+
+
+def test_linear_loss_still_accepts_a_candidate_on_its_parameters_alone(monkeypatch):
+    script = [("LARGE", [_NAN_RESIDUAL]), ("STANDARD", [_BEST])]
+    result = _scripted(monkeypatch, script, "linear")
+    assert result.success and result.metadata["strategy"] == "large"
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_no_eligible_candidate_is_a_failed_result(monkeypatch, loss):
+    script = [("LARGE", [_NAN_RESIDUAL]), ("STANDARD", [_NAN_RESIDUAL])]
+    assert not _scripted(monkeypatch, script, loss).success
+
+
+def test_a_non_finite_native_objective_is_not_a_success(monkeypatch):
+    native = SimpleNamespace(x=np.array(_BEST), pcov=np.eye(2), cost=np.inf, fun=None)
+    assert not _scripted(monkeypatch, [("STANDARD", [native])], "soft_l1").success
+    assert _scripted(monkeypatch, [("STANDARD", [native])], "linear").success
+
+
+def test_a_valid_retry_replaces_an_invalid_first_attempt_in_the_same_tier(monkeypatch):
+    script = [("LARGE", [_NAN_RESIDUAL, _POOR])]
+    result = _scripted(monkeypatch, script, "soft_l1", max_retries=2)
+    assert not result.success and _free(result) == pytest.approx(_POOR)
+
+
+@pytest.mark.parametrize("invalid", [_NAN_RESIDUAL, (np.nan, np.nan)], ids=["residual", "params"])
+def test_a_complete_poor_fit_survives_a_later_invalid_retry(monkeypatch, invalid):
+    script = [("LARGE", [_POOR, invalid])]
+    result = _scripted(monkeypatch, script, "soft_l1", max_retries=2)
+    assert not result.success and _free(result) == pytest.approx(_POOR)
+
+
+def test_linear_loss_keeps_the_last_attempt_as_before(monkeypatch):
+    script = [("LARGE", [_POOR, (np.nan, np.nan)])]
+    result = _scripted(monkeypatch, script, "linear", max_retries=2)
+    assert not result.success and np.isnan(_free(result)).all()
+
+
+def test_a_dropped_chunk_result_ranks_below_a_complete_poor_fit(monkeypatch):
+    """The partial LARGE fit has the lower cost, but is not this problem's solution."""
+    from tests.optimization import test_large_tier_dropped_chunks as dropped
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    real_call_tier = ad.NLSQWrapper._call_tier
+
+    def call_tier(self, *, tier, **kwargs):
+        if tier == ad.NLSQStrategy.STANDARD:  # no progress: complete, poor, far from the data
+            return kwargs["p0"], np.eye(2)
+        return real_call_tier(self, tier=tier, **kwargs)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "_call_tier", call_tier)
+    result, _ = dropped._wrapper_large_tier(monkeypatch)
+    assert not result.success and "dropped_chunks" not in result.metadata
+    np.testing.assert_allclose(result.parameters, [1.0, 1.0])
