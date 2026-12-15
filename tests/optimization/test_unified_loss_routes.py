@@ -9,6 +9,7 @@ by the ``_estimate_heterodyne_points`` seam.
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -113,11 +114,55 @@ _LINEAR_PARAMETERS = {
 }
 
 
+def _fresh_process_parameters(call: str) -> list[float]:
+    """Evaluate ``call`` (a ``t.``-qualified expression) in a fresh interpreter; return the list.
+
+    The degenerate fixtures sit in a fragile basin: under pytest the ini ``filterwarnings``
+    entry for ``nlsq`` imports nlsq (and so jax) before ``xpcsjax`` sets its XLA environment,
+    and the fit then lands elsewhere (base 8a6536e does too: sequential parameters 20% away).
+    The literals below were recorded from base in a fresh interpreter, which imports
+    ``xpcsjax`` first as every user does, so the comparison runs the same way.
+    """
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    code = (
+        "import json, xpcsjax\n"  # xpcsjax first: it sets the JAX environment
+        "from tests.optimization import test_unified_loss_routes as t\n"
+        f"print('PARAMS', json.dumps({call}))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=root,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(root), os.environ.get("PYTHONPATH", "")]),
+        },
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=True,
+    )
+    (line,) = [ln for ln in done.stdout.splitlines() if ln.startswith("PARAMS ")]
+    return json.loads(line.removeprefix("PARAMS "))
+
+
+def _linear_stratified_parameters(mode: str) -> list[float]:
+    wrapper_module.STRATIFIED_LS_MIN_POINTS = 1  # fresh interpreter only
+    result = fit_nlsq_jax(_outlier_data(mode), _homodyne_config(mode, "linear"), use_adapter=False)
+    assert result.recovery_actions == ["stratified_least_squares_method"]
+    return np.asarray(result.parameters).tolist()
+
+
 @pytest.mark.parametrize("mode", ["static_isotropic", "laminar_flow"])
 def test_homodyne_stratified_linear_loss_keeps_the_pre_change_fit(monkeypatch, mode):
-    result, losses = _route_fit(monkeypatch, mode, "linear")
+    _, losses = _route_fit(monkeypatch, mode, "linear")
     assert set(losses) == {"linear"}
-    np.testing.assert_allclose(result.parameters, _LINEAR_PARAMETERS[mode], rtol=1e-6)
+    parameters = _fresh_process_parameters(f"t._linear_stratified_parameters({mode!r})")
+    np.testing.assert_allclose(parameters, _LINEAR_PARAMETERS[mode], rtol=1e-6)
 
 
 # --- homodyne: direct strategy calls ---------------------------------------------------------
@@ -604,7 +649,8 @@ def test_sequential_does_not_forward_f_scale():
     assert seen and all("f_scale" not in kwargs for kwargs in seen)
 
 
-# Parameters of the ``linear`` sequential fit (3 angles), captured once before the change.
+# Parameters of the ``linear`` sequential fit (3 angles), recorded from base 8a6536e in a fresh
+# interpreter (see ``_fresh_process_parameters``).
 _SEQUENTIAL_LINEAR_PARAMETERS = [
     0.34567575253312494,
     0.35600183698121335,
@@ -618,9 +664,13 @@ _SEQUENTIAL_LINEAR_PARAMETERS = [
 ]
 
 
+def _linear_sequential_parameters() -> list[float]:
+    return np.asarray(_sequential_fit("linear").parameters).tolist()
+
+
 def test_sequential_linear_loss_keeps_the_pre_change_fit():
-    result = _sequential_fit("linear")
-    np.testing.assert_allclose(result.parameters, _SEQUENTIAL_LINEAR_PARAMETERS, rtol=1e-6)
+    parameters = _fresh_process_parameters("t._linear_sequential_parameters()")
+    np.testing.assert_allclose(parameters, _SEQUENTIAL_LINEAR_PARAMETERS, rtol=1e-6)
 
 
 def _decay_residual(params, phi, t1, t2, g2, *extra):
@@ -750,5 +800,8 @@ def test_sequential_non_finite_combined_parameters_are_a_failed_result(monkeypat
         return sequential
 
     monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", poisoned)
-    result = _sequential_fit("soft_l1")  # every angle converged: the success rate is 100%
+    # Every angle converged (success rate 100%), so only the combined check can fail the fit.
+    # core.py's result summary averages the all-NaN scaling block: its warning is expected here.
+    with pytest.warns(RuntimeWarning, match="Mean of empty slice"):
+        result = _sequential_fit("soft_l1")
     assert result.convergence_status == "failed" and result.quality_flag == "poor"

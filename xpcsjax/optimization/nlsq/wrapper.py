@@ -3572,6 +3572,7 @@ class NLSQWrapper(NLSQAdapterBase):
         # published: complete, finite parameters, a finite full-data residual and objective.
         combined_is_valid = loss == "linear" or bool(
             np.all(np.isfinite(combined_solver))
+            and np.all(np.isfinite(combined_physical))
             and np.all(np.isfinite(np.asarray(final_residuals)))
             and np.isfinite(host_cost(np.asarray(final_residuals), loss))
         )
