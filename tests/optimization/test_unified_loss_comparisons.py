@@ -751,6 +751,174 @@ def test_stratified_l3_gate_lets_an_eligible_candidate_replace_a_flagged_baselin
     assert (diag.get("execute_layers_kind") == "L3_row_append") is poisoned
 
 
+@pytest.mark.parametrize("flagged", [False, True])
+def test_averaged_multistart_escape_never_adopts_a_flagged_winner(monkeypatch, flagged) -> None:
+    """Every start returns the optimum, unconverged; ``flagged`` adds the backend's rejection.
+
+    The warm fit is eligible but did not converge either, so a merely unconverged winner may
+    still win on cost (R8); a flagged one never may.
+    """
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import INELIGIBLE_KEY
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    target = np.array([1.0, 2.0])
+
+    class Backend:
+        def __init__(self, **_kwargs):
+            pass
+
+        def fit(self, **_kwargs):
+            return SimpleNamespace(
+                parameters=target.copy(),
+                success=False,
+                message="not converged",
+                convergence_reason="failed",
+                metadata={INELIGIBLE_KEY: True} if flagged else {},
+            )
+
+    monkeypatch.setattr(hc, "NLSQAdapter", Backend)
+    monkeypatch.setattr(hc, "NLSQWrapper", Backend)
+    cfg = NLSQConfig.from_dict({"loss": "soft_l1", "multistart_n": 4, "verbose": 0})
+    lb, ub = np.array([-10.0, -10.0]), np.array([10.0, 10.0])
+    x, tag, _ = hc._apply_global_escape(
+        "multistart",
+        lambda x: np.asarray(x, dtype=np.float64) - target,
+        np.array([4.0, 5.0]),
+        lb,
+        ub,
+        cfg,
+        ["a", "b"],
+        cfg,
+        {"c2_exp": np.zeros((1, 2)), "n_contributing_rows": 2},
+        warm_success=False,
+    )
+    assert tag == ("multistart_warmstart_kept" if flagged else "multistart")
+    np.testing.assert_array_equal(x, [4.0, 5.0] if flagged else target)
+
+
+@pytest.mark.parametrize("poisoned", [False, True])
+def test_stratified_l2_gate_never_keeps_a_layer_with_a_non_finite_objective(
+    monkeypatch, poisoned
+) -> None:
+    import dataclasses
+
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import hierarchical
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import (
+        fit_heterodyne_stratified_least_squares,
+    )
+
+    real_fit = hierarchical.HierarchicalOptimizer.fit
+
+    def fit(self, *a, **k):
+        result = real_fit(self, *a, **k)
+        return dataclasses.replace(result, fun=math.inf) if poisoned else result
+
+    monkeypatch.setattr(hierarchical.HierarchicalOptimizer, "fit", fit)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": "individual",
+            "loss": "soft_l1",
+            "execute_layers": True,
+            "enable_hierarchical": True,
+            "regularization_mode": "none",
+        }
+    )
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=20)
+    result = fit_heterodyne_stratified_least_squares(
+        model=model, c2=c2, phi=phi, config=cfg, weights=None, shuffle=False
+    )
+    diag = result.nlsq_diagnostics
+    assert (diag.get("execute_layers_kind") == "L2_hierarchical") is (not poisoned)
+
+
+def test_ranker_puts_non_finite_params_and_dropped_chunks_last() -> None:
+    from xpcsjax.optimization.nlsq.multistart import DROPPED_CHUNKS_NOTE
+
+    for case in ("nan_params", "dropped_note"):
+        calls: list[int] = []
+
+        def fit(_d, x, case=case, calls=calls):
+            # start 0 is poisoned but carries the lowest finite score
+            bad = not calls
+            calls.append(1)
+            params = np.array([np.nan, np.nan]) if bad and case == "nan_params" else np.asarray(x)
+            notes = [f"{DROPPED_CHUNKS_NOTE}: chunk 3"] if bad and case == "dropped_note" else []
+            return SingleStartResult(
+                start_idx=0,
+                initial_params=np.asarray(x),
+                final_params=params,
+                chi_squared=1.0,
+                success=True,
+                recovery_actions=notes,
+                data_cost=1.0 if bad else 2.0,
+            )
+
+        cfg = MultiStartConfig(
+            enable=True,
+            n_starts=3,
+            seed=0,
+            n_workers=1,
+            use_screening=False,
+            enable_progress_bar=False,
+            verbose=0,
+            ranking_loss="soft_l1",
+            sampling_strategy="random",
+        )
+        best = run_multistart_nlsq(
+            data={"c2_exp": np.zeros((1, 4))},
+            bounds=np.array([[0.0, 1.0], [0.0, 1.0]]),
+            config=cfg,
+            single_fit_func=fit,
+        ).best
+        assert best.data_cost == 2.0, case
+        assert np.all(np.isfinite(best.final_params)) and not best.recovery_actions, case
+
+
+def test_hybrid_streaming_multistart_starts_stay_unscored(monkeypatch, caplog) -> None:
+    """Hybrid streaming does not solve the configured loss yet (stage 2): its starts are unscored."""
+    import logging
+
+    from xpcsjax.config import ConfigManager
+    from xpcsjax.optimization.nlsq import core
+
+    base, plain_cm, wrapper = _stratified_cm("soft_l1", multi_start=True)
+    raw = plain_cm.config
+    raw["optimization"]["nlsq"].update(
+        {"use_streaming": True, "hybrid_streaming": {"enable": True}}
+    )
+    cm = ConfigManager(config_override=raw)
+    monkeypatch.setattr(wrapper, "STRATIFIED_LS_MIN_POINTS", 1)
+    hybrid_calls: list[int] = []
+
+    def hybrid(self, **kwargs):
+        hybrid_calls.append(1)
+        x = np.asarray(kwargs["initial_params"], dtype=np.float64)
+        return x, np.eye(x.size), {"success": True, "nit": 1}
+
+    monkeypatch.setattr(wrapper.NLSQWrapper, "_fit_with_stratified_hybrid_streaming", hybrid)
+    seen: list = []
+    real = core.run_multistart_nlsq
+
+    def spy(*a, **k):
+        out = real(*a, **k)
+        seen.append(out)
+        return out
+
+    monkeypatch.setattr(core, "run_multistart_nlsq", spy)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    with caplog.at_level(logging.WARNING):
+        core.fit_nlsq_jax(data, cm, use_adapter=False)
+    assert hybrid_calls, "the hybrid-streaming branch did not run"
+    assert seen and all(r.data_cost is None for r in seen[-1].all_results)
+    assert any(
+        "not loss-aware" in r.getMessage() and "soft_l1" in r.getMessage() for r in caplog.records
+    )
+
+
 def _dispatch_one_angle(monkeypatch, *, engine_native_inf=False, engine_cost=None, other_cost):
     """Run ``_fit_nlsq_heterodyne`` with one angle; both fits are real fits of one fixture.
 

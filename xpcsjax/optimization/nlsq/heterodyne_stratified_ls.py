@@ -38,7 +38,12 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_failed_result,
     labelled_pair,
 )
-from xpcsjax.optimization.nlsq.robust_loss import host_cost, keeps_candidate, robust_cost
+from xpcsjax.optimization.nlsq.robust_loss import (
+    host_cost,
+    keeps_candidate,
+    layer_candidate_cost,
+    robust_cost,
+)
 from xpcsjax.optimization.nlsq.strategies.chunking import (
     compute_stratification_diagnostics,
     create_angle_stratified_indices,
@@ -542,6 +547,7 @@ def _run_hierarchical_layers(
         "popt": popt_native,
         "n_outer": int(hier_result.n_outer_iterations),
         "success": bool(hier_result.success),
+        "fun": getattr(hier_result, "fun", None),  # the layer's objective, for eligibility
     }
 
 
@@ -1180,7 +1186,12 @@ def fit_heterodyne_stratified_least_squares(
                     loss=_loss,
                 )
                 cand_popt = np.clip(np.asarray(candidate["popt"], dtype=np.float64), lower, upper)
-                cand_ssr = host_cost(residual_fn(cand_popt), _loss)
+                cand_ssr = layer_candidate_cost(
+                    host_cost(residual_fn(cand_popt), _loss),
+                    candidate["popt"],
+                    candidate.get("fun"),
+                    _loss,
+                )
                 if keeps_candidate(cand_ssr, ssr_baseline, _keep_tol, _loss):
                     popt = cand_popt
                     hierarchical_active = True

@@ -10,6 +10,7 @@ Unified entry point for NLSQ optimization with:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -2752,16 +2753,18 @@ def _solve_residual_nlsq(
     ub: np.ndarray,
     solver_config: NLSQConfig,
     param_names: list[str],
-) -> tuple[np.ndarray, bool, str]:
+) -> tuple[np.ndarray, bool, str, bool]:
     """Local trust-region solve of ``residual_fn`` from ``x0`` (adapter→wrapper).
 
     Mirrors the adapter-primary / wrapper-fallback dispatch the averaged and
     constant solvers use for their warm-start solve, but without the L4 monitor
     callback (the per-start refines inside a multistart escape are not
-    monitored). Returns ``(fitted_params, success, message)`` — the REAL
+    monitored). Returns ``(fitted_params, success, message, ineligible)`` — the REAL
     NLSQResult verdict, not a blanket success, so callers (e.g. the multistart
     escape's ``single_fit_func``) can thread the actual convergence outcome
     through instead of hardcoding ``success=True`` for every start.
+    ``ineligible`` is the backend's own rejection (``flagged_ineligible``), kept apart
+    from convergence: an unconverged fit may still compete, a rejected one may not.
     """
     res = None
     if NLSQAdapter is not None:
@@ -2789,6 +2792,7 @@ def _solve_residual_nlsq(
         np.asarray(res.parameters, dtype=np.float64),
         bool(res.success),
         str(res.message or ""),
+        flagged_ineligible(res),
     )
 
 
@@ -2879,7 +2883,9 @@ def _multistart_joint_candidate(
     Returns ``(best_params, converged)``. ``MultiStartConfig`` leaves
     ``raise_on_total_failure`` at its ``False`` default, so ``ms.best`` is the
     least-bad of a possibly all-failed set — the caller must not treat a kept
-    winner as converged without this flag.
+    winner as converged without this flag. Under a non-linear loss a start the backend
+    rejected ranks with cost ``inf``; when even the best start is such, ``(None, False)``
+    is returned and the caller keeps the warm start.
     """
     if not HAS_JOINT_MULTISTART:
         return None, False
@@ -2902,7 +2908,7 @@ def _multistart_joint_candidate(
     )
 
     def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
-        x_fit, fit_success, fit_message = _solve_residual_nlsq(
+        x_fit, fit_success, fit_message, fit_ineligible = _solve_residual_nlsq(
             base_residual_fn,
             np.asarray(x_start, dtype=np.float64),
             lb,
@@ -2920,6 +2926,8 @@ def _multistart_joint_candidate(
             data_cost=(
                 None
                 if config.loss == "linear"
+                else math.inf
+                if fit_ineligible
                 else _loss_data_cost(x_fit, None, base_residual_fn, config.loss)
             ),
         )
@@ -2935,6 +2943,10 @@ def _multistart_joint_candidate(
         single_fit_func=single_fit_func,
         cost_func=cost_func,
     )
+    best_cost = ms.best.data_cost
+    if config.loss != "linear" and best_cost is not None and not math.isfinite(best_cost):
+        # Even the best start is ineligible: no candidate, so the warm start is kept.
+        return None, False
     return np.asarray(ms.best.final_params, dtype=np.float64), bool(ms.best.success)
 
 

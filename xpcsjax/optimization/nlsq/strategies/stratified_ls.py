@@ -42,7 +42,12 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     strip_by_mask,
     zero_held_covariance,
 )
-from xpcsjax.optimization.nlsq.robust_loss import host_cost, keeps_candidate, robust_cost
+from xpcsjax.optimization.nlsq.robust_loss import (
+    host_cost,
+    keeps_candidate,
+    layer_candidate_cost,
+    robust_cost,
+)
 from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
 )
@@ -1064,7 +1069,12 @@ def fit_with_stratified_least_squares(
                 _cand = np.asarray(_hres.x, dtype=np.float64)
                 if bounds is not None:
                     _cand = np.clip(_cand, bounds[0], bounds[1])
-                _cand_ssr = host_cost(_solver_residual_fn(_cand), loss)
+                _cand_ssr = layer_candidate_cost(
+                    host_cost(_solver_residual_fn(_cand), loss),
+                    _hres.x,
+                    getattr(_hres, "fun", None),
+                    loss,
+                )
                 if keeps_candidate(_cand_ssr, ssr_baseline, _keep_tol, loss):
                     popt = _cand
                     _lam_hier_active = True

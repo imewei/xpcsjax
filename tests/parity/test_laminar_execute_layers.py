@@ -253,6 +253,25 @@ def test_an_unusable_baseline_never_blocks_an_eligible_l2_candidate(monkeypatch,
         assert ad["execute_layers_status"] == "attempted_but_rejected"
 
 
+@pytest.mark.parametrize("poisoned", [False, True])
+def test_an_l2_candidate_with_a_non_finite_objective_is_never_kept(monkeypatch, poisoned):
+    """The L2 layer reports its own objective; a non-finite one makes the candidate ineligible."""
+    import dataclasses
+
+    from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
+
+    real_fit = HierarchicalOptimizer.fit
+
+    def fit(self, *args, **kwargs):
+        result = real_fit(self, *args, **kwargs)
+        return dataclasses.replace(result, fun=float("inf")) if poisoned else result
+
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", fit)
+    _popt, info = _fit(True, regularization=False, loss="soft_l1")
+    ad = info["anti_degeneracy"]
+    assert (ad.get("execute_layers_kind") == "L2_hierarchical") is (not poisoned)
+
+
 @pytest.mark.parametrize("bad", [float("inf"), float("nan"), 10**400, "oops"])
 @pytest.mark.parametrize("key", ["max_iterations", "ftol", "xtol", "gtol", "tolerance"])
 def test_unrepresentable_solver_options_use_the_local_defaults(key, bad):

@@ -84,6 +84,22 @@ def keeps_candidate(candidate_cost: float, baseline_cost: float, tol: float, los
     return candidate_cost <= baseline_cost * (1.0 + tol)
 
 
+def layer_candidate_cost(
+    cost: float, parameters: np.ndarray, layer_objective: float | None, loss: str
+) -> float:
+    """Return ``cost`` for an ``execute_layers`` candidate, or ``inf`` when it is ineligible.
+
+    Under a non-linear loss a candidate whose parameters or whose layer's own objective
+    (``None``: not reported) are not finite is ineligible. ``linear`` returns ``cost``.
+    """
+    if loss != "linear" and not (
+        np.all(np.isfinite(np.asarray(parameters, dtype=np.float64)))
+        and (layer_objective is None or math.isfinite(layer_objective))
+    ):
+        return math.inf
+    return cost
+
+
 def data_cost(
     parameters: np.ndarray,
     native_cost: float | None,
