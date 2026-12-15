@@ -313,6 +313,7 @@ def _fit_joint_constant_multi_phi(
     # revert to the pre-solve physics warm-start when the plain solve
     # regressed past its own start, BEFORE this (possibly degraded) vector is
     # used as the escape warm-start.
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import flagged_ineligible
     from xpcsjax.optimization.nlsq.heterodyne_core import _apply_joint_keep_better_floor
 
     fitted_physics, floor_reverted = _apply_joint_keep_better_floor(
@@ -321,6 +322,7 @@ def _fit_joint_constant_multi_phi(
         fitted_physics,
         mode_label="constant mode",
         loss=config.loss,
+        solved_eligible=not flagged_ineligible(nlsq_result),
     )
 
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,

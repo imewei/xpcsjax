@@ -315,6 +315,11 @@ _INELIGIBLE_MESSAGE = (
 )
 
 
+def flagged_ineligible(result: Any) -> bool:
+    """Whether the adapter itself rejected ``result`` as an ineligible candidate."""
+    return getattr(result, "message", None) == _INELIGIBLE_MESSAGE
+
+
 def _ineligible(
     parameters: np.ndarray,
     native_cost: float | None,

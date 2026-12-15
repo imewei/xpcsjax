@@ -41,6 +41,7 @@ from xpcsjax.optimization.nlsq.memory import NLSQStrategy, config_memory_fractio
 from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
 from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
+from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -573,6 +574,9 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
+                rank_loss = getattr(wrapper, "_rank_loss", None)
+                if rank_loss is not None:
+                    stamp_cost(result, final_residuals, str(rank_loss))
                 return result
 
             except AntiDegeneracyConfigError:
@@ -737,6 +741,9 @@ def run_stratified_ls_route(
         )
         logger.info("=" * 80)
 
+        rank_loss = getattr(wrapper, "_rank_loss", None)
+        if rank_loss is not None:
+            stamp_cost(result, final_residuals, str(rank_loss))
         return result
 
     except MemoryError:

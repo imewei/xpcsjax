@@ -164,11 +164,13 @@ try:
     from xpcsjax.optimization.nlsq.heterodyne_adapter import (
         NLSQAdapter,
         NLSQWrapper,
+        flagged_ineligible,
     )
 
     HAS_ADAPTERS = True
     HAS_WRAPPER = True
 except ImportError:
+    flagged_ineligible = lambda _result: False  # type: ignore[assignment]  # noqa: E731
     NLSQAdapter = None  # type: ignore[assignment,misc]
     NLSQWrapper = None  # type: ignore[assignment,misc]
     HAS_ADAPTERS = False
@@ -1709,7 +1711,12 @@ def _fit_joint_averaged_multi_phi(
     # pre-solve warm-start when the plain solve regressed past its own start,
     # BEFORE this (possibly degraded) vector is used as the escape warm-start.
     fitted_all, floor_reverted = _apply_joint_keep_better_floor(
-        base_residual_fn, x0, fitted_all, mode_label="averaged mode", loss=config.loss
+        base_residual_fn,
+        x0,
+        fitted_all,
+        mode_label="averaged mode",
+        loss=config.loss,
+        solved_eligible=not flagged_ineligible(joint_result),
     )
 
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,
@@ -2592,6 +2599,9 @@ def _fit_joint_multistart(
             )
             x_ms = np.asarray(ms.best.final_params, dtype=np.float64)
             ssr_ms = _ranked(x_ms)
+            if loss != "linear" and not ms.best.success:
+                # A failed or ineligible best never displaces the default, whatever its cost.
+                ssr_ms = np.inf
 
             # Keep-better vs the default joint fit (no override).
             default = _fit_joint_multi_phi(
@@ -2960,12 +2970,15 @@ def _apply_joint_keep_better_floor(
     warm_start_probe: bool = False,
     mode_label: str = "",
     loss: str = "linear",
+    solved_eligible: bool = True,
 ) -> tuple[np.ndarray, bool]:
     """L2 keep-better SSR floor, shared by every joint per-angle-mode solve.
 
     Under a non-linear ``loss`` the compared quantity is the configured-loss cost of the
     same data-only residual, finite first: an ineligible point (non-finite parameters or
     residual, cost ``inf``) never displaces an eligible one, and ``linear`` is unchanged.
+    ``solved_eligible=False`` (the backend flagged the solve itself ineligible, e.g. a
+    non-finite native objective) ranks ``solved_params`` as ``inf`` whatever its recomputed cost.
 
     A trust-region solve must never return worse than its own start. Compares
     the DATA-ONLY SSR (``base_residual_fn`` — excludes any L3 penalty rows) at
@@ -2990,7 +3003,7 @@ def _apply_joint_keep_better_floor(
             return _loss_data_cost(x, None, base_residual_fn, loss)
         return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
-    ssr_solved = _data_ssr(solved_params)
+    ssr_solved = _data_ssr(solved_params) if solved_eligible else np.inf
     ssr_x0 = _data_ssr(x0)
     if _escape_keeps_candidate(ssr_warm=ssr_x0, ssr_cand=ssr_solved):
         return np.asarray(solved_params, dtype=np.float64), False
@@ -3207,6 +3220,9 @@ def _apply_global_escape(
         # (CMA-ES candidates stay on SSR with the search they judge; both move together later).
         ssr_warm = _loss_data_cost(x_warm, None, base_residual_fn, config.loss)
         cand_ssr = _loss_data_cost(cand, None, base_residual_fn, config.loss)
+        if not cand_converged:
+            # A failed or ineligible winner never displaces an eligible warm start.
+            cand_ssr = np.inf
     logger.info(
         "Joint %s escape (%s layout): warm SSR=%.6e, escape SSR=%.6e",
         escape_kind,
@@ -3979,6 +3995,7 @@ def _fit_joint_multi_phi(
         warm_start_probe=warm_start_probe,
         mode_label="individual mode",
         loss=config.loss,
+        solved_eligible=not flagged_ineligible(joint_result),
     )
     if reverted:
         # The covariance / uncertainties / iteration counts / L4-monitor data in

@@ -115,7 +115,8 @@ class MultiStartConfig:
     verbose: int = 1
     # Ranking objective of this run: "linear" ranks by ``chi_squared`` (the legacy rule); any
     # other loss ranks by ``SingleStartResult.data_cost``, the configured-loss cost of the
-    # data-only residual, and a start without a finite one is ineligible (never chi^2).
+    # data-only residual. A start with a non-finite one is ineligible; one with none is unscored
+    # and ranks after every scored start (by chi^2).
     ranking_loss: str = "linear"
 
     @classmethod
@@ -294,21 +295,25 @@ def _loss_of(nlsq_config: Any) -> str:
     return loss if isinstance(loss, str) else "linear"
 
 
-def _rank_key(result: SingleStartResult, loss: str) -> float:
-    """Ranking key of a start under ``loss``; ``inf`` marks an unscored (ineligible) start.
+def _rank_key(result: SingleStartResult, loss: str) -> tuple[int, float]:
+    """Return the ranking key ``(tier, value)`` of a start under ``loss``; lower wins.
 
-    ``linear`` is the legacy chi-squared key. Any other loss uses ONLY the carried
-    ``data_cost``: a missing or non-finite one never falls back to chi-squared.
+    Tier 0 is a scored start (value: the finite configured-loss ``data_cost``). Tier 1 is an
+    unscored start: its route attached no cost (a route that is not loss-aware yet), so it ranks
+    after every scored start and among its peers by chi-squared. Tier 2 is an ineligible start:
+    a cost that is not finite. ``linear`` is the legacy chi-squared order (every start tier 0).
     """
     if loss == "linear":
-        return _rank_chi2(result)
+        return 0, _rank_chi2(result)
     cost = result.data_cost
-    return float(cost) if cost is not None and math.isfinite(cost) else np.inf
+    if cost is None:
+        return 1, _rank_chi2(result)
+    return (0, float(cost)) if math.isfinite(cost) else (2, np.inf)
 
 
 def _eligible(result: SingleStartResult, loss: str) -> bool:
-    """Whether ``result`` may win or be refined: it succeeded and (non-linear) has a finite cost."""
-    return bool(result.success) and (loss == "linear" or math.isfinite(_rank_key(result, loss)))
+    """Whether ``result`` may win or be refined: it succeeded and has no non-finite cost."""
+    return bool(result.success) and _rank_key(result, loss)[0] < 2
 
 
 def _failed(result: SingleStartResult, why: str) -> SingleStartResult:
@@ -846,12 +851,15 @@ def detect_degeneracy(
     # Filter successful results. Under a non-linear ``ranking_loss`` the compared value is
     # the carried configured cost (an unscored start is left out), else the chi-squared.
     def _value(r: SingleStartResult) -> float:
-        return r.chi_squared if ranking_loss == "linear" else _rank_key(r, ranking_loss)
+        return r.chi_squared if ranking_loss == "linear" else _rank_key(r, ranking_loss)[1]
 
     if ranking_loss == "linear":
         successful = [r for r in results if r.success and not np.isnan(r.chi_squared)]
     else:
-        successful = [r for r in results if r.success and np.isfinite(_value(r))]
+        # Scored starts only when there are any (costs and chi-squared are not comparable).
+        scored = [r for r in results if r.success and _rank_key(r, ranking_loss)[0] == 0]
+        unscored = [r for r in results if r.success and _rank_key(r, ranking_loss)[0] == 1]
+        successful = [r for r in (scored or unscored) if np.isfinite(_value(r))]
     if len(successful) < 2:
         return False, 1, None
 
@@ -1181,8 +1189,9 @@ def run_multistart_nlsq(
     logger.info("PHASE 4: Analyzing results")
     logger.info("-" * 40)
 
-    # Under a non-linear loss a start that claims success without a finite configured cost is
-    # not eligible: it ranks last and never wins (``linear`` keeps ``r.success``).
+    # Under a non-linear loss a start that claims success with a non-finite configured cost is
+    # not eligible: it never wins. A start with no cost at all is unscored: it ranks after every
+    # scored start (``linear`` keeps ``r.success`` and the chi-squared order).
     rank_loss = config.ranking_loss
     successful = [r for r in results if _eligible(r, rank_loss)]
     failed = [r for r in results if not _eligible(r, rank_loss)]
@@ -1221,6 +1230,12 @@ def run_multistart_nlsq(
             best = _failed(best, "no finite configured-loss cost")
     else:
         best = min(successful, key=lambda r: _rank_key(r, rank_loss))
+        if rank_loss != "linear" and all(r.data_cost is None for r in successful):
+            logger.warning(
+                "Multi-start under loss=%r: no start reported a configured-loss cost (its route "
+                "is not loss-aware yet), so the winner is chosen by chi-squared.",
+                rank_loss,
+            )
         logger.info(f"Successful optimizations: {len(successful)}/{len(results)}")
         if failed:
             logger.warning(f"Failed optimizations: {len(failed)}")
