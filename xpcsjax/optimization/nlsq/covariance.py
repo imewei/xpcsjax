@@ -331,7 +331,8 @@ def _rho(loss: str, z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         return rho0, rho1, rho2
     if loss == "soft_l1":
         t = 1.0 + z
-        return 2.0 * (np.sqrt(t) - 1.0), t**-0.5, -0.5 * t**-1.5
+        # z / (sqrt(1 + z) + 1) is exact for tiny z, where sqrt(1 + z) - 1 cancels to 0.
+        return 2.0 * (z / (np.sqrt(t) + 1.0)), t**-0.5, -0.5 * t**-1.5
     if loss == "cauchy":
         return np.log1p(z), 1.0 / (1.0 + z), -1.0 / (1.0 + z) ** 2
     if loss == "arctan":
