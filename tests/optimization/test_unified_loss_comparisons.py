@@ -1390,6 +1390,85 @@ def test_recovery_linear_still_takes_the_lowest_cost_even_with_dropped_chunks() 
     np.testing.assert_array_equal(popt, [2.0, 3.0])
 
 
+class _BudgetStop(tuple):
+    """A ``(popt, pcov)`` result whose backend stopped on its evaluation budget."""
+
+    success = False
+    status = 0
+
+
+def _recover_each(loss, attempts):
+    """Run LARGE recovery over ``(popt, pcov, info, budget_stop)`` attempts, one per solver call."""
+    import logging
+
+    from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
+    from xpcsjax.optimization.nlsq.recovery import execute_with_recovery
+
+    queue = list(attempts)
+
+    def solver(*_a, **_k):
+        popt, pcov, _, budget = queue[0]
+        result = (np.asarray(popt, dtype=float), pcov)
+        return _BudgetStop(result) if budget else result
+
+    def handle(result, _strategy):
+        info = queue.pop(0)[2]
+        return (*result, dict(info))
+
+    return execute_with_recovery(
+        _model_fn,
+        _X,
+        _Y,
+        np.array([1.0, 1.0]),
+        None,
+        OptimizationStrategy.LARGE,
+        logging.getLogger("test_unified_loss_comparisons"),
+        loss,
+        "jac",
+        handle,
+        solver,
+        solver,
+    )
+
+
+_DROPPED = {"dropped_chunks": ["c1"]}
+
+
+@pytest.mark.parametrize("budget_stop", [False, True], ids=["usable-cov", "budget-stop"])
+def test_recovery_never_returns_a_later_dropped_attempt_over_an_earlier_complete_one(
+    budget_stop,
+) -> None:
+    # attempt 1 is complete (covariance unknown); attempt 2 drops a chunk but would return
+    complete = ([2.0, 3.1], _UNUSABLE, {}, False)
+    partial = ([2.0, 3.0], _USABLE, _DROPPED, budget_stop)
+    popt, pcov, info, _, status = _recover_each("soft_l1", [complete, partial, partial])
+    assert status == "converged"
+    np.testing.assert_array_equal(popt, [2.0, 3.1])
+    assert "dropped_chunks" not in info
+    assert info["covariance_is_placeholder"] is True and np.isnan(pcov).all()
+
+
+@pytest.mark.parametrize(
+    ("budget_stop", "status"), [(False, "converged"), (True, "max_iter")], ids=["cov", "budget"]
+)
+def test_recovery_linear_still_returns_the_later_dropped_attempt(budget_stop, status) -> None:
+    # pin: the linear loss keeps the legacy order on the same scenario
+    complete = ([2.0, 3.1], _UNUSABLE, {}, False)
+    partial = ([2.0, 3.0], _USABLE, _DROPPED, budget_stop)
+    popt, _, info, _, got = _recover_each("linear", [complete, partial, partial])
+    assert got == status
+    np.testing.assert_array_equal(popt, [2.0, 3.0])
+    assert info["dropped_chunks"] == ["c1"]
+
+
+def test_recovery_with_every_attempt_partial_returns_as_before() -> None:
+    partial = ([2.0, 3.0], _USABLE, _DROPPED, False)
+    popt, _, info, _, status = _recover_each("soft_l1", [partial, partial, partial])
+    assert status == "converged"
+    np.testing.assert_array_equal(popt, [2.0, 3.0])
+    assert info["dropped_chunks"] == ["c1"]
+
+
 def test_recovery_cost_without_a_backend_cost_is_the_half_robust_sum() -> None:
     """Two usable-covariance-free attempts are ranked by 0.5 * the configured cost."""
     # The cheaper soft_l1 attempt is [2.0, 3.0] (zero residual); [2.0, 3.1] has some cost.

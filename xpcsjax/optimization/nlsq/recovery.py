@@ -314,6 +314,19 @@ def execute_with_recovery(
         unknown = np.full_like(np.asarray(pcov, dtype=float), np.nan)
         return popt, unknown, info, recovery_actions, "converged"
 
+    def _complete_fit_outranks(info: dict) -> bool:
+        """Whether a kept complete attempt must be returned instead of this dropped-chunk one.
+
+        Under a non-linear loss a partial fit never displaces an earlier complete one. The
+        linear loss keeps the legacy order.
+        """
+        return (
+            loss_name != "linear"
+            and bool(info.get("dropped_chunks"))
+            and best_unknown is not None
+            and best_unknown[0][0] == 0
+        )
+
     # The solvers reject ``bounds=None``; "unbounded" is spelled (-inf, inf).
     _solver_bounds = bounds if bounds is not None else (-np.inf, np.inf)
 
@@ -458,6 +471,9 @@ def execute_with_recovery(
                 and not candidate_ineligible
             ):
                 budget_cost = _objective(popt, result)
+                if np.isfinite(budget_cost) and _complete_fit_outranks(info):
+                    recovery_actions.append("dropped_chunks_after_complete_fit")
+                    return _accept_unknown()
                 if np.isfinite(budget_cost):
                     info["initial_cost"] = info.get("initial_cost", initial_cost)
                     status = apply_backend_outcome(result, info, "converged")
@@ -556,6 +572,9 @@ def execute_with_recovery(
                 )
                 return popt, pcov, info, recovery_actions, "failed"
 
+            if _complete_fit_outranks(info):
+                recovery_actions.append("dropped_chunks_after_complete_fit")
+                return _accept_unknown()
             # Success!
             # Always "converged": the retry history lives in recovery_actions, and
             # any other string is read as a failure by OptimizationResult.success.
