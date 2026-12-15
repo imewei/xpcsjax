@@ -28,6 +28,20 @@ pytestmark = pytest.mark.filterwarnings("ignore:Ill-conditioned Jacobian")
 ROBUST_LOSSES = ["soft_l1", "huber", "cauchy", "arctan"]
 _LOG = logging.getLogger("test_unified_loss_routes")
 
+# The literal-parameter pins below compare fits of fragile-basin fixtures against values recorded
+# on one machine, so they are CPU-microarchitecture sensitive like the repo's other strict numeric
+# oracles (tests/parity/test_engine_heterodyne_fit_parity.py): they run locally and self-skip on CI
+# unless ``XPCSJAX_RUN_ENGINE_PARITY=1`` (forced by ``make test-full-local``). Tolerances are not
+# loosened; the cheap "the loss reached the solver" checks stay ungated.
+_ON_CI = os.environ.get("CI", "").strip().lower() in {"true", "1", "yes", "on"} or bool(
+    os.environ.get("GITHUB_ACTIONS") or os.environ.get("GITLAB_CI")
+)
+_PIN_GATE = pytest.mark.skipif(
+    _ON_CI and os.environ.get("XPCSJAX_RUN_ENGINE_PARITY") != "1",
+    reason="literal-parameter pins are CPU-microarchitecture sensitive; set "
+    "XPCSJAX_RUN_ENGINE_PARITY=1 to force-run them on CI",
+)
+
 
 # --- homodyne: the stratified route through ``fit_nlsq_jax`` ---------------------------------
 
@@ -70,7 +84,7 @@ def _route_fit(monkeypatch, mode: str, loss: str | None):
     return result, losses
 
 
-@pytest.mark.parametrize("loss", ROBUST_LOSSES)
+@pytest.mark.parametrize("loss", ["linear", *ROBUST_LOSSES])
 @pytest.mark.parametrize("mode", ["static_isotropic", "laminar_flow"])
 def test_homodyne_stratified_solves_carry_the_configured_loss(monkeypatch, mode, loss):
     _, losses = _route_fit(monkeypatch, mode, loss)
@@ -129,6 +143,15 @@ def _fresh_process_parameters(call: str) -> list[float]:
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
+    # The child must size XLA like a lone run: xpcsjax/__init__.py picks the host-device count from
+    # the concurrency variables, and the parent (an xdist worker) has already written XLA_FLAGS.
+    scrubbed = {
+        "PYTEST_XDIST_WORKER_COUNT",
+        "PYTEST_XDIST_WORKER",
+        "XPCSJAX_FIT_CONCURRENCY",
+        "XLA_FLAGS",
+        "XLA_PYTHON_CLIENT_MEM_FRACTION",
+    }
     code = (
         "import json, xpcsjax\n"  # xpcsjax first: it sets the JAX environment
         "from tests.optimization import test_unified_loss_routes as t\n"
@@ -138,14 +161,14 @@ def _fresh_process_parameters(call: str) -> list[float]:
         [sys.executable, "-c", code],
         cwd=root,
         env={
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k not in scrubbed},
             "PYTHONPATH": os.pathsep.join([str(root), os.environ.get("PYTHONPATH", "")]),
         },
         capture_output=True,
         text=True,
         timeout=900,
-        check=True,
     )
+    assert done.returncode == 0, done.stderr[-3000:]
     (line,) = [ln for ln in done.stdout.splitlines() if ln.startswith("PARAMS ")]
     return json.loads(line.removeprefix("PARAMS "))
 
@@ -157,10 +180,9 @@ def _linear_stratified_parameters(mode: str) -> list[float]:
     return np.asarray(result.parameters).tolist()
 
 
+@_PIN_GATE
 @pytest.mark.parametrize("mode", ["static_isotropic", "laminar_flow"])
-def test_homodyne_stratified_linear_loss_keeps_the_pre_change_fit(monkeypatch, mode):
-    _, losses = _route_fit(monkeypatch, mode, "linear")
-    assert set(losses) == {"linear"}
+def test_homodyne_stratified_linear_loss_keeps_the_pre_change_fit(mode):
     parameters = _fresh_process_parameters(f"t._linear_stratified_parameters({mode!r})")
     np.testing.assert_allclose(parameters, _LINEAR_PARAMETERS[mode], rtol=1e-6)
 
@@ -486,6 +508,7 @@ _TC_LINEAR_PARAMETERS = [
 ]
 
 
+@_PIN_GATE
 def test_two_component_route_linear_loss_keeps_the_pre_change_fit(monkeypatch):
     result, losses = _two_component_route(monkeypatch, "linear")
     assert set(losses) == {"linear"}
@@ -668,6 +691,7 @@ def _linear_sequential_parameters() -> list[float]:
     return np.asarray(_sequential_fit("linear").parameters).tolist()
 
 
+@_PIN_GATE
 def test_sequential_linear_loss_keeps_the_pre_change_fit():
     parameters = _fresh_process_parameters("t._linear_sequential_parameters()")
     np.testing.assert_allclose(parameters, _SEQUENTIAL_LINEAR_PARAMETERS, rtol=1e-6)
