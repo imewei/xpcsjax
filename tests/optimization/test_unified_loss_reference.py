@@ -5,7 +5,7 @@ public parameters are compared with ``scipy.optimize.least_squares(loss=...)`` s
 same ``x0`` on the same residual and bounds (replayed from the spied nlsq call), by the robust
 cost ``sum(rho(r))`` over the data rows. The two must agree within 1e-3 relative.
 
-Routes that combine independent fits (sequential per-angle, LARGE resolved chunked) are exempt
+Routes that combine separate fits (sequential per-angle, LARGE resolved chunked) are exempt
 from that comparison; they assert the loss reached every sub-fit instead (the sequential sub-fits
 are not compared with SciPy one by one: six of the nine parameters of a one-angle sub-fit are
 inert and SciPy's ``trf`` does not converge on it in 2000 evaluations).
@@ -162,7 +162,7 @@ class Run:
     parameters: np.ndarray
     calls: list[dict[str, Any]]
     uncertainties: np.ndarray | None = None
-    combined: bool = False  # fits of independent pieces: exempt from the SciPy comparison
+    combined: bool = False  # fits of separate pieces: exempt from the SciPy comparison
     layer2: dict[str, Any] | None = None  # captured layer-2 objective, start and kept vector
     solver_parameters: np.ndarray | None = None  # the public vector in the solver's layout
 
