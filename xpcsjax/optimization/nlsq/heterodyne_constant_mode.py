@@ -46,6 +46,7 @@ from xpcsjax.optimization.nlsq.results import (
     OptimizationResult,
     QualityFlag,
 )
+from xpcsjax.optimization.nlsq.robust_loss import stamp_fit
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -315,7 +316,11 @@ def _fit_joint_constant_multi_phi(
     from xpcsjax.optimization.nlsq.heterodyne_core import _apply_joint_keep_better_floor
 
     fitted_physics, floor_reverted = _apply_joint_keep_better_floor(
-        joint_residual_fn, physics_initial, fitted_physics, mode_label="constant mode"
+        joint_residual_fn,
+        physics_initial,
+        fitted_physics,
+        mode_label="constant mode",
+        loss=config.loss,
     )
 
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,
@@ -534,22 +539,27 @@ def _fit_joint_constant_multi_phi(
         None if is_escape else nlsq_result.metadata, diagnostics
     )
 
-    return OptimizationResult(
-        parameters=parameters_full,
-        uncertainties=uncertainties_full,
-        covariance=covariance_full,
-        chi_squared=ssr,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=(0 if is_escape else int(nlsq_result.n_iterations or 0)),
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=recovery_actions,
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        n_physics=None,
+    return stamp_fit(
+        OptimizationResult(
+            parameters=parameters_full,
+            uncertainties=uncertainties_full,
+            covariance=covariance_full,
+            chi_squared=ssr,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=(0 if is_escape else int(nlsq_result.n_iterations or 0)),
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
+            recovery_actions=recovery_actions,
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            n_physics=None,
+        ),
+        fitted_physics,
+        joint_residual_fn,
+        config.loss,
     )
 
 

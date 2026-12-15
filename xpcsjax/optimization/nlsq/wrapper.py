@@ -241,7 +241,7 @@ from xpcsjax.optimization.nlsq.config import (
     safe_int,
     safe_positive_int,
 )
-from xpcsjax.optimization.nlsq.robust_loss import host_cost
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, stamp_cost
 from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool
 
 # Module-level logger
@@ -898,8 +898,13 @@ class NLSQWrapper(NLSQAdapterBase):
         *,
         on_iteration: "Callable[[int, float], None] | None" = None,
         resolved_physical: ResolvedPhysicalParameters | None = None,
+        rank_cost: bool = False,
     ) -> OptimizationResult:
         """Execute NLSQ optimization with automatic strategy selection.
+
+        ``rank_cost`` (internal; multistart workers): under a non-linear loss, attach the
+        configured-loss cost of the data-only residual to the result privately
+        (``robust_loss.take_cost``); routes without a data residual attach none.
 
         Primary public entry point of :class:`NLSQWrapper`. Selects a
         memory-aware strategy, prepares bounds and transforms, runs the NLSQ
@@ -1001,6 +1006,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         nlsq_settings = self._extract_nlsq_settings(config)
         loss_name = nlsq_settings.get("loss") or "soft_l1"
+        self._rank_loss = loss_name if rank_cost and loss_name != "linear" else None
         # Resolve recovery-path solver tolerances from the config so the
         # error-recovery executor honors user ftol/gtol/xtol/max_iterations instead
         # of its hard-coded 1e-6 / 5000 defaults. Keys left unset fall back inside
@@ -2417,6 +2423,8 @@ class NLSQWrapper(NLSQAdapterBase):
             n_data_observed=n_data_observed,
             dropped_chunks=info.get("dropped_chunks"),
         )
+        if getattr(self, "_rank_loss", None) is not None:
+            stamp_cost(result, final_residuals, self._rank_loss)
 
         # A fixed physical parameter's true covariance diagonal is exactly 0 --
         # `result.covariance` already reflects that (the restore block above never
@@ -3766,7 +3774,7 @@ class NLSQWrapper(NLSQAdapterBase):
         logger.info(f"  Weighting: {weighting}")
         logger.info("=" * 80)
 
-        return OptimizationResult(
+        seq_out = OptimizationResult(
             parameters=combined_physical,
             uncertainties=uncertainties,
             covariance=combined_covariance,
@@ -3780,6 +3788,9 @@ class NLSQWrapper(NLSQAdapterBase):
             quality_flag=quality_flag,
             nlsq_diagnostics=diagnostics_payload,
         )
+        if getattr(self, "_rank_loss", None) is not None:
+            stamp_cost(seq_out, final_residuals, self._rank_loss)
+        return seq_out
 
     def _validate_initial_params(
         self,

@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from xpcsjax.optimization.nlsq.chunked_gls import chunked_gls_strategy, flag_chunked_gls
+from xpcsjax.optimization.nlsq.robust_loss import data_cost
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -61,6 +62,27 @@ def is_allocation_failure(error: BaseException) -> bool:
     """
     text = str(error).lower()
     return isinstance(error, MemoryError) or "resource_exhausted" in text or "out of memory" in text
+
+
+def data_residuals_at(
+    residual_fn: Callable[..., np.ndarray],
+    xdata: np.ndarray,
+    ydata: np.ndarray,
+    sigma: np.ndarray | None,
+    params: np.ndarray,
+) -> np.ndarray:
+    """Return the data-only residual vector of ``residual_fn`` at ``params``.
+
+    A stratified residual callable (it carries ``n_total_points``) is evaluated directly; a
+    model callable is compared with ``ydata`` and weighted by ``sigma``.
+    """
+    probe = getattr(residual_fn, "fn", residual_fn)
+    if hasattr(probe, "n_total_points"):
+        return np.asarray(residual_fn(params))
+    residuals = np.asarray(residual_fn(xdata, *params)) - np.asarray(ydata)
+    if sigma is not None:
+        residuals = residuals / np.asarray(sigma)
+    return residuals
 
 
 def _is_soft_failure(convergence_status: str) -> bool:
@@ -567,9 +589,23 @@ def execute_optimization_with_fallback(
                     )
 
                 recovery_actions = []
+                # Same candidate validation as recovery.py: under a non-linear loss a fit whose
+                # parameters, native cost or data-only residual are not finite is not accepted.
+                _native = getattr(result, "cost", None)
+                _ineligible = loss_name != "linear" and not np.isfinite(
+                    data_cost(
+                        popt,
+                        None if _native is None else float(_native),
+                        lambda p: data_residuals_at(wrapped_residual_fn, xdata, ydata, sigma, p),
+                        loss_name,
+                    )
+                )
                 # Honest status: a detected stagnation on the final attempt is a
                 # failure, not a convergence (mirrors recovery.py).
-                if is_backend_budget_stop(result) and np.all(np.isfinite(popt)):
+                if _ineligible:
+                    log.warning("Fitted candidate has no finite configured cost; reporting failed.")
+                    convergence_status = "failed"
+                elif is_backend_budget_stop(result) and np.all(np.isfinite(popt)):
                     convergence_status = apply_backend_outcome(result, info, "converged")
                 elif params_unchanged or uncertainties_zero:
                     convergence_status = "failed"

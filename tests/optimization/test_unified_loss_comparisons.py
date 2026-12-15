@@ -1,0 +1,830 @@
+"""Candidate comparisons rank by the configured loss, not the sum of squares.
+
+Two hand-made residual vectors drive every case: ``A`` (ten residuals of 1.5) has the lower sum
+of squares, ``B`` (one residual of 6) the lower ``soft_l1`` cost. Under ``soft_l1`` the keeper
+must be ``B``; under ``linear`` it stays ``A``.
+"""
+
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from xpcsjax.optimization.nlsq.multistart import (
+    MultiStartConfig,
+    SingleStartResult,
+    detect_degeneracy,
+    run_multistart_nlsq,
+)
+from xpcsjax.optimization.nlsq.robust_loss import host_cost
+
+R_A = np.full(10, 1.5)  # SSR 22.5
+R_B = np.array([6.0] + [0.0] * 9)  # SSR 36.0
+
+
+def _ssr(r: np.ndarray) -> float:
+    return float(np.sum(r**2))
+
+
+def test_fixture_orders_differ() -> None:
+    assert _ssr(R_A) < _ssr(R_B)
+    assert host_cost(R_B, "soft_l1") < host_cost(R_A, "soft_l1")
+    assert host_cost(R_A, "linear") < host_cost(R_B, "linear")
+
+
+def _result(tag: float, r: np.ndarray, loss: str = "soft_l1", **kw) -> SingleStartResult:
+    cost = kw.pop("data_cost", host_cost(r, loss))
+    return SingleStartResult(
+        start_idx=0,
+        initial_params=np.array([0.5]),
+        final_params=np.array([tag]),
+        chi_squared=_ssr(r),
+        success=kw.pop("success", True),
+        data_cost=cost,
+        **kw,
+    )
+
+
+def _config(**kw) -> MultiStartConfig:
+    base = dict(
+        n_starts=1,
+        sampling_strategy="random",
+        custom_starts=[[0.25], [0.75]],
+        n_workers=1,
+        use_screening=False,
+        refine_top_k=0,
+        enable_progress_bar=False,
+        verbose=0,
+    )
+    base.update(kw)
+    return MultiStartConfig(**base)
+
+
+_BOUNDS = np.array([[0.0, 1.0]])
+_DATA = {"phi": np.zeros(1)}
+
+
+def _run(fits, loss, refine_func=None, **cfg):
+    """``fits`` maps ``start[0] < 0.5`` (True/False) to the result a start returns."""
+
+    def single(_data, start):
+        r = fits[bool(start[0] < 0.5)]
+        return SingleStartResult(**{**r.__dict__})
+
+    config = _config(ranking_loss=loss, **cfg)
+    return run_multistart_nlsq(_DATA, _BOUNDS, config, single, refine_func=refine_func)
+
+
+@pytest.mark.parametrize(
+    ("loss", "winner"), [("soft_l1", 200.0), ("huber", 200.0), ("linear", 100.0)]
+)
+def test_winner_follows_the_configured_cost(loss: str, winner: float) -> None:
+    fits = {True: _result(100.0, R_A, loss), False: _result(200.0, R_B, loss)}
+    out = _run(fits, loss)
+    assert out.best.final_params[0] == winner
+
+
+@pytest.mark.parametrize("bad", [None, math.nan, math.inf, -math.inf])
+def test_a_missing_or_nonfinite_cost_is_ineligible_not_a_chi2_fallback(bad) -> None:
+    # A has the lower chi^2 but no usable cost: it must not win on chi^2.
+    fits = {True: _result(100.0, R_A, data_cost=bad), False: _result(200.0, R_B)}
+    out = _run(fits, "soft_l1")
+    assert out.best.final_params[0] == 200.0
+    assert out.n_successful == len([r for r in out.all_results if r.final_params[0] == 200.0])
+
+
+@pytest.mark.parametrize("bad", [None, math.nan, math.inf])
+@pytest.mark.parametrize("raise_on_total_failure", [False, True])
+def test_every_worker_claiming_success_with_an_invalid_cost_is_a_failed_run(
+    bad, raise_on_total_failure: bool
+) -> None:
+    fits = {True: _result(100.0, R_A, data_cost=bad), False: _result(200.0, R_B, data_cost=bad)}
+    assert all(f.success for f in fits.values())
+    if raise_on_total_failure:
+        with pytest.raises(RuntimeError, match="multi-start"):
+            _run(fits, "soft_l1", raise_on_total_failure=True)
+        return
+    out = _run(fits, "soft_l1")
+    assert out.n_successful == 0
+    assert out.best.success is False
+    assert out.to_optimization_result().success is False  # the public status
+    # the workers' own results are not rewritten
+    assert all(r.success for r in out.all_results)
+
+
+def test_linear_ignores_the_cost_field_entirely() -> None:
+    fits = {
+        True: _result(100.0, R_A, data_cost=None),
+        False: _result(200.0, R_B, data_cost=math.nan),
+    }
+    out = _run(fits, "linear")
+    assert out.best.final_params[0] == 100.0
+    assert out.best.success is True
+
+
+def _refine_to(refined: SingleStartResult):
+    return lambda _d, _p, _ftol: SingleStartResult(**{**refined.__dict__})
+
+
+def test_refinement_is_adopted_by_cost_not_chi2() -> None:
+    # Start result A (lower chi^2); the refinement has the lower soft_l1 cost.
+    fits = {True: _result(100.0, R_A), False: _result(100.0, R_A)}
+    out = _run(fits, "soft_l1", refine_func=_refine_to(_result(200.0, R_B)), refine_top_k=1)
+    assert out.best.final_params[0] == 200.0
+    out = _run(fits, "linear", refine_func=_refine_to(_result(200.0, R_B)), refine_top_k=1)
+    assert out.best.final_params[0] == 100.0
+
+
+@pytest.mark.parametrize("bad", [None, math.nan, math.inf])
+def test_a_refinement_without_a_valid_cost_is_never_adopted(bad) -> None:
+    fits = {True: _result(100.0, R_B), False: _result(100.0, R_B)}
+    better_chi2_bad_cost = _result(300.0, R_A, data_cost=bad)
+    out = _run(fits, "soft_l1", refine_func=_refine_to(better_chi2_bad_cost), refine_top_k=1)
+    assert out.best.final_params[0] == 100.0
+
+
+@pytest.mark.parametrize("raise_on_total_failure", [False, True])
+def test_zero_volume_shortcut_applies_the_same_eligibility(raise_on_total_failure: bool) -> None:
+    fits = {
+        True: _result(100.0, R_A, data_cost=math.nan),
+        False: _result(100.0, R_A, data_cost=math.nan),
+    }
+
+    def single(_d, _s):
+        return SingleStartResult(**{**fits[True].__dict__})
+
+    config = _config(ranking_loss="soft_l1", raise_on_total_failure=raise_on_total_failure)
+    fixed = np.array([[0.5, 0.5]])
+    if raise_on_total_failure:
+        with pytest.raises(RuntimeError, match="multi-start"):
+            run_multistart_nlsq(_DATA, fixed, config, single)
+        return
+    out = run_multistart_nlsq(_DATA, fixed, config, single)
+    assert out.best.success is False
+    assert out.n_successful == 0
+    # a valid cost still publishes the single fit
+    ok = run_multistart_nlsq(_DATA, fixed, config, lambda _d, _s: _result(100.0, R_A))
+    assert ok.best.success is True
+
+
+def test_degeneracy_basins_are_judged_on_the_cost() -> None:
+    same_cost_a = _result(1.0, R_A)
+    same_cost_b = _result(2.0, R_A)
+    # identical cost, very different chi^2: not distinct basins under the cost
+    same_cost_b.chi_squared = 1e6
+    flag, n_basins, _ = detect_degeneracy([same_cost_a, same_cost_b], 0.1, ranking_loss="soft_l1")
+    assert flag is True
+    assert n_basins >= 1
+    flag_lin, _, _ = detect_degeneracy([same_cost_a, same_cost_b], 0.1)
+    assert flag_lin is False
+
+
+def test_approximation_markers_reach_the_public_result() -> None:
+    marked = _result(100.0, R_A, approximation_markers={"chunked_gls_approximation": True})
+    out = run_multistart_nlsq(
+        _DATA,
+        _BOUNDS,
+        _config(ranking_loss="soft_l1"),
+        lambda _d, _s: SingleStartResult(**{**marked.__dict__}),
+    )
+    diag = out.to_optimization_result().nlsq_diagnostics
+    assert diag["chunked_gls_approximation"] is True
+
+
+# --- homodyne: fit boundary and the public multistart dispatcher ------------------------------
+
+
+def _homodyne_cm(loss: str, multi_start: bool = False):
+    from tests.optimization import test_fixed_parameters_integration as base
+    from xpcsjax.config import ConfigManager
+
+    nlsq: dict = {"loss": loss}
+    if multi_start:
+        nlsq["multi_start"] = {
+            "enable": True,
+            "n_starts": 3,
+            "n_workers": 1,
+            "use_screening": False,
+            "refine_top_k": 0,
+            "sampling_strategy": "random",
+        }
+    cfg = base._config("static_isotropic", extra_top={"optimization": {"nlsq": nlsq}})
+    return base, ConfigManager(config_override=cfg)
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_homodyne_fit_carries_the_data_cost_only_on_request(loss: str) -> None:
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+    from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR, take_cost
+
+    base, cm = _homodyne_cm(loss)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    plain = fit_nlsq_jax(data, cm, use_adapter=False)
+    assert COST_ATTR not in plain.__dict__
+    asked = fit_nlsq_jax(data, cm, use_adapter=False, _rank_cost=True)
+    cost = take_cost(asked)
+    assert cost is not None and math.isfinite(cost) and 0.0 < cost <= asked.chi_squared * 1.000001
+    assert take_cost(asked) is None  # taken: nothing is left on the object
+
+
+def test_homodyne_fit_supplies_no_cost_under_linear() -> None:
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+    from xpcsjax.optimization.nlsq.robust_loss import take_cost
+
+    base, cm = _homodyne_cm("linear")
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    assert take_cost(fit_nlsq_jax(data, cm, use_adapter=False, _rank_cost=True)) is None
+
+
+def _stub_wrapper_fit(monkeypatch, residuals_in_order, supply_cost=True):
+    """Replace ``NLSQWrapper.fit``: call i returns the start of ``residuals_in_order[i % n]``."""
+    from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+    from xpcsjax.optimization.nlsq.results import OptimizationResult
+    from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
+
+    calls = {"n": 0}
+
+    def fake_fit(self, *args, rank_cost=False, **kwargs):
+        tag, residual = residuals_in_order[calls["n"] % len(residuals_in_order)]
+        calls["n"] += 1
+        params = np.full(9, 1.0)
+        params[0] = tag
+        res = OptimizationResult(
+            parameters=params,
+            uncertainties=np.full(9, 0.1),
+            covariance=np.eye(9),
+            chi_squared=_ssr(residual),
+            reduced_chi_squared=1.0,
+            convergence_status="converged",
+            iterations=1,
+            execution_time=0.0,
+            device_info={},
+            nlsq_diagnostics={"chunked_gls_approximation": True},
+        )
+        if rank_cost and supply_cost:
+            stamp_cost(res, residual, "soft_l1")
+        return res
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "fit", fake_fit)
+
+
+@pytest.mark.parametrize(("loss", "winner"), [("soft_l1", 200.0), ("linear", 100.0)])
+def test_public_homodyne_multistart_winner_follows_the_configured_cost(
+    monkeypatch, loss: str, winner: float
+) -> None:
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+    from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR
+
+    base, cm = _homodyne_cm(loss, multi_start=True)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    _stub_wrapper_fit(monkeypatch, [(100.0, R_A), (200.0, R_B)])
+    result = fit_nlsq_jax(data, cm, use_adapter=False)
+    assert result.parameters[0] == winner
+    assert result.success
+    # the winner's combined-fit marker reaches the public result
+    assert result.nlsq_diagnostics["chunked_gls_approximation"] is True
+    assert COST_ATTR not in result.__dict__
+
+
+def test_public_homodyne_multistart_is_failed_when_no_start_has_a_cost(monkeypatch) -> None:
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+
+    base, cm = _homodyne_cm("soft_l1", multi_start=True)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    # a route that attaches no cost although every worker claims success
+    _stub_wrapper_fit(monkeypatch, [(100.0, R_A), (200.0, R_B)], supply_cost=False)
+    result = fit_nlsq_jax(data, cm, use_adapter=False)
+    assert result.success is False
+
+
+# ---------------------------------------------------------------------------------------------
+# two_component joint floor and global escape
+# ---------------------------------------------------------------------------------------------
+R_BAD = np.full(10, np.nan)
+
+
+def _table_fn(table: dict[float, np.ndarray]):
+    """Return a residual callable that maps the first parameter to a hand-made vector."""
+    return lambda x: table[float(np.asarray(x)[0])]
+
+
+@pytest.mark.parametrize(
+    ("loss", "kept"),
+    [("soft_l1", 1.0), ("linear", 0.0)],
+)
+def test_joint_floor_keeps_the_solve_with_the_lower_configured_cost(loss: str, kept: float) -> None:
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    fn = _table_fn({0.0: R_A, 1.0: R_B})
+    final, reverted = hc._apply_joint_keep_better_floor(
+        fn, np.array([0.0]), np.array([1.0]), loss=loss
+    )
+    assert final[0] == kept
+    assert reverted is (kept == 0.0)
+
+
+@pytest.mark.parametrize(
+    ("loss", "kept"),
+    [("soft_l1", 0.0), ("linear", 2.0)],
+)
+def test_joint_floor_fallback_is_judged_by_cost_against_the_seed(loss: str, kept: float) -> None:
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    # solved is non-finite, so the floor reverts; the seed (R_B) beats the fallback (R_A)
+    # under soft_l1 and loses to it under linear.
+    fn = _table_fn({0.0: R_B, 1.0: R_BAD, 2.0: R_A})
+    final, reverted = hc._apply_joint_keep_better_floor(
+        fn, np.array([0.0]), np.array([1.0]), floor_fallback_x0=np.array([2.0]), loss=loss
+    )
+    assert reverted is True
+    assert final[0] == kept
+
+
+def test_joint_floor_finite_solve_beats_a_non_finite_seed_and_fallback_never_wins_when_bad() -> (
+    None
+):
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    fn = _table_fn({0.0: R_BAD, 1.0: R_B, 2.0: R_BAD})
+    final, reverted = hc._apply_joint_keep_better_floor(
+        fn, np.array([0.0]), np.array([1.0]), floor_fallback_x0=np.array([2.0]), loss="soft_l1"
+    )
+    assert (final[0], reverted) == (1.0, False)
+    fn = _table_fn({0.0: R_B, 1.0: R_BAD, 2.0: R_BAD})
+    final, reverted = hc._apply_joint_keep_better_floor(
+        fn, np.array([0.0]), np.array([1.0]), floor_fallback_x0=np.array([2.0]), loss="soft_l1"
+    )
+    assert (final[0], reverted) == (0.0, True)
+
+
+def _escape_cfg(loss: str):
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component"})
+    cfg.loss = loss
+    return cfg
+
+
+@pytest.mark.parametrize(
+    ("loss", "tag"),
+    [("soft_l1", "multistart"), ("linear", "multistart_warmstart_kept")],
+)
+def test_multistart_escape_keep_better_uses_the_configured_cost(
+    monkeypatch, loss: str, tag: str
+) -> None:
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(hc, "_multistart_joint_candidate", lambda *a, **k: (np.array([1.0]), True))
+    cfg = _escape_cfg(loss)
+    fn = _table_fn({0.0: R_A, 1.0: R_B})
+    _, got, _ = hc._apply_global_escape(
+        "multistart", fn, np.array([0.0]), np.array([-1.0]), np.array([2.0]), cfg, ["p"], cfg, {}
+    )
+    assert got == tag
+
+
+def test_cmaes_escape_comparison_is_left_on_the_sum_of_squares(monkeypatch) -> None:
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(hc, "_cmaes_joint_candidate", lambda *a, **k: (np.array([1.0]), True))
+    cfg = _escape_cfg("soft_l1")
+    fn = _table_fn({0.0: R_A, 1.0: R_B})
+    _, got, _ = hc._apply_global_escape(
+        "cmaes", fn, np.array([0.0]), np.array([-1.0]), np.array([2.0]), cfg, ["p"], cfg, {}
+    )
+    assert got == "cmaes_warmstart_kept"
+
+
+def test_data_cost_counts_data_rows_only_and_rejects_ineligible_candidates() -> None:
+    from xpcsjax.optimization.nlsq.robust_loss import data_cost
+
+    penalty_row = np.array([50.0])
+    with_penalty = lambda x: np.concatenate([R_B, penalty_row])  # noqa: E731
+    data_only = lambda x: R_B  # noqa: E731
+    p = np.array([0.0])
+    # the solver's own (penalised) residual is not what is ranked: the data rows are
+    assert data_cost(p, None, data_only, "soft_l1") == host_cost(R_B, "soft_l1")
+    assert data_cost(p, None, with_penalty, "soft_l1") > data_cost(p, None, data_only, "soft_l1")
+    assert math.isinf(data_cost(np.array([np.nan]), None, data_only, "soft_l1"))
+    assert math.isinf(data_cost(p, math.inf, data_only, "soft_l1"))
+    assert math.isinf(data_cost(p, None, lambda x: R_BAD, "soft_l1"))
+    assert math.isinf(data_cost(p, None, lambda x: np.full(4, 1e200), "soft_l1"))
+
+
+# ---------------------------------------------------------------------------------------------
+# two_component public dispatcher: the multistart ranker sees the configured loss and cost
+# ---------------------------------------------------------------------------------------------
+def _spy_multistart(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    seen: list = []
+    real = hc.run_multistart_nlsq
+
+    def spy(*a, **k):
+        starts: list[SingleStartResult] = []
+        fit = k["single_fit_func"]
+
+        def recording(data, start):
+            res = fit(data, start)
+            starts.append(res)
+            return res
+
+        k["single_fit_func"] = recording
+        out = real(*a, **k)
+        seen.append((k["config"], starts, out))
+        return out
+
+    monkeypatch.setattr(hc, "run_multistart_nlsq", spy)
+    return seen
+
+
+@pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
+def test_two_component_flat_multistart_ranks_on_the_configured_cost(monkeypatch, mode) -> None:
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_multi_phi
+
+    seen = _spy_multistart(monkeypatch)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=14)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": mode,
+            "multistart": True,
+            "multistart_n": 3,
+        }
+    )
+    cfg.loss = "soft_l1"
+    fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    ms_config, starts, out = seen[-1]
+    assert ms_config.ranking_loss == "soft_l1"
+    assert all(s.data_cost is not None for s in starts if s.success)
+    eligible = [
+        s for s in starts if s.success and s.data_cost is not None and math.isfinite(s.data_cost)
+    ]
+    assert eligible, "a successful start must carry a finite data-only cost"
+    assert out.best.data_cost == min(s.data_cost for s in eligible)
+
+
+@pytest.mark.parametrize("mode", ["individual", "averaged"])
+def test_two_component_multistart_with_no_valid_score_is_failed_and_never_kept(
+    monkeypatch, mode
+) -> None:
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    seen = _spy_multistart(monkeypatch)
+    monkeypatch.setattr(hc, "_loss_data_cost", lambda *a, **k: math.inf)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=14)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": mode,
+            "multistart": True,
+            "multistart_n": 3,
+        }
+    )
+    cfg.loss = "soft_l1"
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    _, _, out = seen[-1]
+    assert out.best.success is False  # even under raise_on_total_failure=False
+    assert out.n_successful == 0
+    # the winner is not adopted (individual keeps the default fit, averaged the warm start)
+    assert result.nlsq_diagnostics["global_escape"] in {
+        "multistart_default_kept",
+        "multistart_warmstart_kept",
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# two_component single-angle comparison and the nested ``multi_start.enable`` route
+# ---------------------------------------------------------------------------------------------
+def _fit_result(tag: float, r: np.ndarray, loss: str | None = "soft_l1"):
+    """Return a real result for ``tag`` carrying the cost of ``r`` (none when ``loss`` is None)."""
+    from xpcsjax.optimization.nlsq.results import OptimizationResult
+    from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
+
+    res = OptimizationResult(
+        parameters=np.array([tag]),
+        uncertainties=np.zeros(1),
+        covariance=np.eye(1),
+        chi_squared=_ssr(r),
+        reduced_chi_squared=1.0,
+        convergence_status="converged",
+        iterations=1,
+        execution_time=0.0,
+        device_info={},
+        nlsq_diagnostics={},
+    )
+    if loss is not None:
+        stamp_cost(res, r, loss)
+    return res
+
+
+def _single_angle_dispatch(monkeypatch, loss: str, engine, other):
+    from xpcsjax.optimization import nlsq
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq import heterodyne_engine_route as route
+
+    monkeypatch.setattr(route, "fit_two_component_via_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(hc, "fit_nlsq_multi_phi", lambda *a, **k: other)
+    config = SimpleNamespace(
+        config={
+            "analysis_mode": "two_component",
+            "analyzer_parameters": {
+                "dt": 0.1,
+                "time_unit": "seconds",
+                "frame_step": 1,
+                "start_frame": 1,
+                "end_frame": 16,
+                "scattering": {"wavevector_q": 0.0054},
+                "geometry": {"stator_rotor_gap": 2.0e6},
+            },
+            "optimization": {"nlsq": {"loss": loss}},
+        }
+    )
+    c2 = np.ones((16, 16))
+    return nlsq._fit_nlsq_heterodyne({"c2": c2, "phi": np.array([0.0])}, config)
+
+
+@pytest.mark.parametrize(("loss", "winner"), [("soft_l1", 2.0), ("linear", 1.0)])
+def test_single_angle_comparison_keeps_the_lower_configured_cost(
+    monkeypatch, loss: str, winner: float
+) -> None:
+    from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR
+
+    engine = _fit_result(1.0, R_A, loss)
+    other = _fit_result(2.0, R_B, loss)
+    result = _single_angle_dispatch(monkeypatch, loss, engine, other)
+    assert result.parameters[0] == winner
+    assert COST_ATTR not in result.__dict__
+
+
+def test_single_angle_comparison_never_prefers_a_fit_with_no_cost(monkeypatch) -> None:
+    engine = _fit_result(1.0, R_A, "soft_l1")
+    other = _fit_result(2.0, R_B, None)
+    assert _single_angle_dispatch(monkeypatch, "soft_l1", engine, other).parameters[0] == 1.0
+
+
+def _nested_run(monkeypatch, loss: str, costs: list[np.ndarray | None]):
+    """Run the nested multistart with a fit stub; return ``(result, model, calls)``."""
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_multistart as hm
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
+
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=10)
+    pm = model.param_manager
+    calls: list[np.ndarray] = []
+
+    def stub(model_, c2_, phi_, cfg_, weights_):
+        k = len(calls) + 1
+        calls.append(np.array(pm.get_initial_values(), dtype=float))
+        model_.scaling.contrast[:] = 0.1 * k
+        model_.scaling.offset[:] = 1.0 + 0.01 * k
+        residual = costs[min(k, len(costs)) - 1]
+        res = _fit_result(float(k), R_A if residual is None else residual, None)
+        if residual is not None:
+            stamp_cost(res, residual, loss)
+        return res
+
+    monkeypatch.setattr(hm, "fit_nlsq_multi_phi", stub)
+    cfg = NLSQConfig(loss=loss)
+    ms_cfg = hm.build_multistart_config(
+        {"enable": True, "n_starts": 2, "use_screening": False, "refine_top_k": 0}
+    )
+    result = hm.fit_nlsq_multistart_heterodyne(model, c2, phi, cfg, None, ms_cfg)
+    return result, model, calls
+
+
+def test_nested_multistart_returns_the_cached_winner_and_restores_the_model(monkeypatch) -> None:
+    # three starts: call 2 (R_B) has the lower soft_l1 cost; a repeat call would be worse
+    result, model, calls = _nested_run(monkeypatch, "soft_l1", [R_A, R_B, R_A * 1.1])
+    assert result.parameters[0] == 2.0  # the winner as fitted, not a rerun
+    assert len(calls) == 3  # one fit per start, no rerun
+    np.testing.assert_allclose(model.scaling.contrast, 0.2)
+    np.testing.assert_allclose(model.scaling.offset, 1.02)
+    np.testing.assert_array_equal(model.param_manager.get_initial_values(), calls[1])
+    assert result.success
+
+
+def test_nested_multistart_keeps_the_rerun_under_linear(monkeypatch) -> None:
+    result, _, calls = _nested_run(monkeypatch, "linear", [R_A, R_B, R_A * 1.1])
+    # the linear winner is call 1 (R_A), refit once more from its seed
+    assert len(calls) == 4
+    np.testing.assert_array_equal(calls[3], calls[0])
+    assert result.parameters[0] == 4.0
+
+
+def test_nested_multistart_is_failed_when_no_start_has_a_valid_cost(monkeypatch) -> None:
+    bad = np.array([np.nan, 1.0])
+    result, _, _ = _nested_run(monkeypatch, "soft_l1", [bad, bad, bad])
+    assert result.success is False
+
+
+# ---------------------------------------------------------------------------------------------
+# NLSQAdapter: the native objective is validated before the builder drops it
+# ---------------------------------------------------------------------------------------------
+def _adapter_fit(monkeypatch, loss: str, native_cost: float):
+    import jax.numpy as jnp
+
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as adapter
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    actual = adapter._run_curve_fit
+
+    def claim_success(**kwargs):
+        raw = actual(**kwargs)
+        raw.cost = native_cost  # finite parameters and residuals, a different native objective
+        return raw
+
+    monkeypatch.setattr(adapter, "_run_curve_fit", claim_success)
+    target = jnp.array([1.0, 2.0, 3.05])
+    return adapter.NLSQAdapter(parameter_names=["a", "b"]).fit(
+        residual_fn=lambda p: jnp.array([p[0], p[1], p[0] + p[1]]) - target,
+        initial_params=np.array([0.5, 0.5]),
+        bounds=(np.zeros(2), np.full(2, 5.0)),
+        config=NLSQConfig(loss=loss),
+    )
+
+
+def test_adapter_rejects_a_success_claim_with_a_non_finite_native_cost(monkeypatch) -> None:
+    res = _adapter_fit(monkeypatch, "soft_l1", math.inf)
+    assert not res.success
+    assert np.all(np.isfinite(res.parameters))  # finite parameters; the objective is the problem
+
+
+def test_adapter_accepts_the_same_fit_with_a_finite_native_cost(monkeypatch) -> None:
+    assert _adapter_fit(monkeypatch, "soft_l1", 0.01).success
+
+
+# ---------------------------------------------------------------------------------------------
+# recovery.py and the no-recovery route: one candidate validation
+# ---------------------------------------------------------------------------------------------
+_X = np.arange(4.0)
+_Y = 2.0 + 3.0 * _X
+
+
+def _model_fn(x, a, b):
+    """Return the line, non-finite for ``a > 2.5`` and overflowing for ``a`` in (2.2, 2.5]."""
+    y = a + b * x
+    y = np.where(a > 2.5, np.nan, y)
+    return np.where((a > 2.2) & (a <= 2.5), 1e200, y)
+
+
+def _recover(popts, loss, pcov, strategy=None, infos=None):
+    import logging
+
+    from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
+    from xpcsjax.optimization.nlsq.recovery import execute_with_recovery
+
+    queue = list(popts)
+    info_queue = list(infos or [{}] * len(popts))
+
+    def solver(*_a, **_k):
+        return np.asarray(queue.pop(0), dtype=float), pcov
+
+    return execute_with_recovery(
+        _model_fn,
+        _X,
+        _Y,
+        np.array([1.0, 1.0]),
+        None,
+        strategy or OptimizationStrategy.STANDARD,
+        logging.getLogger("test_unified_loss_comparisons"),
+        loss,
+        "jac",
+        lambda result, _strategy: (*result, dict(info_queue.pop(0))),
+        solver,
+        solver,
+    )
+
+
+_USABLE = np.diag([0.1, 0.2])
+_UNUSABLE = np.full((2, 2), np.inf)
+
+
+@pytest.mark.parametrize("pcov", [_USABLE, _UNUSABLE], ids=["usable-cov", "unusable-cov"])
+@pytest.mark.parametrize("popt", [[3.0, 3.0], [2.4, 3.0]], ids=["non-finite", "huge-finite"])
+def test_recovery_refuses_a_candidate_without_a_finite_data_residual(pcov, popt) -> None:
+    _, _, info, actions, status = _recover([popt] * 3, "soft_l1", pcov)
+    assert status == "failed"
+    assert actions[-1] == "non_finite_residual_after_all_retries"
+    assert not info.get("covariance_is_placeholder")
+
+
+@pytest.mark.parametrize(
+    ("pcov", "status", "last_action"),
+    [
+        (_USABLE, "converged", None),
+        # legacy: an unusable covariance needs a finite cost, which the nan residual denies
+        (_UNUSABLE, "failed", "unusable_covariance_after_all_retries"),
+    ],
+    ids=["usable-cov", "unusable-cov"],
+)
+def test_recovery_linear_keeps_its_legacy_outcome(pcov, status, last_action) -> None:
+    _, _, _, actions, got = _recover([[3.0, 3.0]] * 3, "linear", pcov)
+    assert got == status
+    assert "non_finite_residual_after_all_retries" not in actions
+    if last_action:
+        assert actions[-1] == last_action
+
+
+def test_recovery_prefers_an_earlier_eligible_attempt_over_an_ineligible_last_one() -> None:
+    popt, _, info, _, status = _recover([[2.0, 3.1], [3.0, 3.0], [3.0, 3.0]], "soft_l1", _UNUSABLE)
+    assert status == "converged"
+    np.testing.assert_array_equal(popt, [2.0, 3.1])
+    assert info["covariance_is_placeholder"] is True
+
+
+@pytest.mark.parametrize(
+    ("order", "winner"),
+    [
+        # complete attempt first, cheaper dropped-chunk attempt after
+        ([([2.0, 3.1], {}), ([2.0, 3.0], {"dropped_chunks": ["c1"]})], [2.0, 3.1]),
+        # reversed: the dropped-chunk attempt first
+        ([([2.0, 3.0], {"dropped_chunks": ["c1"]}), ([2.0, 3.1], {})], [2.0, 3.1]),
+    ],
+    ids=["complete-first", "dropped-first"],
+)
+def test_recovery_gives_complete_attempts_priority_over_dropped_ones(order, winner) -> None:
+    from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
+
+    attempts = [*order, order[-1]]
+    popt, _, _, _, status = _recover(
+        [a for a, _ in attempts],
+        "soft_l1",
+        _UNUSABLE,
+        strategy=OptimizationStrategy.LARGE,
+        infos=[i for _, i in attempts],
+    )
+    assert status == "converged"
+    np.testing.assert_array_equal(popt, winner)
+
+
+def test_recovery_linear_still_takes_the_lowest_cost_even_with_dropped_chunks() -> None:
+    from xpcsjax.optimization.nlsq.fallback_chain import OptimizationStrategy
+
+    attempts = [([2.0, 3.1], {}), ([2.0, 3.0], {"dropped_chunks": ["c1"]}), ([2.0, 3.0], {})]
+    popt, _, _, _, _ = _recover(
+        [a for a, _ in attempts],
+        "linear",
+        _UNUSABLE,
+        strategy=OptimizationStrategy.LARGE,
+        infos=[i for _, i in attempts],
+    )
+    np.testing.assert_array_equal(popt, [2.0, 3.0])
+
+
+def test_recovery_cost_without_a_backend_cost_is_the_half_robust_sum() -> None:
+    """Two usable-covariance-free attempts are ranked by 0.5 * the configured cost."""
+    # The cheaper soft_l1 attempt is [2.0, 3.0] (zero residual); [2.0, 3.1] has some cost.
+    popt, _, _, _, _ = _recover([[2.0, 3.1], [2.0, 3.0], [9.0, 9.0]], "soft_l1", _UNUSABLE)
+    np.testing.assert_array_equal(popt, [2.0, 3.0])
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
+def test_no_recovery_route_shares_the_candidate_validation(loss: str) -> None:
+    import logging
+    import time
+
+    from xpcsjax.optimization.nlsq.fallback_chain import (
+        OptimizationStrategy,
+        execute_optimization_with_fallback,
+    )
+
+    def solver(*_a, **_k):
+        return np.array([3.0, 3.0]), np.diag([0.1, 0.2])  # finite, non-degenerate covariance
+
+    def run():
+        return execute_optimization_with_fallback(
+            strategy=OptimizationStrategy.STANDARD,
+            wrapped_residual_fn=_model_fn,
+            xdata=_X,
+            ydata=_Y,
+            validated_params=np.array([1.0, 1.0]),
+            nlsq_bounds=None,
+            loss_name=loss,
+            x_scale_value="jac",
+            config=None,
+            start_time=time.time(),
+            log=logging.getLogger("test_unified_loss_comparisons"),
+            enable_recovery=False,
+            execute_with_recovery_fn=None,
+            fit_with_hybrid_streaming_fn=None,
+            streaming_available=False,
+            curve_fit_fn=solver,
+            curve_fit_large_fn=solver,
+        )
+
+    if loss == "linear":
+        assert run()[4] == "converged"  # legacy behaviour, nothing extra evaluated
+    else:
+        with pytest.raises(RuntimeError, match="all strategies"):
+            run()

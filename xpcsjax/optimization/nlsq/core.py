@@ -52,9 +52,11 @@ import numpy as np
 from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, InstrumentSettingsError
 from xpcsjax.config.types import PARAMETER_NAME_MAPPING, coerce_finite_float, dict_section
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
+from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, SEQUENTIAL_COMBINATION_KEY
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
+from xpcsjax.optimization.nlsq.robust_loss import take_cost
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -270,6 +272,7 @@ def fit_nlsq_jax(
     _skip_global_selection: bool = False,  # Internal: skip global opt check (for fallback)
     *,
     on_iteration: Callable[[int, float], None] | None = None,
+    _rank_cost: bool = False,  # Internal: multistart workers read the data-only cost
 ) -> OptimizationResult:
     """NLSQ trust-region nonlinear least squares optimization with per-angle scaling.
 
@@ -666,6 +669,7 @@ def fit_nlsq_jax(
                 per_angle_scaling_initial=per_angle_scaling_initial,
                 on_iteration=on_iteration,
                 resolved_physical=resolved_physical,
+                rank_cost=_rank_cost,
             )
 
             # T023: Add fallback info to device_info. The wrapper may have
@@ -1646,7 +1650,17 @@ class _SingleFitWorker:
                 initial_params=params_dict,
                 per_angle_scaling=self.per_angle_scaling,
                 _skip_global_selection=True,  # Prevent recursion from multistart
+                _rank_cost=True,
             )
+            # The private data-only cost (None under ``linear`` or on a route without a data
+            # residual: such a start is then unscored, never ranked by chi-squared) and the
+            # combined-fit markers travel to the shared ranker.
+            data_cost = take_cost(result)
+            markers = {
+                key: result.nlsq_diagnostics[key]
+                for key in (CHUNKED_GLS_KEY, SEQUENTIAL_COMBINATION_KEY)
+                if result.nlsq_diagnostics and key in result.nlsq_diagnostics
+            }
 
             return SingleStartResult(
                 start_idx=0,
@@ -1662,6 +1676,8 @@ class _SingleFitWorker:
                 wall_time=time.perf_counter() - start_time,
                 covariance=result.covariance if hasattr(result, "covariance") else None,
                 recovery_actions=list(result.recovery_actions),
+                data_cost=data_cost,
+                approximation_markers=markers,
             )
         except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a failed start

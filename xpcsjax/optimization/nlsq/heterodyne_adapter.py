@@ -43,7 +43,7 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_result_from_nlsq,
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
-from xpcsjax.optimization.nlsq.robust_loss import host_cost
+from xpcsjax.optimization.nlsq.robust_loss import data_cost as _data_cost
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -310,24 +310,25 @@ def _native_cost(raw: Any) -> float | None:
     return None if cost is None else float(cost)
 
 
-def _data_cost(
+_INELIGIBLE_MESSAGE = (
+    "the fit has non-finite parameters, data residual or solver objective under a robust loss"
+)
+
+
+def _ineligible(
     parameters: np.ndarray,
     native_cost: float | None,
     residual_fn: Callable[[np.ndarray], np.ndarray] | None,
     loss: str,
-) -> float:
-    """Return the configured ``loss`` cost of the data-only residual at ``parameters``.
+) -> bool:
+    """Whether a fit is ineligible under a non-linear ``loss`` (``linear`` keeps every fit).
 
-    ``inf`` marks an ineligible candidate: non-finite parameters, a non-finite cost reported by
-    the solver itself, or a non-finite data residual (``host_cost`` is NaN then).
+    Checked on the raw solver result, before it is normalized: ``build_result_from_nlsq``
+    keeps only half the raw sum of squares as ``final_cost`` and drops the native objective.
     """
-    params = np.asarray(parameters, dtype=np.float64)
-    if residual_fn is None or not np.all(np.isfinite(params)):
-        return math.inf
-    if native_cost is not None and not math.isfinite(native_cost):
-        return math.inf
-    cost = host_cost(np.asarray(residual_fn(params), dtype=np.float64), loss)
-    return cost if math.isfinite(cost) else math.inf
+    return loss != "linear" and not math.isfinite(
+        _data_cost(parameters, native_cost, residual_fn, loss)
+    )
 
 
 def _run_curve_fit(
@@ -660,6 +661,8 @@ class NLSQAdapter(NLSQAdapterBase):
                 reduced_chi2=result.reduced_chi_squared,
             )
             success, message, reason = _with_backend_outcome(result, success, message, reason)
+            if _ineligible(result.parameters, _native_cost(nlsq_result), residual_fn, config.loss):
+                success, message, reason = False, _INELIGIBLE_MESSAGE, "failed"
             if not success:
                 logger.warning("NLSQAdapter convergence check failed: %s", message)
                 # Return a corrected result with success=False
@@ -790,6 +793,10 @@ class NLSQAdapter(NLSQAdapterBase):
                 reduced_chi2=reduced_chi2,
             )
             success, message, reason = _with_backend_outcome(base, success, message, reason)
+            if _ineligible(
+                base.parameters, _native_cost(nlsq_result), lambda _p: final_residuals, config.loss
+            ):
+                success, message, reason = False, _INELIGIBLE_MESSAGE, "failed"
             if not success:
                 logger.warning("fit_jax convergence check failed: %s", message)
 

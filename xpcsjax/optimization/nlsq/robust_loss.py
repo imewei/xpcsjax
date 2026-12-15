@@ -9,6 +9,10 @@ residuals nor overflows ``r**2`` for huge ones, and stays differentiable.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
@@ -56,7 +60,7 @@ def robust_cost(r: jnp.ndarray, loss: str) -> jnp.ndarray:
     return jnp.where(jnp.all(jnp.isfinite(r)), total, jnp.nan)
 
 
-def host_cost(r: np.ndarray, loss: str) -> float:
+def host_cost(r: Any, loss: str) -> float:
     """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
     r = np.asarray(r, dtype=np.float64)
     if loss == "linear":
@@ -78,3 +82,74 @@ def keeps_candidate(candidate_cost: float, baseline_cost: float, tol: float, los
         if not math.isfinite(baseline_cost):
             return True
     return candidate_cost <= baseline_cost * (1.0 + tol)
+
+
+def data_cost(
+    parameters: np.ndarray,
+    native_cost: float | None,
+    residual_fn: Callable[[np.ndarray], np.ndarray] | None,
+    loss: str,
+) -> float:
+    """Return the configured ``loss`` cost of the data-only residual at ``parameters``.
+
+    ``inf`` marks an ineligible candidate: non-finite parameters, a non-finite cost reported by
+    the solver itself, a non-finite data residual, or one whose sum of squares (the published
+    ``chi_squared``) overflows.
+    """
+    params = np.asarray(parameters, dtype=np.float64)
+    if residual_fn is None or not np.all(np.isfinite(params)):
+        return math.inf
+    if native_cost is not None and not math.isfinite(native_cost):
+        return math.inf
+    residual = np.asarray(residual_fn(params), dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        if not np.isfinite(np.sum(residual**2)):
+            return math.inf
+    cost = host_cost(residual, loss)
+    return cost if math.isfinite(cost) else math.inf
+
+
+# Private carrier of a candidate's data-only cost on a result object. It is not a dataclass
+# field (no public result field is added): a producer sets it only when an internal caller asks
+# (``rank_cost``), and that caller removes it with ``take_cost`` before anything is published.
+COST_ATTR = "_candidate_cost"
+
+
+_RANKING = ContextVar("xpcsjax_rank_candidate_cost", default=False)
+
+
+@contextmanager
+def ranking_costs() -> Iterator[None]:
+    """Ask every fit run inside this block to attach its data-only cost (``take_cost`` reads it)."""
+    token = _RANKING.set(True)
+    try:
+        yield
+    finally:
+        _RANKING.reset(token)
+
+
+def stamp_fit(
+    result: Any,
+    parameters: np.ndarray,
+    residual_fn: Callable[[np.ndarray], np.ndarray],
+    loss: str,
+) -> Any:
+    """Attach the data-only cost of ``parameters`` to ``result`` when ranking was requested.
+
+    A no-op under ``linear`` and outside :func:`ranking_costs`; returns ``result``.
+    """
+    if loss != "linear" and _RANKING.get():
+        result.__dict__[COST_ATTR] = data_cost(parameters, None, residual_fn, loss)
+    return result
+
+
+def stamp_cost(result: Any, residual: np.ndarray, loss: str) -> None:
+    """Attach ``host_cost(residual, loss)`` (NaN for a non-finite residual) to ``result``."""
+    result.__dict__[COST_ATTR] = host_cost(np.asarray(residual, dtype=np.float64), loss)
+
+
+def take_cost(result: Any) -> float | None:
+    """Remove and return the carried cost; ``None`` when the producer supplied none."""
+    carrier = getattr(result, "__dict__", None)  # a result without attributes carries nothing
+    cost = None if carrier is None else carrier.pop(COST_ATTR, None)
+    return None if cost is None else float(cost)

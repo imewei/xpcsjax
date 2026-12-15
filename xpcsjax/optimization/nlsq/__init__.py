@@ -751,6 +751,15 @@ def _safe_log_heterodyne_completion(result: Any, model: Any, n_phi: int) -> None
         pass
 
 
+def _single_angle_costs(n_phi: int) -> Any:
+    """Return the context under which fits attach their data-only cost (single angle only)."""
+    from contextlib import nullcontext
+
+    from xpcsjax.optimization.nlsq.robust_loss import ranking_costs
+
+    return ranking_costs() if n_phi == 1 else nullcontext()
+
+
 def _fit_nlsq_heterodyne(
     data: dict[str, Any],
     config: "ConfigManager",
@@ -1261,7 +1270,10 @@ def _fit_nlsq_heterodyne(
                 fit_two_component_via_engine,
             )
 
-            het_result = fit_two_component_via_engine(model, c2, phi, nlsq_cfg, weights)
+            # A single-angle fit is compared with ``fit_nlsq_multi_phi`` below by the
+            # configured-loss cost, which each fit then carries privately.
+            with _single_angle_costs(len(phi)):
+                het_result = fit_two_component_via_engine(model, c2, phi, nlsq_cfg, weights)
     except EngineRouteDeclined as _engine_skip:
         # By-design bail: the engine route raises EngineRouteDeclined for the
         # cases it intentionally does not handle (masking or non-unit weights,
@@ -1303,8 +1315,21 @@ def _fit_nlsq_heterodyne(
         try:
             from xpcsjax.optimization.nlsq.heterodyne_core import _escape_keeps_candidate
 
-            other = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
-            keep_other = _escape_keeps_candidate(het_result.chi_squared, other.chi_squared)
+            with _single_angle_costs(1):
+                other = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
+            from xpcsjax.optimization.nlsq.robust_loss import take_cost
+
+            engine_cost, other_cost = take_cost(het_result), take_cost(other)
+            if nlsq_cfg.loss == "linear" or (engine_cost is None and other_cost is None):
+                # linear, or neither fit reported a configured cost: the sum of squares
+                keep_other = _escape_keeps_candidate(het_result.chi_squared, other.chi_squared)
+            else:
+                # The lower configured cost of the data-only residual; a fit that supplied
+                # none (or a non-finite one) never displaces one that did.
+                keep_other = _escape_keeps_candidate(
+                    float("inf") if engine_cost is None else engine_cost,
+                    float("inf") if other_cost is None else other_cost,
+                )
             _get_logger(__name__).info(
                 "Single-angle fit: engine route chi^2=%.6e, fit_nlsq_multi_phi chi^2=%.6e; "
                 "keeping %s.",
@@ -1321,6 +1346,9 @@ def _fit_nlsq_heterodyne(
                 type(_other_exc).__name__,
                 _other_exc,
             )
+    from xpcsjax.optimization.nlsq.robust_loss import take_cost as _drop_cost
+
+    _drop_cost(het_result)  # the private ranking cost never leaves the dispatcher
     if _stratified_ls_fallback and het_result.nlsq_diagnostics is not None:
         het_result.nlsq_diagnostics["stratified_ls_fallback"] = True
     # Actionable hint: a failed joint fit with no global escape enabled is the

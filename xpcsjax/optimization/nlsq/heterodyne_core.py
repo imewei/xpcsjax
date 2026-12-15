@@ -41,6 +41,8 @@ from xpcsjax.optimization.nlsq.heterodyne_constant_mode import (
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.robust_loss import data_cost as _loss_data_cost
+from xpcsjax.optimization.nlsq.robust_loss import stamp_fit
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
@@ -1707,7 +1709,7 @@ def _fit_joint_averaged_multi_phi(
     # pre-solve warm-start when the plain solve regressed past its own start,
     # BEFORE this (possibly degraded) vector is used as the escape warm-start.
     fitted_all, floor_reverted = _apply_joint_keep_better_floor(
-        base_residual_fn, x0, fitted_all, mode_label="averaged mode"
+        base_residual_fn, x0, fitted_all, mode_label="averaged mode", loss=config.loss
     )
 
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,
@@ -2064,22 +2066,27 @@ def _fit_joint_averaged_multi_phi(
         None if is_escape else joint_result.metadata, diagnostics
     )
 
-    return OptimizationResult(
-        parameters=parameters_full,
-        uncertainties=uncertainties_full,
-        covariance=covariance_full,
-        chi_squared=ssr,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=recovery_actions,
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        n_physics=14,
+    return stamp_fit(
+        OptimizationResult(
+            parameters=parameters_full,
+            uncertainties=uncertainties_full,
+            covariance=covariance_full,
+            chi_squared=ssr,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
+            recovery_actions=recovery_actions,
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            n_physics=14,
+        ),
+        fitted_all,
+        base_residual_fn,
+        config.loss,
     )
 
 
@@ -2514,6 +2521,15 @@ def _fit_joint_multistart(
         def _data_ssr(x: np.ndarray) -> float:
             return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
+        # The comparison unit: SSR under ``linear`` (unchanged), else the configured-loss cost
+        # of the same data-only residual (``inf`` = ineligible, never a winner).
+        loss = config.loss
+
+        def _ranked(x: np.ndarray) -> float:
+            if loss == "linear":
+                return _data_ssr(x)
+            return _loss_data_cost(x, None, base_residual_fn, loss)
+
         # Seed-pinned LHS multistart config. ``n_starts`` is heterodyne's flat
         # ``multistart_n``. ``n_workers=1`` (JAX-pickle constraint). Screening is
         # left off: the cost_func IS the data-only SSR, so every start is a full
@@ -2528,6 +2544,7 @@ def _fit_joint_multistart(
             use_screening=False,
             enable_progress_bar=int(getattr(config, "verbose", 1)) > 0,
             verbose=int(getattr(config, "verbose", 1)),
+            ranking_loss=loss,
         )
 
         def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
@@ -2549,6 +2566,7 @@ def _fit_joint_multistart(
                 chi_squared=_data_ssr(x_fit),
                 success=bool(getattr(res, "success", True)),
                 message=str(getattr(res, "message", "")),
+                data_cost=None if loss == "linear" else _ranked(x_fit),
             )
 
         def cost_func(x: np.ndarray) -> float:
@@ -2573,7 +2591,7 @@ def _fit_joint_multistart(
                 cost_func=cost_func,
             )
             x_ms = np.asarray(ms.best.final_params, dtype=np.float64)
-            ssr_ms = _data_ssr(x_ms)
+            ssr_ms = _ranked(x_ms)
 
             # Keep-better vs the default joint fit (no override).
             default = _fit_joint_multi_phi(
@@ -2585,7 +2603,7 @@ def _fit_joint_multistart(
                 warm_start_probe=True,
             )
         x_default = _public_to_optimizer_coords(model, prob, default.parameters)
-        ssr_default = _data_ssr(x_default)
+        ssr_default = _ranked(x_default)
 
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
@@ -2869,6 +2887,7 @@ def _multistart_joint_candidate(
         use_screening=False,
         enable_progress_bar=int(getattr(config, "verbose", 1)) > 0,
         verbose=int(getattr(config, "verbose", 1)),
+        ranking_loss=config.loss,
     )
 
     def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
@@ -2887,6 +2906,11 @@ def _multistart_joint_candidate(
             chi_squared=_ssr(x_fit),
             success=fit_success,
             message=fit_message,
+            data_cost=(
+                None
+                if config.loss == "linear"
+                else _loss_data_cost(x_fit, None, base_residual_fn, config.loss)
+            ),
         )
 
     def cost_func(x: np.ndarray) -> float:
@@ -2935,8 +2959,13 @@ def _apply_joint_keep_better_floor(
     floor_fallback_x0: np.ndarray | None = None,
     warm_start_probe: bool = False,
     mode_label: str = "",
+    loss: str = "linear",
 ) -> tuple[np.ndarray, bool]:
     """L2 keep-better SSR floor, shared by every joint per-angle-mode solve.
+
+    Under a non-linear ``loss`` the compared quantity is the configured-loss cost of the
+    same data-only residual, finite first: an ineligible point (non-finite parameters or
+    residual, cost ``inf``) never displaces an eligible one, and ``linear`` is unchanged.
 
     A trust-region solve must never return worse than its own start. Compares
     the DATA-ONLY SSR (``base_residual_fn`` — excludes any L3 penalty rows) at
@@ -2957,6 +2986,8 @@ def _apply_joint_keep_better_floor(
     """
 
     def _data_ssr(x: np.ndarray) -> float:
+        if loss != "linear":
+            return _loss_data_cost(x, None, base_residual_fn, loss)
         return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
     ssr_solved = _data_ssr(solved_params)
@@ -3171,6 +3202,11 @@ def _apply_global_escape(
         return x_warm, f"{escape_kind}_warmstart_kept", warm_success
     cand = np.asarray(cand, dtype=np.float64)
     cand_ssr = _ssr(cand)
+    if escape_kind == "multistart" and config.loss != "linear":
+        # A multistart candidate is judged by the configured cost of the data-only residual
+        # (CMA-ES candidates stay on SSR with the search they judge; both move together later).
+        ssr_warm = _loss_data_cost(x_warm, None, base_residual_fn, config.loss)
+        cand_ssr = _loss_data_cost(cand, None, base_residual_fn, config.loss)
     logger.info(
         "Joint %s escape (%s layout): warm SSR=%.6e, escape SSR=%.6e",
         escape_kind,
@@ -3942,6 +3978,7 @@ def _fit_joint_multi_phi(
         floor_fallback_x0=floor_x0,
         warm_start_probe=warm_start_probe,
         mode_label="individual mode",
+        loss=config.loss,
     )
     if reverted:
         # The covariance / uncertainties / iteration counts / L4-monitor data in
@@ -4339,27 +4376,32 @@ def _build_joint_result(
         None if joint_result is None else joint_result.metadata, diagnostics
     )
 
-    return OptimizationResult(
-        parameters=parameters_full,
-        uncertainties=uncertainties_full,
-        covariance=covariance_full,
-        chi_squared=ssr,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=n_iterations,
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=recovery_actions,
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        # Mirror the engine route's ``n_physics_field`` rule: the constant
-        # (frozen-scaling) layout reports ``None`` (physics-only vector, no
-        # scaling tail to disambiguate); averaged/individual report the physics
-        # count (now always the full 14) so the scaling-first
-        # ``[scaling_head | physics]`` tail is read.
-        n_physics=None if resolved_mode == "constant" else 14,
+    return stamp_fit(
+        OptimizationResult(
+            parameters=parameters_full,
+            uncertainties=uncertainties_full,
+            covariance=covariance_full,
+            chi_squared=ssr,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=n_iterations,
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
+            recovery_actions=recovery_actions,
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            # Mirror the engine route's ``n_physics_field`` rule: the constant
+            # (frozen-scaling) layout reports ``None`` (physics-only vector, no
+            # scaling tail to disambiguate); averaged/individual report the physics
+            # count (now always the full 14) so the scaling-first
+            # ``[scaling_head | physics]`` tail is read.
+            n_physics=None if resolved_mode == "constant" else 14,
+        ),
+        fitted_params_full,
+        prob.meta["base_residual_fn"],
+        config.loss,
     )
 
 
