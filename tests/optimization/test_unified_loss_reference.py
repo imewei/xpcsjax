@@ -68,8 +68,12 @@ def _residual(call: dict[str, Any]):
     return residual
 
 
-def scipy_reference_cost(residual_fn, p0, bounds, loss) -> float:
-    """Robust cost at the SciPy ``least_squares(loss=loss)`` solution of ``residual_fn``."""
+def scipy_reference_cost(residual_fn, p0, bounds, loss, at: str | None = None) -> float:
+    """Robust cost at the SciPy ``least_squares(loss=loss)`` solution of ``residual_fn``.
+
+    ``at`` names the loss the cost is measured in when it is not the one solved for (the
+    sensitivity check measures the plain least-squares solution in a robust loss).
+    """
     jacobian = jax.jit(jax.jacfwd(lambda p: jnp.asarray(residual_fn(p))))
     lower, upper = (np.asarray(b, dtype=np.float64) for b in bounds)
     solution = least_squares(
@@ -84,7 +88,7 @@ def scipy_reference_cost(residual_fn, p0, bounds, loss) -> float:
         max_nfev=2000,
     )
     assert solution.status > 0, f"the SciPy reference did not converge: {solution.message}"
-    return float(robust_cost(residual_fn(jnp.asarray(solution.x)), loss))
+    return float(robust_cost(residual_fn(jnp.asarray(solution.x)), at or loss))
 
 
 def scalar_reference_cost(objective, gradient, p0, bounds) -> float:
@@ -141,16 +145,19 @@ def _hom_fit(data, config) -> tuple[Any, list[dict[str, Any]]]:
     return result, calls
 
 
-def _hom_data(outliers: bool):
+_UNSCALED_OUTLIER = 3.0  # > f_scale = 1: the unweighted solves must leave the quadratic regime
+
+
+def _hom_data(outliers: bool, size: float = 0.05):
     return (
-        routes._outlier_data("static_isotropic")
+        routes._outlier_data("static_isotropic", size=size)
         if outliers
         else _noise_only_data("static_isotropic")
     )
 
 
 def _run_hom_in_memory(monkeypatch, loss, outliers):
-    result, calls = _hom_fit(_hom_data(outliers), _hom_config(loss))
+    result, calls = _hom_fit(_hom_data(outliers, _UNSCALED_OUTLIER), _hom_config(loss))
     assert result.recovery_actions == []  # not stratified, not chunked
     assert (
         result.device_info["adapter"] == "NLSQWrapper"
@@ -212,7 +219,7 @@ def _large_strategy_spy(monkeypatch, chunk_size: int | None):
 def _run_hom_large(monkeypatch, loss, outliers, *, chunked):
     branches = _large_strategy_spy(monkeypatch, 100 if chunked else None)
     config = _hom_config(loss, performance={"strategy_override": "large"})
-    result, calls = _hom_fit(_hom_data(outliers), config)
+    result, calls = _hom_fit(_hom_data(outliers, _UNSCALED_OUTLIER), config)
     assert branches
     if chunked:
         assert set(branches) == {"Chunked"} and len(calls) >= 2  # the loss reached each chunk
@@ -548,6 +555,12 @@ def check_route(route, loss, run):
     reference = scipy_reference_cost(residual, call["x0"], _bounds_of(call), loss)
     relative = _report(route, loss, ours, reference, "data-cost")
     assert abs(relative) <= TOLERANCE, f"{route} {loss}: relative {relative:+.3e} vs SciPy"
+    # Sensitivity: plain least squares misses the reference by more than the bound, so a route
+    # that ignored the loss could not pass the comparison above.
+    plain = scipy_reference_cost(residual, call["x0"], _bounds_of(call), "linear", at=loss)
+    gap = (plain - reference) / reference
+    print(f"SEPARATION route={route} loss={loss} plain-least-squares gap={gap:+.3e}")
+    assert gap > TOLERANCE, f"{route} {loss}: the fixture does not separate the loss ({gap:.2e})"
 
 
 @pytest.mark.parametrize("loss", LOSSES)
@@ -565,13 +578,77 @@ def test_reference_subset(monkeypatch):
     )
 
 
+# --- LargeDatasetExecutor (strategies/executors.py) ----------------------------------------------
+# ``get_executor`` / ``LargeDatasetExecutor`` are exported but no production code calls them
+# (``fit_nlsq_jax`` reaches the LARGE tier through ``fallback_chain`` / ``recovery``, which the
+# ``two_component_wrapper_large*`` and ``homodyne_large_*`` routes cover), so this is a direct call.
+
+
+def _exponential(x, a, b):
+    return a * jnp.exp(-b * x)
+
+
+def _executor_data():
+    x = np.arange(400) / 100.0
+    rng = np.random.default_rng(0)
+    y = 2.0 * np.exp(-1.3 * x) + 1e-3 * rng.normal(size=x.size)
+    y[rng.choice(x.size, size=12, replace=False)] += 3.0  # beyond f_scale = 1
+    return x, y
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("loss", LOSSES)
+def test_large_dataset_executor_reaches_the_loss(monkeypatch, loss, chunked):
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, used_chunked_gls
+    from xpcsjax.optimization.nlsq.strategies import executors
+
+    seen: list[Any] = []
+    real_large, real_strategy = executors.curve_fit_large, executors.chunked_gls_strategy
+
+    def strategy(**kwargs):
+        built = real_strategy(**kwargs)
+        if not chunked:
+            return built
+        return dataclasses.replace(
+            built, size_threshold=10, chunked=dataclasses.replace(built.chunked, chunk_size=100)
+        )
+
+    def large(*args, **kwargs):
+        seen.append(kwargs["strategy"])
+        return real_large(*args, **kwargs)
+
+    monkeypatch.setattr(executors, "chunked_gls_strategy", strategy)
+    monkeypatch.setattr(executors, "curve_fit_large", large)
+    x, y = _executor_data()
+    p0, bounds = np.array([1.0, 1.0]), (np.array([0.1, 0.1]), np.array([10.0, 10.0]))
+    with record_nlsq_calls() as calls:
+        result = executors.LargeDatasetExecutor().execute(
+            _exponential, x, y, p0, bounds, loss, "jac", _LOG
+        )
+    (used,) = seen  # branch proof: one curve_fit_large call, resolved to the branch asked for
+    assert used.chunked.options["loss"] == loss and used.in_memory.options["loss"] == loss
+    assert used_chunked_gls(used, y.size) is chunked
+    assert {c["loss"] for c in calls} == {loss}  # the loss reached every solve it made
+    if chunked:
+        assert len(calls) >= 2 and result.info[CHUNKED_GLS_KEY] is True  # combined: spy only
+        return
+    assert len(calls) == 1 and CHUNKED_GLS_KEY not in result.info
+    residual = _residual(calls[0])
+    ours = float(robust_cost(residual(jnp.asarray(result.popt)), loss))
+    reference = scipy_reference_cost(residual, p0, bounds, loss)
+    relative = _report("large_dataset_executor", loss, ours, reference, "data-cost")
+    assert abs(relative) <= TOLERANCE
+    plain = scipy_reference_cost(residual, p0, bounds, "linear", at=loss)
+    assert (plain - reference) / reference > TOLERANCE  # the fixture separates the loss
+
+
 _SIGMA_FROM = {"two_component_wrapper_large_chunked": "two_component_wrapper_large"}
 
 # Combined fits are exempt from the reference comparison, and the 3-sigma rule fails on them for
 # reasons that are not a loss bias (maintainer: see the Task-7 report for the numbers).
 _COMBINED_NOISE_ONLY_XFAIL = {
     "homodyne_sequential": (
-        "the linear sequential fit sits in a degenerate valley (D_offset 785 sigma off) while "
+        "the linear sequential fit sits in a degenerate valley (D_offset 353-785 sigma off, by environment) while "
         "soft_l1 recovers the true parameters: the linear reference is the outlier, not soft_l1"
     ),
     "two_component_wrapper_large_chunked": (
