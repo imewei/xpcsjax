@@ -37,6 +37,33 @@ def record_nlsq_solves() -> Iterator[list[tuple[str, str]]]:
 
 
 @contextmanager
+def record_nlsq_calls() -> Iterator[list[dict[str, Any]]]:
+    """Yield a list that receives each ``least_squares`` call's bound arguments and ``result``.
+
+    The reference check replays the residual (``fun`` with ``args``/``kwargs``, or ``fun`` on
+    ``xdata``/``ydata``/``data_mask``), the start ``x0`` and the ``bounds`` of a call in SciPy.
+    """
+    calls: list[dict[str, Any]] = []
+    original = LeastSquares.least_squares
+    signature = _SIGNATURE  # not ``original``'s: under a nested spy that is a ``*args`` wrapper
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        call = dict(bound.arguments)
+        call.pop("self")
+        result = original(self, *args, **kwargs)
+        calls.append({**call, "result": result})
+        return result
+
+    LeastSquares.least_squares = spy  # type: ignore[method-assign]
+    try:
+        yield calls
+    finally:
+        LeastSquares.least_squares = original  # type: ignore[method-assign]
+
+
+@contextmanager
 def record_nlsq_loss() -> Iterator[list[str]]:
     """Yield a list that receives the ``loss`` of each ``least_squares`` call, in call order."""
     losses: list[str] = []

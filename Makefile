@@ -36,7 +36,9 @@ HEAVY_NODES := \
   tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first \
   tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit \
   tests/optimization/test_fixed_parameters_integration.py::test_fixed_parameter_survives_stratified_ls_fit \
-  tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout
+  tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout \
+  tests/optimization/test_unified_loss_reference.py::test_reference_matrix \
+  tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear
 HEAVY_FILES :=
 ENV_GATED_FILES :=
 #
