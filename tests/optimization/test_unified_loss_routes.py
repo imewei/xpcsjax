@@ -551,3 +551,204 @@ def test_two_component_regularized_layer_covariance_is_unknown_under_a_robust_lo
     unknown = loss != "linear"
     assert bool(np.all(np.isnan(np.asarray(result.covariance)))) == unknown
     assert bool(result.nlsq_diagnostics.get("covariance_is_placeholder", False)) == unknown
+
+
+# --- homodyne: the sequential per-angle route ------------------------------------------------
+
+
+def _sequential_fit(loss: str | None, n_phi: int = 3, **nlsq_settings):
+    """One fit forced onto the sequential per-angle route (``force_sequential_fallback``)."""
+    settings = dict(nlsq_settings)
+    if loss is not None:
+        settings["loss"] = loss
+    top = {
+        "optimization": {
+            "stratification": {"force_sequential_fallback": True},
+            "nlsq": settings,
+        }
+    }
+    config = ConfigManager(config_override=base._config("static_isotropic", extra_top=top))
+    result = fit_nlsq_jax(_outlier_data("static_isotropic", n_phi=n_phi), config, use_adapter=False)
+    assert result.device_info["strategy"] == "sequential_per_angle"
+    return result
+
+
+@pytest.mark.parametrize("loss", [None, "linear", *ROBUST_LOSSES])
+def test_sequential_solves_carry_the_configured_loss(loss):
+    with record_nlsq_loss() as losses:
+        result = _sequential_fit(loss)
+    expected = loss or "soft_l1"
+    assert len(losses) == 3 and set(losses) == {expected}
+    # Per-angle optima are combined, not one full-data solve: only a non-linear loss says so.
+    assert ("sequential_combination_approximation" in result.nlsq_diagnostics) is (
+        expected != "linear"
+    )
+    assert result.nlsq_diagnostics["solver_settings"]["loss"] == expected
+
+
+def test_sequential_does_not_forward_f_scale():
+    from nlsq.core.least_squares import LeastSquares
+
+    seen: list[dict] = []
+    inner = LeastSquares.least_squares
+
+    def spy(self, *args, **kwargs):
+        seen.append(dict(kwargs))
+        return inner(self, *args, **kwargs)
+
+    LeastSquares.least_squares = spy  # type: ignore[method-assign]
+    try:
+        _sequential_fit("soft_l1", f_scale=7.0)
+    finally:
+        LeastSquares.least_squares = inner  # type: ignore[method-assign]
+    assert seen and all("f_scale" not in kwargs for kwargs in seen)
+
+
+# Parameters of the ``linear`` sequential fit (3 angles), captured once before the change.
+_SEQUENTIAL_LINEAR_PARAMETERS = [
+    0.34567575253312494,
+    0.35600183698121335,
+    0.34173850320707844,
+    0.7637495016962029,
+    0.752977592782349,
+    0.7737041568962796,
+    15228.90939323672,
+    -1.0568665584902535,
+    23353.351046776123,
+]
+
+
+def test_sequential_linear_loss_keeps_the_pre_change_fit():
+    result = _sequential_fit("linear")
+    np.testing.assert_allclose(result.parameters, _SEQUENTIAL_LINEAR_PARAMETERS, rtol=1e-6)
+
+
+def _decay_residual(params, phi, t1, t2, g2, *extra):
+    """``g2 - a * exp(-k * t1)``; not finite for ``k > 50`` (so an out-of-domain solve is visible)."""
+    import jax.numpy as jnp
+
+    model = params[0] * jnp.exp(-params[1] * t1)
+    return jnp.where(params[1] > 50.0, jnp.nan, g2 - model)
+
+
+def _decay_fit(loss: str, weighting: str = "uniform"):
+    """Two angles of ``2 exp(-3 t)`` with noise; angle 0 is the first ``least_squares`` call."""
+    from xpcsjax.optimization.nlsq.strategies.sequential import optimize_per_angle_sequential
+
+    rng = np.random.default_rng(5)
+    t = np.linspace(0.0, 1.0, 60)
+    phi = np.repeat([0.0, 90.0], t.size)
+    t1 = np.tile(t, 2)
+    g2 = 2.0 * np.exp(-3.0 * t1) + rng.normal(scale=0.01, size=t1.size)
+    return optimize_per_angle_sequential(
+        phi,
+        t1,
+        t1,
+        g2,
+        _decay_residual,
+        np.array([1.0, 1.0]),
+        (np.array([0.0, 0.0]), np.array([10.0, 100.0])),
+        weighting=weighting,
+        min_success_rate=0.5,
+        loss=loss,
+    )
+
+
+def _invalidate_first_angle(kind: str):
+    def alter(result, call):
+        if call != 0:
+            return
+        x = np.array(result["x"])
+        if kind == "params":
+            result["x"] = np.full_like(x, np.nan)
+        elif kind == "cost":
+            result["cost"] = float("inf")
+        else:  # a finite solution outside the decay model's domain: its data residual is NaN
+            x[1] = 60.0
+            result["x"] = x
+
+    return alter
+
+
+@pytest.mark.parametrize("kind", ["params", "cost", "residual"])
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_sequential_invalid_angle_success_is_not_combined(loss, kind):
+    with _alter_native_results(_invalidate_first_angle(kind)):
+        result = _decay_fit(loss)
+    bad, good = result.per_angle_results
+    assert bad["success"] is False and good["success"] is True
+    assert result.n_angles_optimized == 1 and result.n_angles_failed == 1
+    # Uniform weighting would average the invalid angle in without the eligibility check.
+    assert np.all(np.isfinite(result.combined_parameters))
+    np.testing.assert_allclose(result.combined_parameters, good["parameters"], rtol=1e-8)
+
+
+def test_sequential_linear_loss_ignores_the_native_cost_validation():
+    with _alter_native_results(_invalidate_first_angle("cost")):
+        result = _decay_fit("linear")
+    assert result.per_angle_results[0]["success"] is True
+
+
+@pytest.mark.parametrize("loss", ["linear", *ROBUST_LOSSES])
+def test_sequential_covariance_scales_once_by_the_robust_cost(loss):
+    """Dead parameter -> NaN; identifiable variance = ``cost / (n - p) / (Js^T Js)`` (one scaling)."""
+    import jax
+    import jax.numpy as jnp
+
+    from xpcsjax.optimization.nlsq.covariance import robust_scale_residual_jacobian
+    from xpcsjax.optimization.nlsq.strategies.sequential import (
+        AngleSubset,
+        optimize_single_angle,
+    )
+
+    rng = np.random.default_rng(2)
+    n = 80
+    t = np.linspace(0.0, 2.0, n)
+    g2 = 1.5 * np.exp(-t) + rng.normal(scale=0.05, size=n)
+    g2[::16] += 2.0  # outliers, so the robust cost differs from the sum of squares
+
+    def residual(params, phi, t1, t2, y):
+        return y - params[0] * jnp.exp(-t1)  # params[1] does not enter: a zero Jacobian column
+
+    subset = AngleSubset(0.0, np.arange(n), n, np.zeros(n), t, t, g2)
+    result = optimize_single_angle(
+        subset,
+        residual,
+        np.array([1.0, 0.5]),
+        (np.array([0.0, -1.0]), np.array([5.0, 1.0])),
+        loss=loss,
+    )
+    assert result["success"]
+
+    x = jnp.asarray(result["parameters"])
+    f = np.asarray(residual(x, subset.phi, subset.t1, subset.t2, subset.g2_exp))
+    jac = np.asarray(jax.jacfwd(lambda p: residual(p, subset.phi, subset.t1, subset.t2, g2))(x))
+    _, jac_scaled, cost = robust_scale_residual_jacobian(f, jac, loss=loss)
+    expected = cost / (n - 2) / float(jac_scaled[:, 0] @ jac_scaled[:, 0])
+
+    cov = result["covariance"]
+    assert np.isfinite(cov[0, 0]) and np.isnan(cov[1]).all() and np.isnan(cov[:, 1]).all()
+    assert cov[0, 0] == pytest.approx(expected, rel=1e-6)
+
+
+def test_sequential_five_angles_one_nan_angle_is_not_published_as_success():
+    """4 of 5 angles meet the default 80%; the NaN angle must not enter the combination."""
+    with _alter_native_results(_invalidate_first_angle("params")):
+        result = _sequential_fit("soft_l1", n_phi=5)
+    assert result.convergence_status == "converged"
+    assert result.nlsq_diagnostics["failed_angle_indices"] == [0]
+    assert np.all(np.isfinite(result.parameters))
+    assert np.isfinite(result.chi_squared)
+
+
+def test_sequential_non_finite_combined_parameters_are_a_failed_result(monkeypatch):
+    real = wrapper_module.optimize_per_angle_sequential
+
+    def poisoned(**kwargs):
+        sequential = real(**kwargs)
+        sequential.combined_parameters = np.full_like(sequential.combined_parameters, np.nan)
+        return sequential
+
+    monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", poisoned)
+    result = _sequential_fit("soft_l1")  # every angle converged: the success rate is 100%
+    assert result.convergence_status == "failed" and result.quality_flag == "poor"

@@ -34,6 +34,16 @@ CHUNKED_GLS_NOTE = (
 )
 
 
+# The sequential per-angle route likewise combines per-angle optima (inverse-variance weights);
+# under a non-linear loss the combination does not minimize the loss over the full data.
+SEQUENTIAL_COMBINATION_KEY = "sequential_combination_approximation"
+SEQUENTIAL_COMBINATION_NOTE = (
+    f"{SEQUENTIAL_COMBINATION_KEY}: the fit combined per-angle optima, which is not "
+    "equivalent to one solve of the configured robust loss over all angles; parameters and "
+    "covariance can differ from a full-data solve"
+)
+
+
 def chunked_gls_strategy(
     *,
     stability: Literal["auto", "check", False] | None = False,

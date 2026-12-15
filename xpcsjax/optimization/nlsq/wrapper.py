@@ -154,7 +154,11 @@ from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
 )
 
-from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls
+from xpcsjax.optimization.nlsq.chunked_gls import (
+    SEQUENTIAL_COMBINATION_KEY,
+    SEQUENTIAL_COMBINATION_NOTE,
+    surface_chunked_gls,
+)
 
 # Fallback chain logic (extracted to fallback_chain.py)
 from xpcsjax.optimization.nlsq.fallback_chain import (
@@ -231,7 +235,13 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.config import safe_float, safe_int, safe_positive_int
+from xpcsjax.optimization.nlsq.config import (
+    resolve_loss_name,
+    safe_float,
+    safe_int,
+    safe_positive_int,
+)
+from xpcsjax.optimization.nlsq.robust_loss import host_cost
 from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool
 
 # Module-level logger
@@ -3499,14 +3509,15 @@ class NLSQWrapper(NLSQAdapterBase):
         # Run sequential optimization
         logger.info(f"Starting per-angle optimization with {len(np.unique(phi_flat))} angles...")
 
+        # Every angle minimizes the configured loss; f_scale is fixed at 1.0, so it is not forwarded.
+        loss = resolve_loss_name(nlsq_config.get("loss"))
         least_squares_kwargs: dict[str, Any] = {
             "max_nfev": nlsq_config.get("max_iterations", 1000),
             "ftol": nlsq_config.get("tolerance", 1e-8),
+            "loss": loss,
         }
         if "diff_step" in nlsq_config:
             least_squares_kwargs["diff_step"] = nlsq_config["diff_step"]
-        if "f_scale" in nlsq_config:
-            least_squares_kwargs["f_scale"] = nlsq_config["f_scale"]
         if x_scale_value is not None:
             least_squares_kwargs["x_scale"] = x_scale_value
 
@@ -3557,6 +3568,13 @@ class NLSQWrapper(NLSQAdapterBase):
             combined_solver, phi_flat, t1_flat, t2_flat, g2_flat, sigma_rows
         )
         chi_squared = float(np.sum(final_residuals**2))
+        # Under a robust loss the combined vector must itself be a valid fit before success is
+        # published: complete, finite parameters, a finite full-data residual and objective.
+        combined_is_valid = loss == "linear" or bool(
+            np.all(np.isfinite(combined_solver))
+            and np.all(np.isfinite(np.asarray(final_residuals)))
+            and np.isfinite(host_cost(np.asarray(final_residuals), loss))
+        )
         n_data = len(phi_flat)
         # A fixed slot (lower == upper) is restored into the vector but was never
         # estimated, so it must not consume a degree of freedom.
@@ -3633,7 +3651,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         diagnostics_payload = {
             "solver_settings": {
-                "loss": nlsq_config.get("loss", "linear"),
+                "loss": loss,
                 "x_scale": nlsq_config.get("x_scale", "jac"),
                 "strategy": "sequential_per_angle",
                 "jac_sample_size": JAC_SAMPLE_SIZE,
@@ -3666,8 +3684,25 @@ class NLSQWrapper(NLSQAdapterBase):
         # reports inactive markers (None -> markers). Strictly diagnostic.
         diagnostics_payload.update(_laminar_anti_degeneracy_block(None))
 
+        # Per-angle optima are combined, so a non-linear loss is not minimized over all angles.
+        recovery_actions = [
+            f"Sequential per-angle optimization: {sequential_result.n_angles_optimized} angles converged"
+        ]
+        if loss != "linear":
+            diagnostics_payload[SEQUENTIAL_COMBINATION_KEY] = True
+            logger.warning(SEQUENTIAL_COMBINATION_NOTE)
+            recovery_actions.append(SEQUENTIAL_COMBINATION_NOTE)
+
         # Determine convergence status
-        if sequential_result.success_rate >= min_success_rate:
+        if not combined_is_valid:
+            logger.warning(
+                "Sequential combined result is not finite under loss %r (parameters, residual "
+                "or objective); reporting the fit as failed.",
+                loss,
+            )
+            convergence_status = "failed"
+            quality_flag = "poor"
+        elif sequential_result.success_rate >= min_success_rate:
             convergence_status = "converged"
             quality_flag = "good" if sequential_result.success_rate > 0.8 else "marginal"
             if quality_flag == "good" and not np.isfinite(reduced_chi_squared):
@@ -3740,9 +3775,7 @@ class NLSQWrapper(NLSQAdapterBase):
             iterations=sum(r["n_iterations"] for r in sequential_result.per_angle_results),
             execution_time=execution_time,
             device_info=device_info,
-            recovery_actions=[
-                f"Sequential per-angle optimization: {sequential_result.n_angles_optimized} angles converged"
-            ],
+            recovery_actions=recovery_actions,
             quality_flag=quality_flag,
             nlsq_diagnostics=diagnostics_payload,
         )
