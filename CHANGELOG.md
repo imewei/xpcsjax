@@ -11,6 +11,29 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Changed
+
+- **The configured `optimization.nlsq.loss` is now minimized on every Stage-1 route, not only
+  named in the config.** Under a non-linear loss (`soft_l1`, `huber`, `cauchy`, `arctan`; the
+  default is `soft_l1`) fitted values and uncertainties change, first of all for homodyne
+  multi-angle fits of 1M points and up (the stratified least-squares route), and also for the
+  sequential per-angle route, the stratified least-squares route of `two_component`, and the
+  `two_component` fallback tiers. `loss: linear` keeps the previous fits.
+  - Candidates and keep-better gates (layer 2/3 candidates, multistart starts, escapes against
+    the plain fit, fallback tiers) are ranked by the configured-loss cost over the data rows.
+    A non-finite or incomplete candidate is ineligible and ranks last. `chi_squared` stays the
+    plain sum of squares.
+  - Direct callers of the stratified least-squares solvers that pass no `loss` now get `soft_l1`.
+  - An unknown loss name is rejected when the configuration is loaded, before any solver runs.
+  - On the `two_component` fallback tiers, `lm` is coerced to `trf` under a non-linear loss.
+  - The chunked-GLS approximation marker now also appears on the public result of
+    `two_component` joint fits (linear loss included) and on homodyne multistart results.
+  - Still plain least squares, whatever the configured loss (loss-aware in a follow-up):
+    the `two_component` STREAMING tier (which now logs a warning), out-of-core,
+    hybrid streaming and CMA-ES.
+  - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
+    (`tests/optimization/test_unified_loss_reference.py`).
+
 ### Fixed
 
 - `two_component` fits with a fixed or tied physics parameter failed to evaluate the
