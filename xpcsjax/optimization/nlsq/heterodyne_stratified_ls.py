@@ -38,6 +38,7 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_failed_result,
     labelled_pair,
 )
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, keeps_candidate, robust_cost
 from xpcsjax.optimization.nlsq.strategies.chunking import (
     compute_stratification_diagnostics,
     create_angle_stratified_indices,
@@ -441,8 +442,12 @@ def _run_hierarchical_layers(
     l3_lambda: float | None,
     frozen: tuple[np.ndarray, np.ndarray] | None = None,
     hier_cfg: dict[str, Any] | None = None,
+    loss: str = "linear",
 ) -> dict[str, Any]:
     """Run the L2 hierarchical alternating solve on the inline residual.
+
+    ``loss`` names the robust loss whose cost over the data rows replaces the sum of
+    squares in the scalar objective (``linear`` keeps the sum of squares).
 
     Mirrors ``strategies/heterodyne_hybrid_streaming.py``'s L2 branch. The joint
     vector is already canonical scaling-first ``[scaling | physics]`` — exactly
@@ -487,7 +492,7 @@ def _run_hierarchical_layers(
         # residual_fn is typed numpy-in; JAX arrays are numpy-compatible at runtime
         # (the JAX/numpy boundary the rest of this module also bridges).
         r = residual_fn(params_native)  # type: ignore[arg-type]
-        ssr_data = jnp.sum(r**2)
+        ssr_data = jnp.sum(r**2) if loss == "linear" else robust_cost(r, loss)
         if l3_lambda is not None:
             # SSE-scale per-angle-CV penalty over the RECONSTRUCTED per-angle
             # scaling (relative-mode AdaptiveRegularizer equivalent:
@@ -1080,6 +1085,8 @@ def fit_heterodyne_stratified_least_squares(
     hierarchical_active = False
     regularization_active = False
     _invalidate_adapter_cov = False
+    # An accepted regularized layer fit under a robust loss has no covariance estimator.
+    _regularized_cov_unknown = False
     # True when the reported covariance is NOT a real estimate (all-NaN); surfaced
     # as ``covariance_is_placeholder`` so the result builder / users can tell
     # "uncertainties unavailable" from a genuine estimate.
@@ -1101,7 +1108,10 @@ def fit_heterodyne_stratified_least_squares(
 
         _el_log = _get_el_logger(__name__)
         _keep_tol = 1e-3
-        ssr_baseline = float(np.sum(np.asarray(residual_fn(popt), dtype=np.float64) ** 2))
+        # Candidates are judged by the configured loss's cost over the data rows
+        # (plain SSR under ``linear``), not by the sum of squares.
+        _loss = str(config.loss)
+        ssr_baseline = host_cost(residual_fn(popt), _loss)
         reg_mode = str(getattr(config, "regularization_mode", "none"))
         l3_configured = (
             (reg_mode != "none") and (n_scaling > 0) and (mode in ("averaged", "individual"))
@@ -1160,13 +1170,17 @@ def fit_heterodyne_stratified_least_squares(
                     l3_lambda=_l3_lambda,
                     frozen=frozen,
                     hier_cfg=_hier_cfg,
+                    loss=_loss,
                 )
                 cand_popt = np.clip(np.asarray(candidate["popt"], dtype=np.float64), lower, upper)
-                cand_ssr = float(np.sum(np.asarray(residual_fn(cand_popt), dtype=np.float64) ** 2))
-                if cand_ssr <= ssr_baseline * (1.0 + _keep_tol):
+                cand_ssr = host_cost(residual_fn(cand_popt), _loss)
+                if keeps_candidate(cand_ssr, ssr_baseline, _keep_tol, _loss):
                     popt = cand_popt
                     hierarchical_active = True
                     regularization_active = bool(l3_configured)
+                    # A regularized fit minimized a different objective than the one the
+                    # covariance estimator describes (data rows only): unknown, not wrong.
+                    _regularized_cov_unknown = _l3_lambda is not None and _loss != "linear"
                     # popt moved; the baseline adapter covariance is stale. Fall
                     # through to the host-jacfwd Gauss-Newton covariance at the
                     # L2 popt (same recompute the L3-only branch uses) instead of
@@ -1250,11 +1264,12 @@ def fit_heterodyne_stratified_least_squares(
                     config=config,
                 )
                 cand_popt = np.clip(np.asarray(fit_l3.parameters, dtype=np.float64), lower, upper)
-                cand_ssr = float(np.sum(np.asarray(residual_fn(cand_popt), dtype=np.float64) ** 2))
-                if cand_ssr <= ssr_baseline * (1.0 + _keep_tol):
+                cand_ssr = host_cost(residual_fn(cand_popt), _loss)
+                if keeps_candidate(cand_ssr, ssr_baseline, _keep_tol, _loss):
                     popt = cand_popt
                     regularization_active = True
                     _invalidate_adapter_cov = True  # popt moved; baseline cov stale
+                    _regularized_cov_unknown = _loss != "linear"  # penalty rows were solved
                     _layer_outcome = {
                         "kind": "L3_row_append",
                         "n_outer": int(getattr(fit_l3, "n_iterations", 0) or 0),
@@ -1347,10 +1362,16 @@ def fit_heterodyne_stratified_least_squares(
     # large-N fits; the parameters are unaffected.
     # Zero-weight rows (sigma = inf) are in the residual but are not observations.
     _n_obs = int(meta.get("n_contributing_points", meta["n_data_points"]))
-    if _pcov_from_adapter is not None:
+    pcov: np.ndarray
+    if _regularized_cov_unknown:
+        # The accepted fit minimized the loss plus penalty rows; a covariance recomputed from
+        # the data rows alone would describe a different objective. Unknown, not estimated.
+        pcov = np.full((int(popt.size), int(popt.size)), np.nan)
+        _cov_placeholder = True
+    elif _pcov_from_adapter is not None:
         from xpcsjax.optimization.nlsq.heterodyne_data_prep import covariance_on_valid_rows
 
-        pcov: np.ndarray = covariance_on_valid_rows(
+        pcov = covariance_on_valid_rows(
             _pcov_from_adapter,
             np.empty(0),
             n_rows_solver=int(meta["n_data_points"]),

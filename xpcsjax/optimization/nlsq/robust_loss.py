@@ -8,7 +8,10 @@ residuals nor overflows ``r**2`` for huge ones, and stays differentiable.
 
 from __future__ import annotations
 
+import math
+
 import jax.numpy as jnp
+import numpy as np
 
 _LOSSES = ("linear", "soft_l1", "huber", "cauchy", "arctan")
 
@@ -51,3 +54,27 @@ def robust_cost(r: jnp.ndarray, loss: str) -> jnp.ndarray:
     r = jnp.asarray(r, dtype=jnp.float64)
     total = jnp.sum(rho(loss, r))
     return jnp.where(jnp.all(jnp.isfinite(r)), total, jnp.nan)
+
+
+def host_cost(r: np.ndarray, loss: str) -> float:
+    """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
+    r = np.asarray(r, dtype=np.float64)
+    if loss == "linear":
+        return float(np.sum(r**2))
+    return float(robust_cost(jnp.asarray(r), loss))
+
+
+def keeps_candidate(candidate_cost: float, baseline_cost: float, tol: float, loss: str) -> bool:
+    """Keep-better gate for an ``execute_layers`` candidate: ``cost <= baseline * (1 + tol)``.
+
+    Under a non-linear loss a non-finite cost is an ineligible candidate (a layer fit that is
+    incomplete, non-finite or has a non-finite objective): it never displaces a finite
+    incumbent, and a finite candidate always displaces a non-finite incumbent. ``linear`` keeps
+    the bare comparison, which keeps a ``NaN`` incumbent.
+    """
+    if loss != "linear":
+        if not math.isfinite(candidate_cost):
+            return False
+        if not math.isfinite(baseline_cost):
+            return True
+    return candidate_cost <= baseline_cost * (1.0 + tol)
