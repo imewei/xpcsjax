@@ -189,6 +189,7 @@ from xpcsjax.optimization.nlsq.core import (
     NLSQ_AVAILABLE,
     NLSQResult,
     _get_param_names,
+    check_loss_name,
     fit_nlsq_cmaes,
     fit_nlsq_jax,
     fit_nlsq_multistart,
@@ -585,6 +586,9 @@ def fit_nlsq(
         from xpcsjax.config import ConfigManager
 
         config = ConfigManager(str(config))
+
+    # Before dispatch and outside every solver-fallback handler.
+    check_loss_name(config)
 
     mode = ""
     if hasattr(config, "config") and config.config:

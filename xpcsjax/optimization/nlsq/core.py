@@ -253,6 +253,14 @@ def _check_regularization_mode(config: Any) -> None:
     _resolve_regularization_mode(dict_section(anti_degeneracy, "regularization"))
 
 
+def check_loss_name(config: Any) -> None:
+    """Reject an unknown ``optimization.nlsq.loss`` before any route or fallback handler runs."""
+    from xpcsjax.optimization.nlsq.config import resolve_loss_name
+
+    settings = extract_nlsq_settings(config.config if hasattr(config, "config") else config)
+    resolve_loss_name(settings.get("loss"))
+
+
 def fit_nlsq_jax(
     data: dict[str, Any],
     config: ConfigManager,
@@ -341,6 +349,7 @@ def fit_nlsq_jax(
         physical parameters (see
         :func:`~xpcsjax.optimization.nlsq.parameter_utils.resolve_optimized_physical_parameters`).
     """
+    check_loss_name(config)
     _check_regularization_mode(config)
 
     # Determine which backend to use

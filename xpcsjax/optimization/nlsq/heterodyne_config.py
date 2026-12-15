@@ -17,7 +17,7 @@ import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import coerce_finite_float
-from xpcsjax.optimization.nlsq.config import safe_bool, safe_positive_int
+from xpcsjax.optimization.nlsq.config import resolve_loss_name, safe_bool, safe_positive_int
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -1218,6 +1218,10 @@ class NLSQConfig:
             elif kind == "passthrough":
                 kwargs[field_name] = raw
             # no else branch needed — exhaustive set above
+
+        # An unknown loss name raises here rather than reaching a solver.
+        if "loss" in kwargs:
+            kwargs["loss"] = resolve_loss_name(kwargs["loss"])
 
         # --- Parse x_scale_map -------------------------------------------
         raw_scale_map = normalized_config.get("x_scale_map")
