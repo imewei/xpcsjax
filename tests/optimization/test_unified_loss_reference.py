@@ -102,7 +102,11 @@ def scipy_reference_cost(residual_fn, p0, bounds, loss, at: str | None = None) -
         max_nfev=2000,
     )
     assert solution.status > 0, f"the SciPy reference did not converge: {solution.message}"
-    return float(robust_cost(residual_fn(jnp.asarray(solution.x)), at or loss))
+    # robust_cost is SciPy's cost definition (sum(rho), SciPy's ``cost`` is half of it), so the
+    # reference does not rest on the production helper alone.
+    solved = float(robust_cost(residual_fn(jnp.asarray(solution.x)), loss))
+    assert solved == pytest.approx(2.0 * solution.cost, rel=1e-9)
+    return solved if at is None else float(robust_cost(residual_fn(jnp.asarray(solution.x)), at))
 
 
 def scalar_minimum(objective, gradient, p0, bounds) -> np.ndarray:

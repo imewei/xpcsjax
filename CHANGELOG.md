@@ -20,13 +20,16 @@ the rendered documentation.
   sequential per-angle route, the stratified least-squares route of `two_component`, and the
   `two_component` fallback tiers. `loss: linear` keeps the previous fits.
   - Under a non-linear loss, candidates and keep-better gates (layer 2/3 candidates, multistart
-    starts, escapes against the plain fit, fallback tiers) are ranked by the configured-loss
-    cost over the data rows. A non-finite or incomplete candidate is ineligible and ranks last.
-    `chi_squared` stays the plain sum of squares.
+    starts, multistart escapes against the plain fit, fallback tiers) are ranked by the
+    configured-loss cost over the data rows. A non-finite or incomplete candidate is ineligible
+    and ranks last. `chi_squared` stays the plain sum of squares. CMA-ES escapes still compare
+    the plain sum of squares (see below).
   - Direct callers of the stratified least-squares solvers that pass no `loss` now get `soft_l1`.
   - An unknown loss name is rejected when a fit starts (`fit_nlsq` / `fit_nlsq_jax`), before any
     route or solver runs; the configuration itself loads without validating it.
-  - On the `two_component` fallback tiers, `lm` is coerced to `trf` under a non-linear loss.
+  - On `two_component` fits (the primary `NLSQAdapter` solve and the `NLSQWrapper` fallback
+    tiers), `lm` is coerced to `trf` under a non-linear loss, because nlsq's `lm` supports only
+    `linear`; `lm` with `linear` is unchanged.
   - The chunked-GLS approximation marker (`chunked_gls_approximation`) now also appears, only
     when the LARGE tier fitted in chunks, on the public result of `two_component` joint fits
     (linear loss included). Multistart results carry the combined-fit markers
