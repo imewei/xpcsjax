@@ -315,9 +315,15 @@ _INELIGIBLE_MESSAGE = (
 )
 
 
+#: The one structured marker, in ``NLSQResult.metadata``, that NLSQAdapter and NLSQWrapper both set
+#: wherever they reject a result as an ineligible candidate (non-finite parameters, data residual
+#: or native objective under a robust loss). Callers read it with :func:`flagged_ineligible`.
+INELIGIBLE_KEY = "candidate_ineligible"
+
+
 def flagged_ineligible(result: Any) -> bool:
-    """Whether the adapter itself rejected ``result`` as an ineligible candidate."""
-    return getattr(result, "message", None) == _INELIGIBLE_MESSAGE
+    """Whether the adapter or the wrapper rejected ``result`` as an ineligible candidate."""
+    return bool((getattr(result, "metadata", None) or {}).get(INELIGIBLE_KEY))
 
 
 def _ineligible(
@@ -668,6 +674,7 @@ class NLSQAdapter(NLSQAdapterBase):
             success, message, reason = _with_backend_outcome(result, success, message, reason)
             if _ineligible(result.parameters, _native_cost(nlsq_result), residual_fn, config.loss):
                 success, message, reason = False, _INELIGIBLE_MESSAGE, "failed"
+                result.metadata[INELIGIBLE_KEY] = True
             if not success:
                 logger.warning("NLSQAdapter convergence check failed: %s", message)
                 # Return a corrected result with success=False
@@ -802,6 +809,7 @@ class NLSQAdapter(NLSQAdapterBase):
                 base.parameters, _native_cost(nlsq_result), lambda _p: final_residuals, config.loss
             ):
                 success, message, reason = False, _INELIGIBLE_MESSAGE, "failed"
+                base.metadata[INELIGIBLE_KEY] = True
             if not success:
                 logger.warning("fit_jax convergence check failed: %s", message)
 
@@ -1238,6 +1246,7 @@ class NLSQWrapper(NLSQAdapterBase):
                     # residual or the solver's own objective is not finite there.
                     success, reason = False, "failed"
                     message = f"Non-finite objective for loss {loss!r} at the returned parameters"
+                    result.metadata[INELIGIBLE_KEY] = True
                 if reason == "max_iter":
                     # A finite candidate from an exhausted evaluation budget: retrying the same
                     # budget on another tier cannot help, so keep it, labelled as not converged.

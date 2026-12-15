@@ -120,6 +120,42 @@ def test_all_unscored_starts_keep_the_chi2_winner_and_warn(caplog) -> None:
     assert sum("not loss-aware" in w and "soft_l1" in w for w in warnings) == 1
 
 
+@pytest.mark.parametrize("bad_params", [np.nan, np.inf])
+def test_an_unscored_start_with_non_finite_params_is_ineligible(bad_params) -> None:
+    only = {
+        True: _result(bad_params, R_A, data_cost=None),
+        False: _result(bad_params, R_A, data_cost=None),
+    }
+    out = _run(only, "soft_l1")
+    assert out.best.success is False
+    assert out.n_successful == 0
+    assert out.to_optimization_result().success is False
+    # an unscored start with a finite parameter vector wins over an unscored non-finite one even
+    # when the non-finite one has the lower chi^2 (both are unscored, so the cost cannot decide)
+    mixed = {
+        True: _result(bad_params, R_A, data_cost=None),
+        False: _result(200.0, R_B, data_cost=None),
+    }
+    out = _run(mixed, "soft_l1")
+    assert out.best.final_params[0] == 200.0
+    assert out.best.success is True
+    # a non-finite chi^2 is ineligible too
+    nan_chi2 = _result(100.0, R_A, data_cost=None)
+    nan_chi2.chi_squared = math.nan
+    out = _run({True: nan_chi2, False: _result(200.0, R_B, data_cost=None)}, "soft_l1")
+    assert out.best.final_params[0] == 200.0
+
+
+def test_unscored_ranks_between_scored_and_ineligible() -> None:
+    # ineligible (nan cost, lowest chi^2) < unscored (finite, middle) < scored never wins by chi^2
+    fits = {
+        True: _result(100.0, R_A, data_cost=math.nan),
+        False: _result(200.0, R_B, data_cost=None),
+    }
+    out = _run(fits, "soft_l1")
+    assert out.best.final_params[0] == 200.0 and out.best.success is True
+
+
 def test_an_unscored_start_never_beats_a_scored_refinement_or_vice_versa() -> None:
     fits = {True: _result(100.0, R_B), False: _result(100.0, R_B)}
     unscored = _result(300.0, R_A, data_cost=None)
@@ -537,13 +573,79 @@ def test_joint_floor_never_keeps_a_solve_the_backend_flagged_ineligible() -> Non
     assert (final[0], reverted) == (0.0, True)
 
 
+@pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
+def test_floor_keeps_x0_for_a_real_backend_result_with_a_non_finite_native_objective(
+    monkeypatch, mode
+) -> None:
+    """Real wiring: adapter and wrapper really solve; only their native objective is poisoned.
+
+    The solved vector is finite, its recomputed configured cost is LOWER than ``x0``'s, so the
+    cost rule alone would keep it. The backend marked it ineligible (non-finite native objective),
+    so the floor must revert to ``x0``.
+    """
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as adapter
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    def poison(raw):
+        if isinstance(raw, dict):
+            raw["cost"] = math.inf
+        elif hasattr(raw, "__dict__"):
+            raw.cost = math.inf
+        return raw
+
+    real_run, real_tier = adapter._run_curve_fit, adapter.NLSQWrapper._call_tier
+    monkeypatch.setattr(adapter, "_run_curve_fit", lambda **k: poison(real_run(**k)))
+    monkeypatch.setattr(
+        adapter.NLSQWrapper,
+        "_call_tier",
+        lambda self, *a, **k: poison(real_tier(self, *a, **k)),
+    )
+    seen: list = []
+    real_floor = hc._apply_joint_keep_better_floor
+
+    def spy(base_fn, x0, solved, **kw):
+        out = real_floor(base_fn, x0, solved, **kw)
+        seen.append((base_fn, x0, solved, kw.get("solved_eligible", True), out[1]))
+        return out
+
+    monkeypatch.setattr(hc, "_apply_joint_keep_better_floor", spy)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": mode})
+    cfg.loss = "soft_l1"
+    hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    assert seen, "the floor was never reached"
+    base_fn, x0, solved, eligible, reverted = seen[0]
+    assert np.all(np.isfinite(solved))
+    cost = lambda x: hc._loss_data_cost(np.asarray(x), None, base_fn, "soft_l1")  # noqa: E731
+    assert cost(solved) < cost(x0)  # the cost rule alone would keep the solve
+    assert eligible is False
+    assert reverted is True
+
+
+def test_both_backends_mark_an_ineligible_result_with_the_one_shared_flag(monkeypatch) -> None:
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import flagged_ineligible
+
+    assert flagged_ineligible(_adapter_fit(monkeypatch, "soft_l1", math.inf))
+    assert not flagged_ineligible(_adapter_fit(monkeypatch, "soft_l1", 0.01))
+    assert not flagged_ineligible(SimpleNamespace(metadata=None))
+
+
 def test_multistart_escape_never_adopts_a_failed_winner_over_the_warm_start(monkeypatch) -> None:
     from xpcsjax.optimization.nlsq import heterodyne_core as hc
 
     monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
     cfg = _escape_cfg("soft_l1")
     fn = _table_fn({0.0: R_A, 1.0: R_B})  # the winner (1.0) has the lower finite cost
-    for converged, tag in [(True, "multistart"), (False, "multistart_warmstart_kept")]:
+    # (winner converged, warm start converged) -> what is kept. A failed winner is gated out only
+    # against a converged warm start; when the warm start also failed they compare by cost.
+    cases = [
+        (True, True, "multistart"),
+        (False, True, "multistart_warmstart_kept"),
+        (False, False, "multistart"),
+    ]
+    for converged, warm_ok, tag in cases:
         monkeypatch.setattr(
             hc, "_multistart_joint_candidate", lambda *a, _c=converged, **k: (np.array([1.0]), _c)
         )
@@ -557,11 +659,17 @@ def test_multistart_escape_never_adopts_a_failed_winner_over_the_warm_start(monk
             ["p"],
             cfg,
             {},
+            warm_success=warm_ok,
         )
         assert got == tag
 
 
-def test_flat_multistart_failed_best_never_displaces_the_converged_default(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("default_ok", "kept"), [(True, "multistart_default_kept"), (False, "multistart")]
+)
+def test_flat_multistart_failed_best_never_displaces_the_converged_default(
+    monkeypatch, default_ok: bool, kept: str
+) -> None:
     from dataclasses import replace
 
     from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
@@ -593,8 +701,16 @@ def test_flat_multistart_failed_best_never_displaces_the_converged_default(monke
         }
     )
     cfg.loss = "soft_l1"
+    real_default = hc._fit_joint_multi_phi
+
+    def default_fit(*a, **k):
+        status = "converged" if default_ok else "failed"
+        return replace(real_default(*a, **k), convergence_status=status)
+
+    monkeypatch.setattr(hc, "_fit_joint_multi_phi", default_fit)
     result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
-    assert result.nlsq_diagnostics["global_escape"] == "multistart_default_kept"
+    # a converged default survives a failed best; a failed default is beaten by a lower cost
+    assert result.nlsq_diagnostics["global_escape"] == kept
 
 
 def test_data_cost_counts_data_rows_only_and_rejects_ineligible_candidates() -> None:

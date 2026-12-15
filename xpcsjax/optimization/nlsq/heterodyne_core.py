@@ -2599,9 +2599,6 @@ def _fit_joint_multistart(
             )
             x_ms = np.asarray(ms.best.final_params, dtype=np.float64)
             ssr_ms = _ranked(x_ms)
-            if loss != "linear" and not ms.best.success:
-                # A failed or ineligible best never displaces the default, whatever its cost.
-                ssr_ms = np.inf
 
             # Keep-better vs the default joint fit (no override).
             default = _fit_joint_multi_phi(
@@ -2614,6 +2611,10 @@ def _fit_joint_multistart(
             )
         x_default = _public_to_optimizer_coords(model, prob, default.parameters)
         ssr_default = _ranked(x_default)
+        if loss != "linear" and not ms.best.success and default.success:
+            # A failed best never displaces a converged default, whatever its cost; when the
+            # default also failed the two compare by cost and the status stays honest.
+            ssr_ms = np.inf
 
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
@@ -3220,8 +3221,9 @@ def _apply_global_escape(
         # (CMA-ES candidates stay on SSR with the search they judge; both move together later).
         ssr_warm = _loss_data_cost(x_warm, None, base_residual_fn, config.loss)
         cand_ssr = _loss_data_cost(cand, None, base_residual_fn, config.loss)
-        if not cand_converged:
-            # A failed or ineligible winner never displaces an eligible warm start.
+        if not cand_converged and warm_success:
+            # A failed winner never displaces a converged warm start; when the warm start also
+            # failed the two compare by cost, and the published status stays honest.
             cand_ssr = np.inf
     logger.info(
         "Joint %s escape (%s layout): warm SSR=%.6e, escape SSR=%.6e",
