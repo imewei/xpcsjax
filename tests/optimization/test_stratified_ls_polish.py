@@ -195,21 +195,33 @@ def solves(monkeypatch):
     return calls
 
 
-def _fit(monkeypatch, mode, n_t):
+def _fit(monkeypatch, mode, n_t, loss="linear"):
     monkeypatch.setattr(observed, "_N_T", n_t)
     monkeypatch.setattr(observed, "_N_PHI", 3)
     route = ({"per_angle_mode": mode}, False, "stratified_least_squares_method")
     monkeypatch.setitem(observed._ROUTES, "stratified", route)
-    return observed._fit(monkeypatch, "stratified", np.full((3, n_t, n_t), 1e-3), n_tile=1)
+    return observed._fit(
+        monkeypatch, "stratified", np.full((3, n_t, n_t), 1e-3), n_tile=1, loss=loss
+    )
 
 
-def test_a_second_solve_from_the_returned_parameters_gains_nothing(monkeypatch, solves):
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_a_second_solve_from_the_returned_parameters_gains_nothing(monkeypatch, solves, loss):
     # 3 angles, averaged scaling, 19,200 rows: the first solve stops with status 3 and
     # first-order optimality 156, 1.4e-5 above the cost a restart reaches.
-    result = _fit(monkeypatch, "auto", 80)
+    result = _fit(monkeypatch, "auto", 80, loss)
 
     fitted = list(solves)
-    kept = min(fitted, key=lambda call: abs(2.0 * call[0]["cost"] - result.chi_squared))
+    # The kept solve is the one whose parameters were returned. chi-squared is the plain sum of
+    # squares, which is the native cost only under ``linear``, so it cannot pick the solve.
+    returned = np.asarray(result.parameters)
+    kept = min(
+        fitted,
+        key=lambda call: np.max(
+            np.abs(returned[-(call[0]["x"].size - 2) :] / call[0]["x"][2:] - 1.0)
+        ),
+    )
+    assert kept[1]["loss"] == loss
     again = LeastSquares().least_squares(**{**kept[1], "x0": np.asarray(kept[0]["x"])})
 
     # The real ftol. The polished cost sits about 3e-9 from the best reached, so on a CPU

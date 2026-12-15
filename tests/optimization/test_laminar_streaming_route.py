@@ -65,6 +65,10 @@ def _fit(
         extra = {"hybrid_streaming": {**_BLOCK, "enable": True, "enable_checkpoints": False}}
         if route == "stratified":
             extra = {"use_streaming": False, "hybrid_streaming": {"enable": False}}
+        # The routes are compared at one objective. The default is soft_l1, which the
+        # stratified route minimizes but the streaming route does not yet, so pin the
+        # objective both routes share.
+        extra["loss"] = "linear"
         if anti_degeneracy is not None:
             extra["anti_degeneracy"] = anti_degeneracy
         data, config = laminar._hybrid_streaming_fake_stratify_and_config(
