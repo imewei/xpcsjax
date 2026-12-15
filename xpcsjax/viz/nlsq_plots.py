@@ -739,12 +739,10 @@ def _evaluate_c2_per_angle(
                 np.arange(n_t, dtype=np.float64),
                 n_tail_clamped=int(data.get("frames_clamped_at_end", 0) or 0),
             )
-        full = hm.param_manager.expand_varying_to_full(
-            np.asarray(physical_params, dtype=np.float64)
-        )
+        # physical_params is the full vector, fixed and tied slots included.
         c2 = hm.compute_correlation(
             phi_angle=float(phi_deg),
-            params=full,
+            params=np.asarray(physical_params, dtype=np.float64),
             contrast=float(contrasts[i]),
             offset=float(offsets[i]),
             angle_idx=i,

@@ -11,6 +11,12 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Fixed
+
+- `two_component` fits with a fixed or tied physics parameter failed to evaluate the
+  fitted surface (`ValueError: Expected N varying values, got 14`), so no `c2_fitted`,
+  plots or fit-quality metrics were produced.
+
 ## [0.1.9] - 2026-12-12
 
 ### Added
