@@ -166,7 +166,7 @@ jobs:
         # (the `if` guard below), same total heavy-node coverage as before,
         # just not repeated 4x.
         #
-        # The three --deselect'd nodes below MUST mirror Makefile's
+        # The --deselect'd HEAVY_NODES below MUST mirror Makefile's
         # HEAVY_NODES exactly (update both together) -- they are
         # individually slow/flaky under xdist (shared file with cheap tests,
         # so the whole file can't be --ignore'd) and are deselected from
@@ -330,7 +330,7 @@ jobs:
         # more workers than windows, adding cross-OS variance). A fixed,
         # uniform cap keeps behavior predictable across the matrix.
         #
-        # The three --deselect'd nodes below MUST mirror Makefile's
+        # The --deselect'd HEAVY_NODES below MUST mirror Makefile's
         # HEAVY_NODES exactly (update both together) -- they are
         # individually slow/flaky under xdist (shared file with cheap tests,
         # so the whole file can't be --ignore'd) and are deselected from

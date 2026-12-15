@@ -6,12 +6,23 @@ same ``x0`` on the same residual and bounds (replayed from the spied nlsq call),
 cost ``sum(rho(r))`` over the data rows. The two must agree within 1e-3 relative.
 
 Routes that combine independent fits (sequential per-angle, LARGE resolved chunked) are exempt
-from that comparison; they assert the loss reached every sub-fit instead (sequential sub-fits are
-also compared one by one). Layer-2 routes assert the layer ran and supplied the kept parameters,
-and compare its own scalar objective with an independent bounded minimization.
+from that comparison; they assert the loss reached every sub-fit instead (the sequential sub-fits
+are not compared with SciPy one by one: six of the nine parameters of a one-angle sub-fit are
+inert and SciPy's ``trf`` does not converge on it in 2000 evaluations).
+
+Layer-2 routes assert the layer ran and supplied the kept parameters. Their reference objective
+is built here, not taken from the layer: the spied baseline residual, ``robust_cost`` and the
+per-angle-CV penalty rebuilt from the configured lambda. The layer's own loss closure must equal
+it, the kept parameters must reach its bounded L-BFGS-B minimum within 1e-3, and plain-SSR
+minimization of the same problem must miss that minimum by more than 1e-3 (so the cell can fail).
+The laminar layer-2 cells (with and without the penalty) have no SciPy ``least_squares`` replay:
+``trf`` does not converge on that 17-parameter degenerate-shear fixture (``status 0`` after 2000
+evaluations), so their reference is the rebuilt scalar objective alone. The two_component
+unregularized layer-2 cell is additionally compared with SciPy on the baseline residual.
 
 ``test_reference_subset`` (one route, one loss) runs in ``make verify``; the route by loss
-matrix and the noise-only checks are ``HEAVY_NODES`` (``make test-heavy-serial``).
+matrix and the noise-only checks are ``HEAVY_NODES`` (``make test-heavy-serial``). The laminar
+layer-2 cells are CPU-microarchitecture sensitive (see ``_LAMINAR_GATE``).
 """
 
 from __future__ import annotations
@@ -19,8 +30,9 @@ from __future__ import annotations
 import copy
 import dataclasses
 import logging
+import os
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import jax
@@ -51,6 +63,8 @@ _LOG = logging.getLogger("test_unified_loss_reference")
 def _residual(call: dict[str, Any]):
     """The residual an nlsq call minimizes, as a function of the parameter vector."""
     fun, xdata, ydata, mask = call["fun"], call["xdata"], call["ydata"], call["data_mask"]
+    # ``robust_cost`` and the SciPy reference both use the default f_scale = 1
+    assert call["f_scale"] == 1.0, f"the replay assumes f_scale = 1, got {call['f_scale']}"
     if xdata is None:  # direct residual (``fun(x, *args, **kwargs)``)
         args, kwargs = call["args"], call["kwargs"] or {}
 
@@ -91,8 +105,12 @@ def scipy_reference_cost(residual_fn, p0, bounds, loss, at: str | None = None) -
     return float(robust_cost(residual_fn(jnp.asarray(solution.x)), at or loss))
 
 
-def scalar_reference_cost(objective, gradient, p0, bounds) -> float:
-    """Minimum of a scalar ``objective`` (bounded L-BFGS-B on scaled variables) from ``p0``."""
+def scalar_minimum(objective, gradient, p0, bounds) -> np.ndarray:
+    """Minimizer of a scalar ``objective`` (bounded L-BFGS-B on scaled variables) from ``p0``.
+
+    Asserts that L-BFGS-B stopped on its own ftol/gtol test (``success``), so an under-resolved
+    reference cannot pass or fail a cell silently.
+    """
     scale = np.maximum(np.abs(np.asarray(p0, dtype=np.float64)), 1e-3)
     lower, upper = (np.asarray(b, dtype=np.float64) for b in bounds)
     solution = minimize(
@@ -101,9 +119,37 @@ def scalar_reference_cost(objective, gradient, p0, bounds) -> float:
         jac=lambda u: gradient(u * scale) * scale,
         bounds=list(zip(lower / scale, upper / scale, strict=True)),
         method="L-BFGS-B",
-        options={"maxiter": 20000, "maxfun": 200000, "ftol": 1e-15, "gtol": 1e-12},
+        # ftol/gtol far below the 1e-3 comparison (a relative objective change under 1e-13 per
+        # step) yet reachable: 1e-15 / 1e-12 ran into maxiter on the noisy cauchy objectives.
+        options={"maxiter": 20000, "maxfun": 200000, "ftol": 1e-13, "gtol": 1e-9},
     )
-    return float(objective(solution.x * scale))
+    assert solution.success, f"the L-BFGS-B reference did not converge: {solution.message}"
+    return solution.x * scale
+
+
+def independent_objective(residual_fn, loss, penalty, n_phi):
+    """``(value, gradient)`` of the layer-2 scalar objective, rebuilt from its definition.
+
+    ``rho`` cost of the replayed baseline residual (plain sum of squares for ``linear``) times
+    ``1 + penalty * (CV(contrast)^2 + CV(offset)^2)``, the per-angle-CV penalty of the
+    ``individual`` layout ``[contrast(n_phi) | offset(n_phi) | physics]`` (``penalty`` = 0: none).
+    For both layer-2 implementations the penalty is ``lambda * CV^2 * cost`` per group.
+    """
+
+    def objective(x):
+        r = jnp.asarray(residual_fn(x))
+        cost = jnp.sum(r**2) if loss == "linear" else robust_cost(r, loss)
+        if penalty:
+            contrast, offset = x[:n_phi], x[n_phi : 2 * n_phi]
+            cv2 = lambda v: jnp.var(v) / jnp.mean(v) ** 2  # noqa: E731
+            cost = cost * (1.0 + penalty * (cv2(contrast) + cv2(offset)))
+        return cost
+
+    value, gradient = jax.jit(objective), jax.jit(jax.grad(objective))
+    return (
+        lambda x: float(value(jnp.asarray(x))),
+        lambda x: np.asarray(gradient(jnp.asarray(x)), dtype=np.float64),
+    )
 
 
 # --- the routes --------------------------------------------------------------------------------
@@ -119,7 +165,6 @@ class Run:
     combined: bool = False  # fits of independent pieces: exempt from the SciPy comparison
     layer2: dict[str, Any] | None = None  # captured layer-2 objective, start and kept vector
     solver_parameters: np.ndarray | None = None  # the public vector in the solver's layout
-    notes: dict[str, Any] = field(default_factory=dict)
 
 
 def _noise_only_data(mode: str):
@@ -352,7 +397,9 @@ def _capture_layer2():
     real = HierarchicalOptimizer.fit
 
     def fit(self, loss_fn, grad_fn, p0, bounds, outer_iteration_callback=None):
-        captured.update(loss_fn=loss_fn, grad_fn=grad_fn, p0=np.array(p0), bounds=bounds)
+        captured.update(
+            loss_fn=loss_fn, grad_fn=grad_fn, p0=np.array(p0), bounds=bounds, n_phi=self.n_phi
+        )
         out = real(self, loss_fn, grad_fn, p0, bounds, outer_iteration_callback)
         captured["x"] = np.array(out.x)
         return out
@@ -369,6 +416,10 @@ _OUTER = 1
 # these caps costs ~100 s a fit; smaller caps (20, 10) leave the ``cauchy`` objective 2.3e-3
 # above its minimum, which is the layer's budget, not the loss.
 _LAYER_ITERATIONS = (100, 50)
+_TC_PENALTY = (
+    0.01  # two_component ``group_variance_lambda``: penalty = lambda * (CV_c^2 + CV_o^2) * cost
+)
+_LAMINAR_PENALTY = 1e-4  # laminar relative-mode lambda (weak: the keep-better gate sees data cost)
 
 
 def _run_tc_layer2(monkeypatch, loss, outliers, *, regularized=False):
@@ -387,9 +438,11 @@ def _run_tc_layer2(monkeypatch, loss, outliers, *, regularized=False):
     layers = {**routes._TC_LAYERS, "hierarchical_max_outer_iterations": _OUTER}
     if regularized:
         layers["regularization_mode"] = "adaptive"
+        layers["group_variance_lambda"] = _TC_PENALTY
     with record_nlsq_calls() as calls, _capture_layer2() as layer:
         result = routes._tc_fit(loss, model_c2_phi=data, **layers)
     assert "x" in layer, "layer 2 did not run"
+    layer["penalty"] = _TC_PENALTY if regularized else 0.0
     if outliers:  # the reference matrix: the layer must have supplied the kept parameters
         ((cand_cost, base_cost, gate_loss, kept),) = gates
         assert gate_loss == loss and np.isfinite(cand_cost) and np.isfinite(base_cost)
@@ -440,7 +493,7 @@ def _run_laminar_layer2(monkeypatch, loss, outliers, *, regularized=False):
     monkeypatch.setattr(stratified_ls, "keeps_candidate", gate)
     # A weak penalty: the layer-2 gate judges the data cost only, so a strong penalty is rejected.
     regularization = (
-        {"mode": "relative", "lambda": 1e-4, "auto_tune_lambda": False}
+        {"mode": "relative", "lambda": _LAMINAR_PENALTY, "auto_tune_lambda": False}
         if regularized
         else {"mode": "none"}
     )
@@ -473,6 +526,7 @@ def _run_laminar_layer2(monkeypatch, loss, outliers, *, regularized=False):
     with record_nlsq_calls() as calls, _capture_layer2() as layer:
         popt, _, info = fit(loss, True)
     assert "x" in layer, "layer 2 did not run"
+    layer["penalty"] = _LAMINAR_PENALTY if regularized else 0.0
     assert {c["loss"] for c in calls} == {loss}
     if outliers:  # the reference matrix: the layer must have supplied the kept parameters
         ((cand_cost, base_cost, gate_loss, kept),) = gates
@@ -504,7 +558,8 @@ ROUTES = {
         m, loss, o, tier="LARGE", chunked=True
     ),
 }
-LAYER2_REGULARIZED = {
+LAYER2_VARIANTS = {
+    "homodyne_laminar_layer2": lambda m, loss, o: _run_laminar_layer2(m, loss, o),
     "homodyne_laminar_layer2_regularized": lambda m, loss, o: _run_laminar_layer2(
         m, loss, o, regularized=True
     ),
@@ -512,14 +567,30 @@ LAYER2_REGULARIZED = {
         m, loss, o, regularized=True
     ),
 }
-ALL_ROUTES = {**ROUTES, **LAYER2_REGULARIZED}
+ALL_ROUTES = {**ROUTES, **LAYER2_VARIANTS}
 
 
 # --- the checks --------------------------------------------------------------------------------
 
+# The laminar layer-2 cells are CPU-microarchitecture sensitive, like the repo's other strict
+# numeric oracles (tests/parity/test_engine_heterodyne_fit_parity.py): L-BFGS-B on the non-convex
+# ``cauchy`` objective stops at slightly different points per CPU/XLA build (the minimum moved by
+# 4e-5 relative between two environments on this machine), and the measured margin of the laminar
+# ``cauchy`` cell to the 1e-3 bound is only ~1e-4. They run locally and self-skip on CI unless
+# ``XPCSJAX_RUN_ENGINE_PARITY=1`` (forced by ``make test-full-local``). The bound is not loosened.
+_ON_CI = os.environ.get("CI", "").strip().lower() in {"true", "1", "yes", "on"} or bool(
+    os.environ.get("GITHUB_ACTIONS") or os.environ.get("GITLAB_CI")
+)
+_LAMINAR_GATE = pytest.mark.skipif(
+    _ON_CI and os.environ.get("XPCSJAX_RUN_ENGINE_PARITY") != "1",
+    reason="laminar layer-2 reference cells are CPU-microarchitecture sensitive; set "
+    "XPCSJAX_RUN_ENGINE_PARITY=1 to force-run them on CI",
+)
+_CPU_SENSITIVE = {"homodyne_laminar_layer2", "homodyne_laminar_layer2_regularized"}
 
-def _bounds_of(call):
-    return call["bounds"]
+
+def _gated(route):
+    return pytest.param(route, marks=_LAMINAR_GATE) if route in _CPU_SENSITIVE else route
 
 
 def _report(route, loss, ours, reference, what):
@@ -531,17 +602,33 @@ def _report(route, loss, ours, reference, what):
     return relative
 
 
+def _check_layer2(route, loss, run):
+    """The kept layer-2 vector reaches the minimum of an independently rebuilt objective."""
+    layer = run.layer2
+    residual = _residual(run.calls[0])  # the baseline solve's residual: the layer's data term
+    objective, gradient = independent_objective(residual, loss, layer["penalty"], layer["n_phi"])
+    for x in (layer["p0"], run.parameters):  # the layer's own closure IS that objective
+        np.testing.assert_allclose(layer["loss_fn"](x), objective(x), rtol=1e-9)
+    reference = objective(scalar_minimum(objective, gradient, layer["p0"], layer["bounds"]))
+    relative = _report(route, loss, objective(run.parameters), reference, "layer2-objective")
+    assert abs(relative) <= TOLERANCE, f"{route} {loss}: layer-2 objective off by {relative:+.3e}"
+    # Sensitivity: minimizing plain SSR (+ the same penalty) misses that minimum by more than the
+    # bound, so a layer that ignored the loss could not pass.
+    plain, plain_gradient = independent_objective(
+        residual, "linear", layer["penalty"], layer["n_phi"]
+    )
+    plain_x = scalar_minimum(plain, plain_gradient, layer["p0"], layer["bounds"])
+    gap = (objective(plain_x) - reference) / reference
+    print(f"SEPARATION route={route} loss={loss} plain-SSR layer-2 gap={gap:+.3e}")
+    assert gap > TOLERANCE, f"{route} {loss}: layer 2 does not separate the loss ({gap:.2e})"
+
+
 def check_route(route, loss, run):
     """Compare a route's public parameters with the reference for ``loss``."""
     if run.layer2 is not None:
-        layer = run.layer2
-        objective, gradient = layer["loss_fn"], layer["grad_fn"]
-        ours = objective(run.parameters)
-        reference = scalar_reference_cost(objective, gradient, layer["p0"], layer["bounds"])
-        relative = _report(route, loss, ours, reference, "layer2-objective")
-        assert abs(relative) <= TOLERANCE, f"layer-2 objective off by {relative:+.3e}"
-        if route.endswith("_regularized"):
-            return  # the penalty is not expressible as a SciPy loss: the scalar objective decides
+        _check_layer2(route, loss, run)
+        if route != "two_component_layer2":
+            return  # a penalty or an unconvergeable SciPy replay: the rebuilt objective decides
     if run.combined:
         # Independent fits combined: exempt from the SciPy comparison (the runner asserted that
         # the loss reached every sub-fit). SciPy cannot replay a sequential sub-fit either: 6 of
@@ -552,19 +639,19 @@ def check_route(route, loss, run):
     solver = run.parameters if run.solver_parameters is None else run.solver_parameters
     assert solver.shape == np.shape(call["x0"]), "public vector does not map onto the solver's"
     ours = float(robust_cost(residual(jnp.asarray(solver)), loss))
-    reference = scipy_reference_cost(residual, call["x0"], _bounds_of(call), loss)
+    reference = scipy_reference_cost(residual, call["x0"], call["bounds"], loss)
     relative = _report(route, loss, ours, reference, "data-cost")
     assert abs(relative) <= TOLERANCE, f"{route} {loss}: relative {relative:+.3e} vs SciPy"
     # Sensitivity: plain least squares misses the reference by more than the bound, so a route
     # that ignored the loss could not pass the comparison above.
-    plain = scipy_reference_cost(residual, call["x0"], _bounds_of(call), "linear", at=loss)
+    plain = scipy_reference_cost(residual, call["x0"], call["bounds"], "linear", at=loss)
     gap = (plain - reference) / reference
     print(f"SEPARATION route={route} loss={loss} plain-least-squares gap={gap:+.3e}")
     assert gap > TOLERANCE, f"{route} {loss}: the fixture does not separate the loss ({gap:.2e})"
 
 
 @pytest.mark.parametrize("loss", LOSSES)
-@pytest.mark.parametrize("route", list(ALL_ROUTES))
+@pytest.mark.parametrize("route", [_gated(r) for r in ALL_ROUTES])
 def test_reference_matrix(monkeypatch, route, loss):
     check_route(route, loss, ALL_ROUTES[route](monkeypatch, loss, True))
 
@@ -642,44 +729,65 @@ def test_large_dataset_executor_reaches_the_loss(monkeypatch, loss, chunked):
     assert (plain - reference) / reference > TOLERANCE  # the fixture separates the loss
 
 
-_SIGMA_FROM = {"two_component_wrapper_large_chunked": "two_component_wrapper_large"}
-
-# Combined fits are exempt from the reference comparison, and the 3-sigma rule fails on them for
-# reasons that are not a loss bias (maintainer: see the Task-7 report for the numbers).
-_COMBINED_NOISE_ONLY_XFAIL = {
+# Strict xfail: the sequential per-angle fit puts the t1 == t2 diagonal pixels into every sub-fit
+# (measured on this fixture: the residual vector of each sub-fit has exactly those 10 of 100
+# entries at |r| ~ 1.3e3, the other 90 at |r| <= 3.5; ``data_mask`` is None). The "noise-only"
+# premise therefore does not hold for this route: the data carry 10 gross outliers per angle, so
+# the robust loss legitimately moves the fit away from plain least squares, and it moves it TO the
+# generating parameters: soft_l1 D0 = 7998 (truth 8000), alpha = -1.2001 (-1.2), contrasts/offsets
+# within 3e-4 of truth, while the unchanged ``linear`` sequential fit sits at D0 = 13143 (+64%),
+# alpha = -1.081 (+10%), contrast 0.346/0.334/0.345 (+11..15%). That is a defect of the
+# ``linear`` sequential route (diagonal not excluded; the stratified paths zero it), not a loss
+# bias; soft_l1 recovering the truth is asserted below. D_offset is unidentified here by every
+# route (truth 50; soft_l1 1992, linear 28866, in-memory fits 1e5 = the bound). ``linear``'s
+# reported sigma for D_offset (34) hides that, giving 353-785 sigma depending on the environment.
+_NOISE_ONLY_XFAIL = {
     "homodyne_sequential": (
-        "the linear sequential fit sits in a degenerate valley (D_offset 353-785 sigma off, by environment) while "
-        "soft_l1 recovers the true parameters: the linear reference is the outlier, not soft_l1"
-    ),
-    "two_component_wrapper_large_chunked": (
-        "chunk-combined soft_l1 and linear fits differ by 17 sigma of the in-memory fit in one "
-        "weakly constrained parameter; the in-memory fits agree to 1e-6"
+        "pre-existing: the linear sequential fit is dragged by 10 diagonal pixels per angle "
+        "(|r| ~ 1.3e3 vs <= 3.5) that soft_l1 down-weights; see the comment above for numbers"
     ),
 }
 _NOISE_ONLY_ROUTES = [
     pytest.param(
         route,
-        marks=pytest.mark.xfail(strict=True, reason=_COMBINED_NOISE_ONLY_XFAIL[route]),
+        marks=pytest.mark.xfail(
+            strict=True, raises=AssertionError, reason=_NOISE_ONLY_XFAIL[route]
+        ),
     )
-    if route in _COMBINED_NOISE_ONLY_XFAIL
+    if route in _NOISE_ONLY_XFAIL
     else route
     for route in ALL_ROUTES
 ]
 
 
+def _noise_yardstick(soft, linear):
+    """``(|soft - linear|, sigma)`` per parameter, the yardstick being the linear fit's.
+
+    A chunk-combined fit (``solver_parameters`` set, ``combined``) has no covariance, and the
+    in-memory fit's sigma is the wrong yardstick for it: its solution is one chunk's optimum (the
+    combination keeps no chunk when all chunk covariances are unusable) and the chunk optima of a
+    weakly constrained parameter scatter by far more than the in-memory sigma (measured: the
+    chunked-vs-in-memory ``linear`` gap is 165 sigma_inmem, soft_l1 vs linear on the chunked
+    route 17 sigma_inmem but at most 1.9 chunk standard deviations, per-chunk soft_l1 and linear
+    costs agreeing to 1e-4). Its yardstick is the standard deviation of the chunk optima of the
+    linear fit.
+    """
+    if linear.combined and linear.solver_parameters is not None:
+        chunk_optima = np.array([np.asarray(c["result"]["x"]) for c in linear.calls])
+        assert chunk_optima.shape[0] >= 3, "need >= 3 chunks for a spread"
+        return (
+            np.abs(soft.solver_parameters - linear.solver_parameters),
+            chunk_optima.std(axis=0, ddof=1),
+        )
+    return np.abs(soft.parameters - linear.parameters), np.asarray(linear.uncertainties)
+
+
 @pytest.mark.parametrize("route", _NOISE_ONLY_ROUTES)
 def test_noise_only_soft_l1_stays_within_noise_of_linear(monkeypatch, route):
     """Without outliers, ``soft_l1`` moves no parameter by more than 3 sigma of the linear fit."""
-    # Chunk-combined fits have no covariance: take sigma from the same fit solved in memory
-    # (first, so the chunk-forcing patches of the combined route are not yet installed).
-    sigma_route = _SIGMA_FROM.get(route, route)
-    sigma_run = (
-        ALL_ROUTES[sigma_route](monkeypatch, "linear", False) if sigma_route != route else None
-    )
     soft = ALL_ROUTES[route](monkeypatch, "soft_l1", False)
     linear = ALL_ROUTES[route](monkeypatch, "linear", False)
-    sigma = np.asarray((sigma_run or linear).uncertainties)
-    delta = np.abs(soft.parameters - linear.parameters)
+    delta, sigma = _noise_yardstick(soft, linear)
     assert sigma.shape == delta.shape
     usable = np.isfinite(sigma) & (sigma > 0)
     assert usable.sum() >= delta.size // 2, "too few parameters have an uncertainty to compare"
@@ -688,3 +796,20 @@ def test_noise_only_soft_l1_stays_within_noise_of_linear(monkeypatch, route):
         f"NOISE-ONLY route={route} max|d|/sigma={worst:.3e} usable={int(usable.sum())}/{delta.size}"
     )
     assert worst <= 3.0
+
+
+def test_sequential_soft_l1_recovers_the_generating_parameters(monkeypatch):
+    """The robust sequential fit is at the truth that the linear one misses (see the xfail above).
+
+    Layout ``[contrast x3 | offset x3 | D0, alpha, D_offset]``; ``D_offset`` is unidentified on
+    this fixture by every route and is not compared.
+    """
+    soft = _run_hom_sequential(monkeypatch, "soft_l1", False)
+    truth = np.array(
+        [base.CONTRAST] * 3
+        + [base.OFFSET] * 3
+        + [base.TRUE_PHYSICAL_STATIC["D0"], base.TRUE_PHYSICAL_STATIC["alpha"]]
+    )
+    miss = np.abs(soft.parameters[:8] - truth) / np.asarray(soft.uncertainties)[:8]
+    print(f"SEQUENTIAL-TRUTH max|p - truth|/sigma = {miss.max():.3e}")
+    assert np.all(miss <= 3.0)

@@ -19,15 +19,20 @@ the rendered documentation.
   multi-angle fits of 1M points and up (the stratified least-squares route), and also for the
   sequential per-angle route, the stratified least-squares route of `two_component`, and the
   `two_component` fallback tiers. `loss: linear` keeps the previous fits.
-  - Candidates and keep-better gates (layer 2/3 candidates, multistart starts, escapes against
-    the plain fit, fallback tiers) are ranked by the configured-loss cost over the data rows.
-    A non-finite or incomplete candidate is ineligible and ranks last. `chi_squared` stays the
-    plain sum of squares.
+  - Under a non-linear loss, candidates and keep-better gates (layer 2/3 candidates, multistart
+    starts, escapes against the plain fit, fallback tiers) are ranked by the configured-loss
+    cost over the data rows. A non-finite or incomplete candidate is ineligible and ranks last.
+    `chi_squared` stays the plain sum of squares.
   - Direct callers of the stratified least-squares solvers that pass no `loss` now get `soft_l1`.
-  - An unknown loss name is rejected when the configuration is loaded, before any solver runs.
+  - An unknown loss name is rejected when a fit starts (`fit_nlsq` / `fit_nlsq_jax`), before any
+    route or solver runs; the configuration itself loads without validating it.
   - On the `two_component` fallback tiers, `lm` is coerced to `trf` under a non-linear loss.
-  - The chunked-GLS approximation marker now also appears on the public result of
-    `two_component` joint fits (linear loss included) and on homodyne multistart results.
+  - The chunked-GLS approximation marker (`chunked_gls_approximation`) now also appears, only
+    when the LARGE tier fitted in chunks, on the public result of `two_component` joint fits
+    (linear loss included). Multistart results carry the combined-fit markers
+    (`chunked_gls_approximation`, `sequential_combination_approximation`) found in the selected
+    start's `nlsq_diagnostics`. On homodyne fits the chunked-GLS note is listed in
+    `recovery_actions`, not in `nlsq_diagnostics`.
   - Still plain least squares, whatever the configured loss (loss-aware in a follow-up):
     the `two_component` STREAMING tier (which now logs a warning), out-of-core,
     hybrid streaming and CMA-ES.
