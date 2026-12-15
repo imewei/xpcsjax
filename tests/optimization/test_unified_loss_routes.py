@@ -936,16 +936,11 @@ def test_wrapper_large_tier_receives_the_loss_through_the_strategy(monkeypatch, 
 def test_wrapper_large_tier_marks_the_chunked_fit_on_the_public_result(monkeypatch, mode):
     from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
 
-    # The ``individual`` fixture has 20 parameters of which 19 are identifiable: every real
-    # chunk has an unusable covariance and is dropped, so that mode solves in memory under the
-    # chunked flag (the mark is what is tested; the real chunked solve is covered above).
-    chunked = _wrapper_route(
-        monkeypatch,
-        _tier("LARGE"),
-        "soft_l1",
-        mode=mode,
-        chunked="flag" if mode == "individual" else True,
-    )
+    # On this fixture every real chunk has an unusable covariance and is dropped, in every
+    # mode. A fit that dropped chunks is ineligible under a robust loss and never supplies the
+    # published parameters, so each mode solves in memory under the chunked flag (the mark is
+    # what is tested; the real chunked solve is covered above).
+    chunked = _wrapper_route(monkeypatch, _tier("LARGE"), "soft_l1", mode=mode, chunked="flag")
     assert chunked.result.nlsq_diagnostics[CHUNKED_GLS_KEY] is True
     assert CHUNKED_GLS_NOTE in chunked.result.recovery_actions
 

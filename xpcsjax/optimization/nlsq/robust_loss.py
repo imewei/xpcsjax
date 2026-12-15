@@ -133,13 +133,15 @@ def stamp_fit(
     parameters: np.ndarray,
     residual_fn: Callable[[np.ndarray], np.ndarray],
     loss: str,
+    native_cost: float | None = None,
 ) -> Any:
     """Attach the data-only cost of ``parameters`` to ``result`` when ranking was requested.
 
-    A no-op under ``linear`` and outside :func:`ranking_costs`; returns ``result``.
+    ``native_cost`` is the solver's own objective, if any (``inf`` marks a fit the backend
+    rejected). A no-op under ``linear`` and outside :func:`ranking_costs`; returns ``result``.
     """
     if loss != "linear" and _RANKING.get():
-        result.__dict__[COST_ATTR] = data_cost(parameters, None, residual_fn, loss)
+        result.__dict__[COST_ATTR] = data_cost(parameters, native_cost, residual_fn, loss)
     return result
 
 

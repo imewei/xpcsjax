@@ -1317,19 +1317,22 @@ def _fit_nlsq_heterodyne(
 
             with _single_angle_costs(1):
                 other = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
+            import math
+
             from xpcsjax.optimization.nlsq.robust_loss import take_cost
 
             engine_cost, other_cost = take_cost(het_result), take_cost(other)
+            neither_eligible = False
             if nlsq_cfg.loss == "linear" or (engine_cost is None and other_cost is None):
                 # linear, or neither fit reported a configured cost: the sum of squares
                 keep_other = _escape_keeps_candidate(het_result.chi_squared, other.chi_squared)
             else:
                 # The lower configured cost of the data-only residual; a fit that supplied
                 # none (or a non-finite one) never displaces one that did.
-                keep_other = _escape_keeps_candidate(
-                    float("inf") if engine_cost is None else engine_cost,
-                    float("inf") if other_cost is None else other_cost,
-                )
+                engine_rank = float("inf") if engine_cost is None else engine_cost
+                other_rank = float("inf") if other_cost is None else other_cost
+                keep_other = _escape_keeps_candidate(engine_rank, other_rank)
+                neither_eligible = not (math.isfinite(engine_rank) or math.isfinite(other_rank))
             _get_logger(__name__).info(
                 "Single-angle fit: engine route chi^2=%.6e, fit_nlsq_multi_phi chi^2=%.6e; "
                 "keeping %s.",
@@ -1339,6 +1342,9 @@ def _fit_nlsq_heterodyne(
             )
             if keep_other:
                 het_result = other
+            if neither_eligible:
+                # No fit has a finite configured cost: the outward result is failed.
+                het_result.convergence_status = "failed"
         except Exception as _other_exc:  # the engine-route result is still valid
             _get_logger(__name__).warning(
                 "Single-angle fit_nlsq_multi_phi comparison failed (%s: %s); "

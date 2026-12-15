@@ -1111,7 +1111,14 @@ def fit_heterodyne_stratified_least_squares(
         # Candidates are judged by the configured loss's cost over the data rows
         # (plain SSR under ``linear``), not by the sum of squares.
         _loss = str(config.loss)
-        ssr_baseline = host_cost(residual_fn(popt), _loss)
+        from xpcsjax.optimization.nlsq.heterodyne_adapter import flagged_ineligible
+
+        # A solve the adapter rejected ranks last: any eligible candidate replaces it.
+        ssr_baseline = (
+            np.inf
+            if _loss != "linear" and flagged_ineligible(fit)
+            else host_cost(residual_fn(popt), _loss)
+        )
         reg_mode = str(getattr(config, "regularization_mode", "none"))
         l3_configured = (
             (reg_mode != "none") and (n_scaling > 0) and (mode in ("averaged", "individual"))
@@ -1264,7 +1271,11 @@ def fit_heterodyne_stratified_least_squares(
                     config=config,
                 )
                 cand_popt = np.clip(np.asarray(fit_l3.parameters, dtype=np.float64), lower, upper)
-                cand_ssr = host_cost(residual_fn(cand_popt), _loss)
+                cand_ssr = (
+                    np.inf
+                    if _loss != "linear" and flagged_ineligible(fit_l3)
+                    else host_cost(residual_fn(cand_popt), _loss)
+                )
                 if keeps_candidate(cand_ssr, ssr_baseline, _keep_tol, _loss):
                     popt = cand_popt
                     regularization_active = True

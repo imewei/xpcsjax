@@ -373,7 +373,7 @@ def fit_two_component_via_engine(
     import jax.numpy as jnp
 
     from xpcsjax.optimization.nlsq.covariance import finalize_covariance, rescale_covariance_dof
-    from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter, flagged_ineligible
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig as _NLSQConfig
     from xpcsjax.optimization.nlsq.heterodyne_config import joint_x_scale
     from xpcsjax.optimization.nlsq.heterodyne_core import (
@@ -808,6 +808,8 @@ def fit_two_component_via_engine(
         popt_sf,
         lambda _p: production_residuals[0],
         config.loss,
+        # The adapter's rejection survives the re-scoring on the production residual.
+        native_cost=float("inf") if flagged_ineligible(res) else None,
     )
 
 

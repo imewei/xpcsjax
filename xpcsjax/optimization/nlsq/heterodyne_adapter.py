@@ -1196,6 +1196,10 @@ class NLSQWrapper(NLSQAdapterBase):
                         )
                     )
                     result.metadata[_RANK_KEY] = cost
+                    if not math.isfinite(cost):
+                        # Flagged before any branch: the partial and poor results below copy
+                        # this metadata, so the joint floor never adopts them.
+                        result.metadata[INELIGIBLE_KEY] = True
 
                 if dropped_chunks:
                     # A fit over the chunks that worked is not this problem's solution:
@@ -1246,7 +1250,6 @@ class NLSQWrapper(NLSQAdapterBase):
                     # residual or the solver's own objective is not finite there.
                     success, reason = False, "failed"
                     message = f"Non-finite objective for loss {loss!r} at the returned parameters"
-                    result.metadata[INELIGIBLE_KEY] = True
                 if reason == "max_iter":
                     # A finite candidate from an exhausted evaluation budget: retrying the same
                     # budget on another tier cannot help, so keep it, labelled as not converged.

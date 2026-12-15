@@ -624,6 +624,221 @@ def test_floor_keeps_x0_for_a_real_backend_result_with_a_non_finite_native_objec
     assert reverted is True
 
 
+def test_floor_keeps_x0_for_a_wrapper_result_that_also_failed_the_heuristic(monkeypatch) -> None:
+    """The wrapper flags a non-finite native objective whatever the convergence check said."""
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as adapter
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    def poison(raw):
+        if isinstance(raw, dict):
+            raw["cost"] = math.inf
+        elif hasattr(raw, "__dict__"):
+            raw.cost = math.inf
+        return raw
+
+    real_run, real_tier = adapter._run_curve_fit, adapter.NLSQWrapper._call_tier
+    monkeypatch.setattr(adapter, "_run_curve_fit", lambda **k: poison(real_run(**k)))
+    monkeypatch.setattr(
+        adapter.NLSQWrapper,
+        "_call_tier",
+        lambda self, *a, **k: poison(real_tier(self, *a, **k)),
+    )
+    monkeypatch.setattr(
+        adapter, "_assess_convergence", lambda **k: (False, "forced heuristic failure", "failed")
+    )
+    seen: list = []
+    real_floor = hc._apply_joint_keep_better_floor
+
+    def spy(base_fn, x0, solved, **kw):
+        out = real_floor(base_fn, x0, solved, **kw)
+        seen.append((base_fn, x0, solved, kw.get("solved_eligible", True), out[1]))
+        return out
+
+    monkeypatch.setattr(hc, "_apply_joint_keep_better_floor", spy)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": "individual"})
+    cfg.loss = "soft_l1"
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    assert seen, "the floor was never reached"
+    base_fn, x0, solved, eligible, reverted = seen[0]
+    cost = lambda x: hc._loss_data_cost(np.asarray(x), None, base_fn, "soft_l1")  # noqa: E731
+    assert cost(solved) < cost(x0)  # the cost rule alone would keep the solve
+    assert (eligible, reverted) == (False, True)
+    assert result.convergence_status == "failed"
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
+def test_a_dropped_chunk_wrapper_result_is_flagged_only_under_a_robust_loss(
+    monkeypatch, loss
+) -> None:
+    from tests.optimization import test_large_tier_dropped_chunks as dropped
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
+
+    real_fit = ad.NLSQWrapper.fit
+
+    def fit(self, residual_fn, initial_params, bounds, config, *a, **k):
+        config.loss = loss
+        return real_fit(self, residual_fn, initial_params, bounds, config, *a, **k)
+
+    monkeypatch.setattr(ad.NLSQWrapper, "fit", fit)
+    result, _ = dropped._wrapper_large_tier(monkeypatch, enable_recovery=False)
+    assert result.convergence_reason == "dropped_chunks"
+    assert ad.flagged_ineligible(result) is (loss != "linear")
+
+
+def _stratified_l3_fit(monkeypatch, poison_call, perturb_candidate=False):
+    """Stratified-LS fit whose only layer is the L3 row-append re-solve (solver call 2).
+
+    ``poison_call`` gets a non-finite native cost; ``perturb_candidate`` moves the L3 vector off
+    its optimum so its data cost is measurably worse than the baseline's.
+    """
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as adapter
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import (
+        fit_heterodyne_stratified_least_squares,
+    )
+
+    real_run = adapter._run_curve_fit
+    calls: list[int] = []
+
+    def run(**k):
+        raw = real_run(**k)
+        calls.append(1)
+        if len(calls) == poison_call:
+            raw["cost"] = math.inf
+        if perturb_candidate and len(calls) == 2:
+            raw["x"] = np.asarray(raw["x"]) * 1.05
+        return raw
+
+    monkeypatch.setattr(adapter, "_run_curve_fit", run)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": "individual",
+            "loss": "soft_l1",
+            "execute_layers": True,
+            "enable_hierarchical": False,
+            "regularization_mode": "adaptive",
+            "group_variance_lambda": 0.01,
+        }
+    )
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=20)
+    result = fit_heterodyne_stratified_least_squares(
+        model=model, c2=c2, phi=phi, config=cfg, weights=None, shuffle=False
+    )
+    assert len(calls) == 2
+    return result, result.nlsq_diagnostics
+
+
+@pytest.mark.parametrize("poisoned", [False, True])
+def test_stratified_l3_gate_never_keeps_a_flagged_candidate(monkeypatch, poisoned) -> None:
+    result, diag = _stratified_l3_fit(monkeypatch, poison_call=2 if poisoned else None)
+    assert (diag.get("execute_layers_kind") == "L3_row_append") is (not poisoned)
+    assert result.convergence_status == "converged"
+
+
+@pytest.mark.parametrize("poisoned", [False, True])
+def test_stratified_l3_gate_lets_an_eligible_candidate_replace_a_flagged_baseline(
+    monkeypatch, poisoned
+) -> None:
+    # the candidate is worse than the baseline on data cost: only an ineligible baseline loses
+    _, diag = _stratified_l3_fit(
+        monkeypatch, poison_call=1 if poisoned else None, perturb_candidate=True
+    )
+    assert (diag.get("execute_layers_kind") == "L3_row_append") is poisoned
+
+
+def _dispatch_one_angle(monkeypatch, *, engine_native_inf=False, engine_cost=None, other_cost):
+    """Run ``_fit_nlsq_heterodyne`` with one angle; both fits are real fits of one fixture.
+
+    ``engine_native_inf`` poisons the engine solve's native cost; ``engine_cost`` (a callable)
+    and ``other_cost`` rewrite the carried configured cost of each fit.
+    """
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization import nlsq
+    from xpcsjax.optimization.nlsq import heterodyne_adapter as adapter
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq import heterodyne_engine_route as route
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR
+
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": "individual"})
+    cfg.loss = "soft_l1"
+    real_engine, real_run, real_multi = (
+        route.fit_two_component_via_engine,
+        adapter._run_curve_fit,
+        hc.fit_nlsq_multi_phi,
+    )
+
+    def poisoned(**k):
+        raw = real_run(**k)
+        raw["cost"] = math.inf
+        return raw
+
+    def engine(*_a, **_k):
+        m, c2, phi = make_synthetic_two_component(n_phi=1, n_t=12)
+        if engine_native_inf:
+            monkeypatch.setattr(adapter, "_run_curve_fit", poisoned)
+        try:
+            r = real_engine(m, c2, phi, cfg, None)
+        finally:
+            monkeypatch.setattr(adapter, "_run_curve_fit", real_run)
+        if engine_cost is not None:
+            r.__dict__[COST_ATTR] = engine_cost(r.__dict__[COST_ATTR])
+        return r
+
+    def other(*_a, **_k):
+        m, c2, phi = make_synthetic_two_component(n_phi=1, n_t=12)
+        r = real_multi(m, c2, phi, cfg, None)
+        r.__dict__[COST_ATTR] = other_cost(r.__dict__[COST_ATTR])
+        return r
+
+    monkeypatch.setattr(route, "fit_two_component_via_engine", engine)
+    monkeypatch.setattr(hc, "fit_nlsq_multi_phi", other)
+    config = SimpleNamespace(
+        config={
+            "analysis_mode": "two_component",
+            "analyzer_parameters": {
+                "dt": 0.1,
+                "time_unit": "seconds",
+                "frame_step": 1,
+                "start_frame": 1,
+                "end_frame": 16,
+                "scattering": {"wavevector_q": 0.0054},
+                "geometry": {"stator_rotor_gap": 2.0e6},
+            },
+            "optimization": {"nlsq": {"loss": "soft_l1"}},
+        }
+    )
+    out = nlsq._fit_nlsq_heterodyne({"c2": np.ones((16, 16)), "phi": np.array([0.0])}, config)
+    return out, (out.device_info or {}).get("adapter", "")
+
+
+def test_single_angle_dispatch_never_keeps_an_engine_fit_the_backend_flagged(monkeypatch):
+    # the converged other fit carries the higher cost; the engine fit is ineligible
+    out, kept = _dispatch_one_angle(
+        monkeypatch, engine_native_inf=True, other_cost=lambda c: c * 1.5
+    )
+    assert "engine_route" not in kept
+    assert out.convergence_status == "converged"
+
+
+def test_single_angle_dispatch_with_both_fits_eligible_keeps_the_lower_cost(monkeypatch):
+    out, kept = _dispatch_one_angle(monkeypatch, other_cost=lambda c: c * 1.5)
+    assert "engine_route" in kept
+    assert out.convergence_status == "converged"
+
+
+def test_single_angle_dispatch_with_neither_fit_eligible_is_failed(monkeypatch):
+    out, _ = _dispatch_one_angle(
+        monkeypatch, engine_cost=lambda _c: math.inf, other_cost=lambda _c: math.inf
+    )
+    assert out.convergence_status == "failed"
+
+
 def test_both_backends_mark_an_ineligible_result_with_the_one_shared_flag(monkeypatch) -> None:
     from xpcsjax.optimization.nlsq.heterodyne_adapter import flagged_ineligible
 

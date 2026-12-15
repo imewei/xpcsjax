@@ -222,6 +222,37 @@ def test_flag_on_l2_without_l3(loss):
     assert cost(popt_on, loss) <= cost(popt_off, loss) * (1.0 + 1e-3)
 
 
+@pytest.mark.parametrize("baseline_usable", [True, False])
+def test_an_unusable_baseline_never_blocks_an_eligible_l2_candidate(monkeypatch, baseline_usable):
+    """Under soft_l1 a baseline with a non-finite native cost ranks last at the L2 gate.
+
+    The stub L2 candidate is finite but worse than the baseline on data cost, so a usable
+    baseline rejects it and only an unusable one lets it through.
+    """
+    from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
+    from xpcsjax.optimization.nlsq.strategies import stratified_ls as sls
+
+    real_ls = sls.LeastSquares.least_squares
+
+    def solve(self, **kwargs):
+        result = real_ls(self, **kwargs)
+        if not baseline_usable:
+            result["cost"] = np.inf  # every solve, polish restarts included
+        return result
+
+    def worse(self, *, p0, bounds, **_kwargs):
+        x = np.clip(np.asarray(p0) * 1.05, bounds[0], bounds[1])
+        return SimpleNamespace(x=x, n_outer_iterations=1, success=True)
+
+    monkeypatch.setattr(sls.LeastSquares, "least_squares", solve)
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", worse)
+    _popt, info = _fit(True, regularization=False, loss="soft_l1")
+    ad = info["anti_degeneracy"]
+    assert (ad.get("execute_layers_kind") == "L2_hierarchical") is (not baseline_usable)
+    if baseline_usable:
+        assert ad["execute_layers_status"] == "attempted_but_rejected"
+
+
 @pytest.mark.parametrize("bad", [float("inf"), float("nan"), 10**400, "oops"])
 @pytest.mark.parametrize("key", ["max_iterations", "ftol", "xtol", "gtol", "tolerance"])
 def test_unrepresentable_solver_options_use_the_local_defaults(key, bad):
