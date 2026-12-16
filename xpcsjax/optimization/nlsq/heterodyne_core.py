@@ -29,7 +29,10 @@ from xpcsjax.core.heterodyne_jax_backend import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls_diagnostics
+from xpcsjax.optimization.nlsq.chunked_gls import (
+    CHUNKED_GLS_KEY,
+    surface_chunked_gls_diagnostics,
+)
 from xpcsjax.optimization.nlsq.heterodyne_config import (
     NLSQConfig,
     ResolvedPerAngleMode,
@@ -43,7 +46,11 @@ from xpcsjax.optimization.nlsq.heterodyne_constant_mode import (
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.optimization.nlsq.robust_loss import data_cost as _loss_data_cost
-from xpcsjax.optimization.nlsq.robust_loss import stamp_fit
+from xpcsjax.optimization.nlsq.robust_loss import (
+    retained_solve_metadata,
+    solve_applies_loss,
+    stamp_fit,
+)
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
@@ -2069,10 +2076,12 @@ def _fit_joint_averaged_multi_phi(
     )
 
     # The marker of a chunked LARGE-tier fit reaches the public result only when that fit
-    # supplied the returned parameters (not a global escape or a floor revert).
-    recovery_actions = surface_chunked_gls_diagnostics(
-        None if is_escape else joint_result.metadata, diagnostics
+    # supplied the returned parameters (also when an escape kept it; not after a floor revert or
+    # an adopted escape candidate).
+    solve_metadata = retained_solve_metadata(
+        joint_result.metadata, global_escape_tag, floor_reverted
     )
+    recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
 
     return stamp_fit(
         OptimizationResult(
@@ -2095,6 +2104,7 @@ def _fit_joint_averaged_multi_phi(
         fitted_all,
         base_residual_fn,
         config.loss,
+        loss_aware=solve_applies_loss(solve_metadata),
     )
 
 
@@ -2406,6 +2416,7 @@ def _fit_joint_cmaes_multi_phi(
 
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
+        _retained_fit: OptimizationResult | None = None  # the warm fit, when it is kept
         if cres.success and _escape_keeps_candidate(ssr_warm=ssr_warm, ssr_cand=cmaes_ssr):
             x_final, escape = x_cmaes, "cmaes"
             # ``cres.success`` is True when EITHER the CMA-ES global search
@@ -2427,7 +2438,7 @@ def _fit_joint_cmaes_multi_phi(
             ) not in CMAES_CONVERGED_REASONS or not cres.diagnostics.get("converged", True):
                 _kept_result_success = False
         else:
-            x_final, escape = x_warm, "cmaes_warmstart_kept"
+            x_final, escape, _retained_fit = x_warm, "cmaes_warmstart_kept", warm
             # The kept vector (``x_warm``) is only a genuine SUCCESS when the
             # warm-start probe that produced it actually converged. When it
             # did NOT (degenerate Jacobian, reverted to x0) AND CMA-ES also
@@ -2462,6 +2473,7 @@ def _fit_joint_cmaes_multi_phi(
             wall_time=time.perf_counter() - _t_escape_start,
             kept_result_success=_kept_result_success,
             kept_budget_stop=_kept_budget_stop,
+            retained_fit=_retained_fit,
         )
     # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
     except Exception as exc:
@@ -2619,6 +2631,7 @@ def _fit_joint_multistart(
 
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
+        _retained_fit: OptimizationResult | None = None  # the default fit, when it is kept
         if _escape_keeps_candidate(ssr_warm=ssr_default, ssr_cand=ssr_ms):
             x_final, escape = x_ms, "multistart"
             # ``MultiStartConfig`` leaves ``raise_on_total_failure`` at its False
@@ -2627,7 +2640,7 @@ def _fit_joint_multistart(
             # ``solve_success`` key off the escape tag alone.
             _kept_result_success = bool(ms.best.success)
         else:
-            x_final, escape = x_default, "multistart_default_kept"
+            x_final, escape, _retained_fit = x_default, "multistart_default_kept", default
             # Same reasoning as the CMA-ES escape's "kept" branch: the kept
             # vector (``x_default``) came from a warm-start PROBE, which may
             # not have converged. Thread its real success through so
@@ -2655,6 +2668,7 @@ def _fit_joint_multistart(
             wall_time=time.perf_counter() - _t_escape_start,
             kept_result_success=_kept_result_success,
             kept_budget_stop=_kept_budget_stop,
+            retained_fit=_retained_fit,
         )
     # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
     except Exception as exc:
@@ -4054,8 +4068,12 @@ def _build_joint_result(
     global_escape: str | None = None,
     kept_result_success: bool | None = None,
     kept_budget_stop: bool = False,
+    retained_fit: OptimizationResult | None = None,
 ) -> OptimizationResult:
     """Assemble the joint :class:`OptimizationResult` from a final parameter vector.
+
+    ``retained_fit`` is the public result of the fit an escape kept (its warm start or
+    default fit), whose chunked-GLS marker then carries over.
 
     Behavior-preserving extraction of :func:`_fit_joint_multi_phi`'s result tail
     so the plain joint fit and the global escapes (CMA-ES, multistart) emit an
@@ -4402,10 +4420,15 @@ def _build_joint_result(
         mode=resolved_mode, physics_names=list(ALL_PARAM_NAMES), n_phi=n_phi
     )
 
-    # ``joint_result`` is None when a global escape or a floor revert supplied the parameters.
-    recovery_actions = surface_chunked_gls_diagnostics(
-        None if joint_result is None else joint_result.metadata, diagnostics
-    )
+    # ``joint_result`` is None when a global escape or a floor revert supplied the parameters;
+    # an escape that kept its warm start or default fit carries that fit's marker over.
+    if joint_result is not None:
+        solve_metadata = joint_result.metadata
+    elif retained_fit is not None and (retained_fit.nlsq_diagnostics or {}).get(CHUNKED_GLS_KEY):
+        solve_metadata = {CHUNKED_GLS_KEY: True}
+    else:
+        solve_metadata = None
+    recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
 
     return stamp_fit(
         OptimizationResult(
@@ -4433,6 +4456,7 @@ def _build_joint_result(
         fitted_params_full,
         prob.meta["base_residual_fn"],
         config.loss,
+        loss_aware=solve_applies_loss(solve_metadata),
     )
 
 

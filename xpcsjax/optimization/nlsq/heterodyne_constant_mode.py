@@ -46,7 +46,11 @@ from xpcsjax.optimization.nlsq.results import (
     OptimizationResult,
     QualityFlag,
 )
-from xpcsjax.optimization.nlsq.robust_loss import stamp_fit
+from xpcsjax.optimization.nlsq.robust_loss import (
+    retained_solve_metadata,
+    solve_applies_loss,
+    stamp_fit,
+)
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -536,10 +540,12 @@ def _fit_joint_constant_multi_phi(
     )
 
     # The marker of a chunked LARGE-tier fit reaches the public result only when that fit
-    # supplied the returned parameters (not a global escape or a floor revert).
-    recovery_actions = surface_chunked_gls_diagnostics(
-        None if is_escape else nlsq_result.metadata, diagnostics
+    # supplied the returned parameters (also when an escape kept it; not after a floor revert or
+    # an adopted escape candidate).
+    solve_metadata = retained_solve_metadata(
+        nlsq_result.metadata, global_escape_tag, floor_reverted
     )
+    recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
 
     return stamp_fit(
         OptimizationResult(
@@ -562,6 +568,7 @@ def _fit_joint_constant_multi_phi(
         fitted_physics,
         joint_residual_fn,
         config.loss,
+        loss_aware=solve_applies_loss(solve_metadata),
     )
 
 

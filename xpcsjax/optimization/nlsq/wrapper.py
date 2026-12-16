@@ -2424,7 +2424,10 @@ class NLSQWrapper(NLSQAdapterBase):
             dropped_chunks=info.get("dropped_chunks"),
         )
         if getattr(self, "_rank_loss", None) is not None:
-            stamp_cost(result, final_residuals, self._rank_loss)
+            # The fallback chain's STREAMING tier ignores the loss: that fit stays unscored.
+            stamp_cost(
+                result, final_residuals, self._rank_loss, loss_aware=bool(info["loss_aware"])
+            )
 
         # A fixed physical parameter's true covariance diagonal is exactly 0 --
         # `result.covariance` already reflects that (the restore block above never
@@ -3789,7 +3792,8 @@ class NLSQWrapper(NLSQAdapterBase):
             nlsq_diagnostics=diagnostics_payload,
         )
         if getattr(self, "_rank_loss", None) is not None:
-            stamp_cost(seq_out, final_residuals, self._rank_loss)
+            # every per-angle solve minimizes the loss; the combined vector is validated above
+            stamp_cost(seq_out, final_residuals, self._rank_loss, loss_aware=True)
         return seq_out
 
     def _validate_initial_params(

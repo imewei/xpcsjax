@@ -332,7 +332,7 @@ def _stub_wrapper_fit(monkeypatch, residuals_in_order, supply_cost=True):
             nlsq_diagnostics={"chunked_gls_approximation": True},
         )
         if rank_cost and supply_cost:
-            stamp_cost(res, residual, "soft_l1")
+            stamp_cost(res, residual, "soft_l1", loss_aware=True)
         return res
 
     monkeypatch.setattr(wrapper_module.NLSQWrapper, "fit", fake_fit)
@@ -435,8 +435,8 @@ def test_stratified_ls_multistart_winner_is_chosen_by_the_route_cost(monkeypatch
     monkeypatch.setattr(wrapper, "STRATIFIED_LS_MIN_POINTS", 1)
 
     # The route's cost is what ranks: stamp a cost that orders the starts opposite to chi^2.
-    def reversed_cost(result, residual, loss):
-        stamp_cost(result, residual, loss)
+    def reversed_cost(result, residual, loss, *, loss_aware):
+        stamp_cost(result, residual, loss, loss_aware=loss_aware)
         result.__dict__["_candidate_cost"] = 1.0 / (1.0 + float(np.sum(np.square(residual))))
 
     monkeypatch.setattr(wrapper_stratified_route, "stamp_cost", reversed_cost)
@@ -919,6 +919,117 @@ def test_hybrid_streaming_multistart_starts_stay_unscored(monkeypatch, caplog) -
     )
 
 
+def _tag_backend_results(monkeypatch, tag):
+    """Let ``tag(metadata)`` edit the metadata of every real joint solve (adapter backend)."""
+    from xpcsjax.optimization.nlsq import heterodyne_constant_mode as hcm
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    for name in ("NLSQAdapter", "NLSQWrapper"):
+
+        class Tagged(getattr(hc, name)):  # type: ignore[misc]
+            def fit(self, *a, **k):
+                res = super().fit(*a, **k)
+                tag(res.metadata)
+                return res
+
+        monkeypatch.setattr(hc, name, Tagged)
+        monkeypatch.setattr(hcm, name, Tagged)
+
+
+def _nested_streaming_run(monkeypatch, streaming_starts: set[int]):
+    """Nested two_component multistart on real fits; the joint solves of the starts numbered in
+    ``streaming_starts`` (1-based) are labelled as the STREAMING tier's, which ignores the loss.
+    """
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_multistart as hm
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    start = {"k": 0}
+    real_fit = hm.fit_nlsq_multi_phi
+
+    def counting(*a, **k):
+        start["k"] += 1
+        return real_fit(*a, **k)
+
+    def tag(metadata):
+        if start["k"] in streaming_starts:
+            metadata["strategy"] = "streaming"
+
+    _tag_backend_results(monkeypatch, tag)
+    monkeypatch.setattr(hm, "fit_nlsq_multi_phi", counting)
+    seen: list = []
+    real_run = hm.run_multistart_nlsq
+
+    def spy(*a, **k):
+        seen.append(real_run(*a, **k))
+        return seen[-1]
+
+    monkeypatch.setattr(hm, "run_multistart_nlsq", spy)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    cfg = NLSQConfig.from_dict({"analysis_mode": "two_component", "per_angle_mode": "averaged"})
+    cfg.loss = "soft_l1"
+    ms_cfg = hm.build_multistart_config(
+        {"enable": True, "n_starts": 2, "use_screening": False, "refine_top_k": 0}
+    )
+    hm.fit_nlsq_multistart_heterodyne(model, c2, phi, cfg, None, ms_cfg)
+    return seen[-1]
+
+
+def test_a_streaming_tier_start_is_unscored_and_ranks_below_a_scored_one(monkeypatch) -> None:
+    out = _nested_streaming_run(monkeypatch, {1})
+    costs = [r.data_cost for r in out.all_results]
+    assert costs.count(None) == 1, costs  # the STREAMING start carries no cost
+    assert all(c is not None and math.isfinite(c) for c in costs if c is not None)
+    assert out.best.data_cost is not None  # a scored start wins
+
+
+def test_all_streaming_tier_starts_warn_that_the_ranking_is_not_loss_aware(
+    monkeypatch, caplog
+) -> None:
+    with caplog.at_level("WARNING"):
+        out = _nested_streaming_run(monkeypatch, set(range(1, 20)))
+    assert all(r.data_cost is None for r in out.all_results)
+    assert any("not loss-aware" in m and "soft_l1" in m for m in caplog.messages)
+
+
+@pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
+def test_a_rejected_multistart_challenger_keeps_the_chunked_marker_of_the_retained_fit(
+    monkeypatch, mode
+) -> None:
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    _tag_backend_results(monkeypatch, lambda metadata: metadata.update({CHUNKED_GLS_KEY: True}))
+    # The challenger always loses: no candidate (averaged/constant), a non-finite best start
+    # (individual), so the warm or default fit supplies the returned parameters.
+    monkeypatch.setattr(hc, "_multistart_joint_candidate", lambda *a, **k: (None, False))
+    real_run = hc.run_multistart_nlsq
+
+    def losing(*a, **k):
+        from dataclasses import replace
+
+        out = real_run(*a, **k)
+        nan = np.full_like(np.asarray(out.best.final_params, dtype=np.float64), np.nan)
+        return replace(out, best=replace(out.best, final_params=nan))
+
+    monkeypatch.setattr(hc, "run_multistart_nlsq", losing)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": mode,
+            "multistart": True,
+            "multistart_n": 2,
+        }
+    )
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    assert result.nlsq_diagnostics["global_escape"].endswith(("_warmstart_kept", "_default_kept"))
+    assert result.nlsq_diagnostics.get(CHUNKED_GLS_KEY) is True
+    assert CHUNKED_GLS_NOTE in result.recovery_actions
+
+
 def _dispatch_one_angle(monkeypatch, *, engine_native_inf=False, engine_cost=None, other_cost):
     """Run ``_fit_nlsq_heterodyne`` with one angle; both fits are real fits of one fixture.
 
@@ -1240,7 +1351,7 @@ def _fit_result(tag: float, r: np.ndarray, loss: str | None = "soft_l1"):
         nlsq_diagnostics={},
     )
     if loss is not None:
-        stamp_cost(res, r, loss)
+        stamp_cost(res, r, loss, loss_aware=True)
     return res
 
 
@@ -1365,7 +1476,7 @@ def _nested_run(monkeypatch, loss: str, costs: list[np.ndarray | None]):
         residual = costs[min(k, len(costs)) - 1]
         res = _fit_result(float(k), R_A if residual is None else residual, None)
         if residual is not None:
-            stamp_cost(res, residual, loss)
+            stamp_cost(res, residual, loss, loss_aware=True)
         return res
 
     monkeypatch.setattr(hm, "fit_nlsq_multi_phi", stub)

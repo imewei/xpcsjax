@@ -32,13 +32,15 @@ the rendered documentation.
     `linear`; `lm` with `linear` is unchanged.
   - The chunked-GLS approximation marker (`chunked_gls_approximation`) now also appears, only
     when the LARGE tier fitted in chunks, on the public result of `two_component` joint fits
-    (linear loss included). Multistart results carry the combined-fit markers
+    (linear loss included), also when a global escape keeps that fit. Multistart results carry the combined-fit markers
     (`chunked_gls_approximation`, `sequential_combination_approximation`) found in the selected
     start's `nlsq_diagnostics`. On homodyne fits the chunked-GLS note is listed in
     `recovery_actions`, not in `nlsq_diagnostics`.
   - Still plain least squares, whatever the configured loss (loss-aware in a follow-up):
     the `two_component` STREAMING tier (which now logs a warning), out-of-core,
-    hybrid streaming and CMA-ES.
+    hybrid streaming and CMA-ES. In a multistart, a start fitted by one of the first three
+    carries no configured-loss cost: it ranks below every start that does, and when no start
+    has one the winner is chosen by chi-squared with a warning.
   - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
     (`tests/optimization/test_unified_loss_reference.py`).
 
@@ -47,6 +49,9 @@ the rendered documentation.
 - `two_component` fits with a fixed or tied physics parameter failed to evaluate the
   fitted surface (`ValueError: Expected N varying values, got 14`), so no `c2_fitted`,
   plots or fit-quality metrics were produced.
+- `optimize_per_angle_sequential` / `optimize_single_angle` called directly with a robust
+  `loss` and an `f_scale` other than 1 scaled the per-angle covariance at unit scale; it now
+  uses the `f_scale` the solver used. Fits through `fit_nlsq` are unchanged (`f_scale` 1).
 
 ## [0.1.9] - 2026-12-12
 

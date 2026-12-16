@@ -810,6 +810,7 @@ def fit_two_component_via_engine(
         config.loss,
         # The adapter's rejection survives the re-scoring on the production residual.
         native_cost=float("inf") if flagged_ineligible(res) else None,
+        loss_aware=True,  # one NLSQAdapter solve with the configured loss (no STREAMING tier)
     )
 
 

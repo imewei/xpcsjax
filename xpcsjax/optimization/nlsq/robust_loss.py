@@ -144,26 +144,60 @@ def ranking_costs() -> Iterator[None]:
         _RANKING.reset(token)
 
 
+def solve_applies_loss(metadata: Any) -> bool:
+    """Whether the two_component solve with this ``metadata`` minimized the configured loss.
+
+    The fallback wrapper's STREAMING tier (``NLSQStrategy.STREAMING``) minimizes plain least
+    squares, so its fit ranks as unscored. ``None`` (no solve supplied the vector) is loss-aware.
+    """
+    return not (isinstance(metadata, dict) and metadata.get("strategy") == "streaming")
+
+
+def retained_solve_metadata(
+    metadata: dict[str, Any], escape_tag: str | None, floor_reverted: bool
+) -> dict[str, Any] | None:
+    """Return the plain solve's ``metadata`` when its vector is the one returned, else ``None``.
+
+    A floor revert or an adopted escape candidate replaces it; an escape that kept the warm
+    start (``*_warmstart_kept``, ``cmaes_warmstart_auto_skip``) returns the solve's vector.
+    """
+    if escape_tag == "cmaes_warmstart_auto_skip":
+        return metadata
+    if floor_reverted:
+        return None
+    if escape_tag is None or escape_tag.endswith("_warmstart_kept"):
+        return metadata
+    return None
+
+
 def stamp_fit(
     result: Any,
     parameters: np.ndarray,
     residual_fn: Callable[[np.ndarray], np.ndarray],
     loss: str,
     native_cost: float | None = None,
+    *,
+    loss_aware: bool,
 ) -> Any:
     """Attach the data-only cost of ``parameters`` to ``result`` when ranking was requested.
 
     ``native_cost`` is the solver's own objective, if any (``inf`` marks a fit the backend
-    rejected). A no-op under ``linear`` and outside :func:`ranking_costs`; returns ``result``.
+    rejected). ``loss_aware`` says whether the solve that produced ``parameters`` minimized
+    ``loss``; when it did not, nothing is attached and the fit ranks as unscored. A no-op under
+    ``linear`` and outside :func:`ranking_costs`; returns ``result``.
     """
-    if loss != "linear" and _RANKING.get():
+    if loss_aware and loss != "linear" and _RANKING.get():
         result.__dict__[COST_ATTR] = data_cost(parameters, native_cost, residual_fn, loss)
     return result
 
 
-def stamp_cost(result: Any, residual: np.ndarray, loss: str) -> None:
-    """Attach ``host_cost(residual, loss)`` (NaN for a non-finite residual) to ``result``."""
-    result.__dict__[COST_ATTR] = host_cost(np.asarray(residual, dtype=np.float64), loss)
+def stamp_cost(result: Any, residual: np.ndarray, loss: str, *, loss_aware: bool) -> None:
+    """Attach ``host_cost(residual, loss)`` (NaN for a non-finite residual) to ``result``.
+
+    Nothing is attached when the producing solve was not ``loss_aware`` (unscored).
+    """
+    if loss_aware:
+        result.__dict__[COST_ATTR] = host_cost(np.asarray(residual, dtype=np.float64), loss)
 
 
 def take_cost(result: Any) -> float | None:
