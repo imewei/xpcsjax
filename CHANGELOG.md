@@ -34,10 +34,10 @@ the rendered documentation.
     when the LARGE tier fitted in chunks, on the public result of `two_component` joint fits
     (linear loss included), also when a global escape keeps that fit. Multistart results carry the combined-fit markers
     (`chunked_gls_approximation`, `sequential_combination_approximation`) found in the selected
-    start's `nlsq_diagnostics`. On homodyne fits the chunked-GLS note is listed in
-    `recovery_actions`, not in `nlsq_diagnostics`. The multistart result now also carries the
-    selected start's marker and its `recovery_actions` note when the start reported it only as
-    a note (homodyne) or when a `two_component` multistart escape adopts that start. Metadata
+    start's `nlsq_diagnostics` or `recovery_actions`. A single homodyne fit lists the chunked-GLS
+    note in `recovery_actions`, not in `nlsq_diagnostics`; a multistart result carries the
+    selected start's marker in both (`nlsq_diagnostics` and its `recovery_actions` note), also
+    when a `two_component` multistart escape adopts that start. Metadata
     only: no fitted number moves, and under `loss: linear` results change only by the marker and
     note appearing.
   - A fit whose chi-squared overflows (a robust cost can stay finite where the plain sum of
