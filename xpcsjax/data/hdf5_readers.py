@@ -463,6 +463,43 @@ def load_aps_old_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]
         }
 
 
+def _aps_u_grid_cells(f: h5py.File, processed_bins: NDArray, n_cells: int) -> NDArray:
+    """Flat (q, phi) grid cell of each correlation matrix, in ``processed_bins`` order.
+
+    Uses ``xpcs/qmap/dynamic_index_mapping`` (0-based flat cells, indexed by dynamic bin - 1);
+    a file without it is a dense partition, where bin ``b`` is cell ``b - 1``. An unusable
+    mapping raises rather than guessing: a wrong cell is a wrong (q, phi) label.
+    """
+    from xpcsjax.data.xpcs_loader import XPCSDataFormatError
+
+    key = "xpcs/qmap/dynamic_index_mapping"
+    bins = np.asarray(processed_bins).astype(np.int64) - 1
+    if key not in f:
+        return bins
+    mapping = np.asarray(f[key][()])
+    if mapping.ndim != 1 or not (
+        np.issubdtype(mapping.dtype, np.integer)
+        or (np.issubdtype(mapping.dtype, np.floating) and np.all(mapping == np.floor(mapping)))
+    ):
+        raise XPCSDataFormatError(
+            f"{key} must be a one-dimensional array of integer grid indices "
+            f"(got shape {mapping.shape}, dtype {mapping.dtype})."
+        )
+    mapping = mapping.astype(np.int64)
+    if bins.size and (bins.min() < 0 or bins.max() >= mapping.size):
+        raise XPCSDataFormatError(
+            f"processed_bins reaches dynamic bin {int(bins.max()) + 1} but {key} has only "
+            f"{mapping.size} entries; the (q, phi) labels cannot be resolved."
+        )
+    cells = mapping[bins]
+    if cells.size and (cells.min() < 0 or cells.max() >= n_cells):
+        raise XPCSDataFormatError(
+            f"{key} maps a dynamic bin to grid cell {int(cells.min() if cells.min() < 0 else cells.max())}"
+            f", outside the {n_cells}-cell (q, phi) grid."
+        )
+    return cells
+
+
 @log_performance(threshold=0.8)
 def load_aps_u_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]:
     """Load data from APS-U new format HDF5 file using processed_bins mapping.
@@ -508,16 +545,20 @@ def load_aps_u_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]:
         # Pre-filter baseline: all available bins before (q,phi) validity selection.
         loader._n_prefilter_matrices = len(processed_bins)
 
-        # The processed_bins represent which (q,phi) combinations have correlation data
-        # We need to map these to actual (q,phi) pairs using the grid structure
-        # For APS-U format: bin_idx = processed_bin - 1; q_idx = bin_idx // n_phi; phi_idx = bin_idx % n_phi
+        # processed_bins are 1-based DYNAMIC bin numbers (one per correlation matrix, in order).
+        # When the (q, phi) partition is sparse (empty grid cells are not binned), a dynamic bin
+        # number is not a position on the full q x phi grid: xpcs/qmap/dynamic_index_mapping
+        # gives each dynamic bin's 0-based flat grid cell (C order, n_phi fastest), as
+        # pyXpcsViewer reads it (dynamic_index_mapping[qbin - 1]). A file without that dataset is
+        # read as a dense partition: bin b sits on grid cell b - 1.
+        grid_cells = _aps_u_grid_cells(f, processed_bins, n_q * n_phi)
         qphi_pairs = []
         valid_bin_indices = []
 
-        for i, processed_bin in enumerate(processed_bins):
-            bin_idx = processed_bin - 1  # Convert to 0-based
-            q_idx = bin_idx // n_phi
-            phi_idx = bin_idx % n_phi
+        for i, grid_cell in enumerate(grid_cells):
+            processed_bin = processed_bins[i]
+            q_idx = grid_cell // n_phi
+            phi_idx = grid_cell % n_phi
 
             # Check if indices are valid
             if 0 <= q_idx < n_q and 0 <= phi_idx < n_phi:
