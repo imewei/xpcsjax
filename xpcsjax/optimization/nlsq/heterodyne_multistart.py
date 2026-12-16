@@ -120,8 +120,11 @@ def fit_nlsq_multistart_heterodyne(
             with ranking_costs():
                 res = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
             cost = take_cost(res)
-            if loss != "linear":
-                fitted_starts[_vector_key(res.parameters)] = (
+            key = _vector_key(res.parameters)
+            held = fitted_starts.get(key)
+            # A failed fit never overwrites a successful one landing on the same vector.
+            if loss != "linear" and (held is None or not held[0].success or res.success):
+                fitted_starts[key] = (
                     res,
                     (
                         np.array(pm.get_full_values(), dtype=np.float64),

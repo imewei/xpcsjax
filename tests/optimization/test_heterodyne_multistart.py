@@ -404,15 +404,29 @@ def test_dispatch_unrepresentable_multistart_options_use_defaults(monkeypatch, b
     )
 
 
-def test_a_duplicated_start_never_replaces_the_fit_the_ranker_picked(monkeypatch):
-    """Two starts share one seed: the first fit wins on cost and is the one returned."""
+@pytest.mark.parametrize(
+    ("second_vector", "second_success"),
+    [([2.0, 2.0], True), ([1.0, 1.0], False)],
+    ids=["different_fit", "same_vector_failed"],
+)
+def test_a_duplicated_start_never_replaces_the_fit_the_ranker_picked(
+    monkeypatch, second_vector, second_success
+):
+    """Two starts share one seed: the first fit wins and is the one returned.
+
+    ``same_vector_failed``: the second fit lands on the same vector but failed; it must not
+    overwrite the successful entry the ranker picked (equal vectors share a cache key).
+    """
     from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR
 
     model = _StubModel()
     model.param_manager.get_full_values = lambda: np.zeros(2)
     model.scaling = types.SimpleNamespace(contrast=np.zeros(1), offset=np.zeros(1))
     model.set_params = lambda _values: None
-    fits = [_StubResult([1.0, 1.0], chi2=1.0), _StubResult([2.0, 2.0], chi2=5.0)]
+    fits = [
+        _StubResult([1.0, 1.0], chi2=1.0),
+        _StubResult(second_vector, chi2=5.0, success=second_success),
+    ]
     fits[0].__dict__[COST_ATTR], fits[1].__dict__[COST_ATTR] = 1.0, 5.0
     queue = list(fits)
 

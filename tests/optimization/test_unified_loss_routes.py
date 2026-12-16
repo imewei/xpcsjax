@@ -763,9 +763,14 @@ def test_sequential_linear_loss_ignores_the_native_cost_validation():
     assert result.per_angle_results[0]["success"] is True
 
 
+@pytest.mark.parametrize("f_scale", [1.0, 10.0])
 @pytest.mark.parametrize("loss", ["linear", *ROBUST_LOSSES])
-def test_sequential_covariance_scales_once_by_the_robust_cost(loss):
-    """Dead parameter -> NaN; identifiable variance = ``cost / (n - p) / (Js^T Js)`` (one scaling)."""
+def test_sequential_covariance_scales_once_by_the_robust_cost(loss, f_scale):
+    """Dead parameter -> NaN; identifiable variance = ``cost / (n - p) / (Js^T Js)`` (one scaling).
+
+    A direct caller's ``f_scale`` reaches the solver, so the covariance uses the same scale
+    (Huber at r=2, f_scale=10: the solver's rho is 4.0, the unit-scale rho 3.0).
+    """
     import jax
     import jax.numpy as jnp
 
@@ -791,13 +796,14 @@ def test_sequential_covariance_scales_once_by_the_robust_cost(loss):
         np.array([1.0, 0.5]),
         (np.array([0.0, -1.0]), np.array([5.0, 1.0])),
         loss=loss,
+        **({} if f_scale == 1.0 else {"f_scale": f_scale}),
     )
     assert result["success"]
 
     x = jnp.asarray(result["parameters"])
     f = np.asarray(residual(x, subset.phi, subset.t1, subset.t2, subset.g2_exp))
     jac = np.asarray(jax.jacfwd(lambda p: residual(p, subset.phi, subset.t1, subset.t2, g2))(x))
-    _, jac_scaled, cost = robust_scale_residual_jacobian(f, jac, loss=loss)
+    _, jac_scaled, cost = robust_scale_residual_jacobian(f, jac, loss=loss, f_scale=f_scale)
     expected = cost / (n - 2) / float(jac_scaled[:, 0] @ jac_scaled[:, 0])
 
     cov = result["covariance"]

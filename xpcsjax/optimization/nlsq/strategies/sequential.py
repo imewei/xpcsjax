@@ -669,10 +669,15 @@ def optimize_single_angle(
                 residuals_final = residuals(result["x"])
                 n_residuals = len(residuals_final)
                 n_params = len(initial_params)
+                # A direct caller may pass ``f_scale`` to the solver: rho at that scale,
+                # f_scale**2 * rho(r**2 / f_scale**2) (the wrapper path leaves it at 1).
+                f_scale = float(optimizer_kwargs.get("f_scale", 1.0))
                 cost_final = (
                     float(residuals_final @ residuals_final)
                     if loss == "linear"
                     else host_cost(residuals_final, loss)
+                    if f_scale == 1.0
+                    else f_scale**2 * host_cost(np.asarray(residuals_final) / f_scale, loss)
                 )
                 s2 = cost_final / max(n_residuals - n_params, 1)
                 JTJ = np.asarray(jac.T @ jac, dtype=np.float64)
