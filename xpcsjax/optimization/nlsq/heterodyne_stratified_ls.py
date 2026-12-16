@@ -1120,11 +1120,15 @@ def fit_heterodyne_stratified_least_squares(
         _loss = str(config.loss)
         from xpcsjax.optimization.nlsq.heterodyne_adapter import flagged_ineligible
 
-        # A solve the adapter rejected ranks last: any eligible candidate replaces it.
+        # A solve the adapter rejected ranks last: any eligible candidate replaces it. Under a
+        # robust loss the incumbent follows data_cost's rules (a skipped baseline's seed is
+        # unflagged), like the challenger below.
         ssr_baseline = (
-            np.inf
-            if _loss != "linear" and flagged_ineligible(fit)
-            else host_cost(residual_fn(popt), _loss)
+            host_cost(residual_fn(popt), _loss)
+            if _loss == "linear"
+            else np.inf
+            if flagged_ineligible(fit)
+            else data_cost(popt, None, lambda p: np.asarray(residual_fn(p)), _loss)
         )
         reg_mode = str(getattr(config, "regularization_mode", "none"))
         l3_configured = (

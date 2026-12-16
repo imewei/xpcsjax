@@ -1009,7 +1009,14 @@ def fit_with_stratified_least_squares(
         _keep_tol = 1e-3
         # The configured loss's cost over the data rows (plain SSR under ``linear``).
         # An unusable solve (never under ``linear``) ranks last: any eligible candidate replaces it.
-        ssr_baseline = host_cost(_solver_residual_fn(popt), loss) if _solve_usable else np.inf
+        # Under a robust loss the incumbent follows data_cost's rules, like the challenger below.
+        ssr_baseline = (
+            np.inf
+            if not _solve_usable
+            else host_cost(_solver_residual_fn(popt), loss)
+            if loss == "linear"
+            else data_cost(popt, None, lambda p: np.asarray(_solver_residual_fn(p)), loss)
+        )
         _reg_mode = str(getattr(ad_controller.config, "regularization_mode", "none"))
         _l3_active = (_reg_mode != "none") and (ad_controller.regularizer is not None)
         _l2_applicable = (

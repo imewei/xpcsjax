@@ -145,10 +145,11 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "candidate never wins; finite beats a non-finite baseline",
     (_HSLS, "fit_heterodyne_stratified_least_squares", "layer_candidate_cost"): "L2: params and "
     "the layer's own objective",
-    (_HSLS, "fit_heterodyne_stratified_least_squares", "data_cost"): "L2 candidate under a "
-    "robust loss: params, data residual, chi^2 overflow",
-    (_SLS, "fit_with_stratified_least_squares", "data_cost"): "L2 candidate and the published "
-    "success check under a robust loss: params, data residual, chi^2 overflow",
+    (_HSLS, "fit_heterodyne_stratified_least_squares", "data_cost"): "L2 incumbent (an unflagged "
+    "baseline or skipped-baseline seed) and candidate under a robust loss: params, data "
+    "residual, chi^2 overflow",
+    (_SLS, "fit_with_stratified_least_squares", "data_cost"): "L2 incumbent and candidate and the "
+    "published success check under a robust loss: params, data residual, chi^2 overflow",
     (_SLS, "fit_with_stratified_least_squares", "keeps_candidate"): "non-finite candidate never "
     "wins; finite beats a non-finite baseline",
     (_SLS, "fit_with_stratified_least_squares", "layer_candidate_cost"): "L2: params and the "

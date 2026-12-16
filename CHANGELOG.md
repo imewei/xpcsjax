@@ -43,7 +43,8 @@ the rendered documentation.
   - A fit whose chi-squared overflows (a robust cost can stay finite where the plain sum of
     squares does not) is ineligible: it ranks last in a multistart and the sequential per-angle
     route and the stratified least-squares routes report it as `failed`, not `converged`, and
-    their layer-2 gates do not adopt such a candidate. A stratified least-squares fit whose native
+    their layer-2 gates do not adopt such a candidate and replace such a baseline with an eligible
+    one. A stratified least-squares fit whose native
     solve was rejected ranks last too, unless an accepted layer 2/3 candidate replaced it. In the
     `two_component` single-angle comparison and the multistart best-versus-default pick, a valid
     fit that carries no configured-loss cost now beats an ineligible one; the single-angle result

@@ -423,6 +423,133 @@ def test_homodyne_stratified_arctan_overflow_is_neither_adopted_nor_converged(mo
     assert info["success"] is False  # the published fit is not converged with chi^2 = inf
 
 
+def _gate_with_hand_built_residuals(monkeypatch, overflowing: str):
+    """Laminar layer-2 gate under arctan with hand-built residuals at the two compared vectors.
+
+    The baseline vector (incumbent) and the layer-2 vector (challenger) evaluate, outside any
+    trace, to ``[1e155, 0, ...]`` (``overflowing`` side: SSR overflows, arctan cost pi/2) or to
+    all ones (the other side: finite, arctan cost n pi/4). The solves and Jacobians stay real.
+    """
+    import jax
+
+    from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
+    from xpcsjax.optimization.nlsq.strategies import residual_jit, stratified_ls
+
+    marks: dict[str, list] = {"incumbent": [], "challenger": []}
+    hits = {"incumbent": 0, "challenger": 0}
+
+    class HandBuilt(residual_jit.StratifiedResidualFunctionJIT):
+        def __call__(self, params):
+            real = super().__call__(params)
+            if isinstance(params, jax.core.Tracer):
+                return real
+            p = np.asarray(params)
+            for side, seen in marks.items():
+                if any(p.shape == m.shape and np.array_equal(p, m) for m in seen):
+                    hits[side] += 1
+                    if side == overflowing:
+                        return np.r_[1e155, np.zeros(real.shape[0] - 1)]
+                    return np.ones(real.shape[0])
+            return real
+
+    def record_baseline(result, call):
+        marks["incumbent"].append(np.asarray(result["x"], dtype=np.float64).copy())
+
+    def candidate(self, **kwargs):
+        x = np.asarray(kwargs["p0"], dtype=np.float64) * (1.0 + 1e-9)
+        marks["challenger"].append(x)
+        return SimpleNamespace(x=x, n_outer_iterations=1, success=True)
+
+    gates: list = []
+    real_gate = stratified_ls.keeps_candidate
+
+    def gate(candidate_cost, baseline_cost, tol, loss):
+        gates.append((candidate_cost, baseline_cost))
+        return real_gate(candidate_cost, baseline_cost, tol, loss)
+
+    monkeypatch.setattr(stratified_ls, "StratifiedResidualFunctionJIT", HandBuilt)
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", candidate)
+    monkeypatch.setattr(stratified_ls, "keeps_candidate", gate)
+    with _alter_native_results(record_baseline):
+        popt, _, info = _direct("arctan", execute_layers=True)
+    assert hits["incumbent"] and hits["challenger"], hits  # both residuals were hand-built
+    return popt, info, gates, marks
+
+
+def test_homodyne_layer2_gate_replaces_an_incumbent_whose_chi2_overflows(monkeypatch):
+    popt, info, gates, marks = _gate_with_hand_built_residuals(monkeypatch, "incumbent")
+    ((cand_cost, base_cost),) = gates
+    assert np.isinf(base_cost) and np.isfinite(cand_cost)  # data_cost rules on both sides
+    assert info["anti_degeneracy"]["execute_layers_kind"] == "L2_hierarchical"
+    np.testing.assert_array_equal(popt, marks["challenger"][-1])
+    # the published fit is the eligible challenger: not failed, chi^2 finite
+    assert info["success"] is True
+    assert np.isfinite(info["final_cost"])
+
+
+def test_homodyne_layer2_gate_keeps_an_incumbent_against_an_overflowing_challenger(monkeypatch):
+    popt, info, gates, marks = _gate_with_hand_built_residuals(monkeypatch, "challenger")
+    ((cand_cost, base_cost),) = gates
+    assert np.isinf(cand_cost) and np.isfinite(base_cost)
+    assert info["anti_degeneracy"]["execute_layers_status"] == "attempted_but_rejected"
+    assert not np.array_equal(popt, marks["challenger"][-1])
+
+
+def test_two_component_skipped_baseline_seed_whose_chi2_overflows_is_replaced(monkeypatch):
+    """Skipped dense baseline: the quantile seed is the incumbent; data_cost rules score it."""
+    import jax
+
+    from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as hsl
+
+    marks: dict[str, list] = {"seed": [], "challenger": []}
+    hits = {"seed": 0, "challenger": 0}
+    real_build = hsl.build_joint_pointwise_residual
+
+    def build(*a, **k):
+        residual_fn, x_data, y_data, p0_full, meta = real_build(*a, **k)
+        marks["seed"].append(np.asarray(p0_full, dtype=np.float64).copy())
+
+        def hand_built(params):
+            real = residual_fn(params)
+            if isinstance(params, jax.core.Tracer):
+                return real
+            p = np.asarray(params)
+            for side, seen in marks.items():
+                if any(p.shape == m.shape and np.array_equal(p, m) for m in seen):
+                    hits[side] += 1
+                    n = real.shape[0]
+                    return np.r_[1e155, np.zeros(n - 1)] if side == "seed" else np.ones(n)
+            return real
+
+        return hand_built, x_data, y_data, p0_full, meta
+
+    def runner(*, p0_start, **_kwargs):
+        x = np.asarray(p0_start, dtype=np.float64) * (1.0 + 1e-9)
+        marks["challenger"].append(x)
+        return {"popt": x, "n_outer": 1, "success": True}
+
+    gates: list = []
+    real_gate = hsl.keeps_candidate
+
+    def gate(candidate_cost, baseline_cost, tol, loss):
+        gates.append((candidate_cost, baseline_cost))
+        return real_gate(candidate_cost, baseline_cost, tol, loss)
+
+    over_budget = SimpleNamespace(
+        strategy=hsl.NLSQStrategy.LARGE, peak_memory_gb=2.0, threshold_gb=1.0
+    )
+    monkeypatch.setattr(hsl, "build_joint_pointwise_residual", build)
+    monkeypatch.setattr(hsl, "select_nlsq_strategy", lambda *a, **k: over_budget)
+    monkeypatch.setattr(hsl, "_run_hierarchical_layers", runner)
+    monkeypatch.setattr(hsl, "keeps_candidate", gate)
+    result = _tc_fit("arctan", **_TC_LAYERS)
+    assert hits["seed"] and hits["challenger"], hits
+    ((cand_cost, base_cost),) = gates
+    assert np.isinf(base_cost) and np.isfinite(cand_cost)
+    assert result.nlsq_diagnostics["execute_layers_status"] != "attempted_but_rejected"
+    assert np.isfinite(result.chi_squared)
+
+
 def test_two_component_stratified_arctan_overflow_is_neither_adopted_nor_converged(monkeypatch):
     from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as hsl
 
