@@ -61,8 +61,10 @@ the rendered documentation.
     loss, a complete start is returned ahead of one that dropped chunks, and
     `raise_on_total_failure=True` now also raises for a failed fit at zero-volume bounds.
   - Under a non-linear loss the sequential per-angle sub-fits stop at `xtol=1e-12` (was the
-    default `1e-8`, which ended them after 2-3 steps, up to 3% above their minimum); `linear`
-    sub-fits are unchanged.
+    default `1e-8`, which ended them after 2-3 steps, up to 3% above their minimum). Their
+    evaluation budget, when `optimization.nlsq.max_iterations` is unset, is now 10000 (the
+    templates' value; was 1000), since an ill-conditioned sub-fit can need ~1600 evaluations
+    to reach it. A configured budget is used as given. `linear` sub-fits are unchanged.
   - Under a non-linear loss, of two `two_component` fallback attempts in the same tier the one
     with the lower configured-loss cost is kept (a tie keeps the later one); `linear` still keeps
     the last attempt.

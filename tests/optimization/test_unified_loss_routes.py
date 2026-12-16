@@ -938,6 +938,21 @@ def test_sequential_robust_sub_fits_use_a_tight_xtol(loss):
     assert {c["xtol"] for c in calls} == {1e-8 if loss == "linear" else 1e-12}
 
 
+@pytest.mark.parametrize("loss", ["linear", "cauchy"])
+def test_sequential_robust_sub_fits_default_to_the_template_budget(loss):
+    """Unset ``nlsq.max_iterations``: robust sub-fits get the templates' 10000, linear main's 1000."""
+    with record_nlsq_calls() as calls:
+        _sequential_fit(loss)
+    assert {c["max_nfev"] for c in calls} == {1000 if loss == "linear" else 10000}
+
+
+@pytest.mark.parametrize("loss", ["linear", "cauchy"])
+def test_sequential_forwards_a_configured_budget_unchanged(loss):
+    with record_nlsq_calls() as calls:
+        _sequential_fit(loss, max_iterations=777)
+    assert {c["max_nfev"] for c in calls} == {777}
+
+
 # Parameters of the ``linear`` sequential fit (3 angles), recorded from base 8a6536e in a fresh
 # interpreter (see ``_fresh_process_parameters``).
 _SEQUENTIAL_LINEAR_PARAMETERS = [

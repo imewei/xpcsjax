@@ -3522,8 +3522,10 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # Every angle minimizes the configured loss; f_scale is fixed at 1.0, so it is not forwarded.
         loss = resolve_loss_name(nlsq_config.get("loss"))
+        # An unset budget is 10000 (the templates' nlsq.max_iterations) for a robust loss: at
+        # xtol=1e-12 an ill-conditioned sub-fit can need ~1600 evaluations. Linear keeps main's 1000.
         least_squares_kwargs: dict[str, Any] = {
-            "max_nfev": nlsq_config.get("max_iterations", 1000),
+            "max_nfev": nlsq_config.get("max_iterations", 1000 if loss == "linear" else 10000),
             "ftol": nlsq_config.get("tolerance", 1e-8),
             "loss": loss,
         }
