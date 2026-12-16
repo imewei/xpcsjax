@@ -153,7 +153,7 @@ def test_averaged_callsite_threads_warm_success(monkeypatch):
     """``_fit_joint_averaged_multi_phi`` passes the warm result's success."""
     captured: dict = {}
 
-    def _capture(kind, base, x, lb, ub, jc, names, cfg, data, warm_success=_SENTINEL):
+    def _capture(kind, base, x, lb, ub, jc, names, cfg, data, warm_success=_SENTINEL, **_kw):
         captured["warm_success"] = warm_success
         return np.asarray(x, dtype=np.float64), None, None
 
@@ -312,7 +312,7 @@ def test_constant_callsite_threads_warm_success(monkeypatch):
     """``_fit_joint_constant_multi_phi`` passes ``nlsq_result.success``."""
     captured: dict = {}
 
-    def _capture(kind, base, x, lb, ub, jc, names, cfg, data, warm_success=_SENTINEL):
+    def _capture(kind, base, x, lb, ub, jc, names, cfg, data, warm_success=_SENTINEL, **_kw):
         captured["warm_success"] = warm_success
         return np.asarray(x, dtype=np.float64), None, None
 
