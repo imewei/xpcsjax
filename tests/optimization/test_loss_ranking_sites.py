@@ -35,6 +35,7 @@ _WATCHED = _STAMPS | {
     "_rank_key",
     "_eligible",
     "_escape_keeps_candidate",
+    "cost_tier",
 }
 
 _N = "xpcsjax/optimization/nlsq/"
@@ -77,7 +78,9 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_N + "__init__.py", "_fit_nlsq_heterodyne", "take_cost"): "single-angle engine vs joint "
     "pick; flagged -> inf, neither eligible -> failed",
     (_N + "__init__.py", "_fit_nlsq_heterodyne", "_escape_keeps_candidate"): "single-angle pick: "
-    "an unscored or non-finite cost never displaces a scored one; both unscored -> chi^2",
+    "two finite costs by value; both unscored -> chi^2",
+    (_N + "__init__.py", "_fit_nlsq_heterodyne", "cost_tier"): "single-angle pick: scored, then "
+    "unscored, then ineligible; failed only when both are ineligible",
     # --- the shared multistart ranker ---
     (_MS, "_eligible", "_rank_key"): "eligibility = success and tier < 2",
     (_MS, "detect_degeneracy", "_rank_key"): "basins judged on scored starts only",
@@ -121,6 +124,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "puts best vs default on chi^2 (R6)",
     (_HC, "_fit_joint_multistart", "_escape_keeps_candidate"): "best start vs default; a failed "
     "best never displaces a converged default (R8)",
+    (_HC, "_fit_joint_multistart", "cost_tier"): "best start vs default: an ineligible side ranks "
+    "below a valid one, scored or not",
     (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "CMA-ES stays on SSR by "
     "design (design decision, not loss-aware yet)",
     (_HC, "_apply_global_escape", "data_cost"): "multistart candidate vs warm start; flagged "
@@ -140,6 +145,10 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "candidate never wins; finite beats a non-finite baseline",
     (_HSLS, "fit_heterodyne_stratified_least_squares", "layer_candidate_cost"): "L2: params and "
     "the layer's own objective",
+    (_HSLS, "fit_heterodyne_stratified_least_squares", "data_cost"): "L2 candidate under a "
+    "robust loss: params, data residual, chi^2 overflow",
+    (_SLS, "fit_with_stratified_least_squares", "data_cost"): "L2 candidate and the published "
+    "success check under a robust loss: params, data residual, chi^2 overflow",
     (_SLS, "fit_with_stratified_least_squares", "keeps_candidate"): "non-finite candidate never "
     "wins; finite beats a non-finite baseline",
     (_SLS, "fit_with_stratified_least_squares", "layer_candidate_cost"): "L2: params and the "
@@ -165,6 +174,10 @@ DATA_COST_WITHOUT_PROVENANCE: dict[tuple[str, str], str] = {
     "in metadata['strategy']",
     (_HC, "_apply_joint_keep_better_floor._data_ssr"): "solve vs its own start x0 inside one fit, "
     "not a ranking of fits",
+    (_HSLS, "fit_heterodyne_stratified_least_squares"): "layer-2 candidate vs the baseline inside "
+    "one fit, not a ranking of fits",
+    (_SLS, "fit_with_stratified_least_squares"): "layer-2 candidate vs the baseline and the "
+    "fit's own success check, inside one fit",
 }
 
 

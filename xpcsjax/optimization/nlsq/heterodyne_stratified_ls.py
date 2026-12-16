@@ -39,6 +39,7 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     labelled_pair,
 )
 from xpcsjax.optimization.nlsq.robust_loss import (
+    data_cost,
     host_cost,
     keeps_candidate,
     layer_candidate_cost,
@@ -1187,7 +1188,11 @@ def fit_heterodyne_stratified_least_squares(
                 )
                 cand_popt = np.clip(np.asarray(candidate["popt"], dtype=np.float64), lower, upper)
                 cand_ssr = layer_candidate_cost(
-                    host_cost(residual_fn(cand_popt), _loss),
+                    host_cost(residual_fn(cand_popt), _loss)
+                    if _loss == "linear"
+                    else data_cost(  # chi^2 overflow: inf
+                        cand_popt, None, lambda p: np.asarray(residual_fn(p)), _loss
+                    ),
                     candidate["popt"],
                     candidate.get("fun"),
                     _loss,

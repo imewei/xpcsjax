@@ -43,6 +43,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     zero_held_covariance,
 )
 from xpcsjax.optimization.nlsq.robust_loss import (
+    data_cost,
     host_cost,
     keeps_candidate,
     layer_candidate_cost,
@@ -1070,7 +1071,11 @@ def fit_with_stratified_least_squares(
                 if bounds is not None:
                     _cand = np.clip(_cand, bounds[0], bounds[1])
                 _cand_ssr = layer_candidate_cost(
-                    host_cost(_solver_residual_fn(_cand), loss),
+                    host_cost(_solver_residual_fn(_cand), loss)
+                    if loss == "linear"
+                    else data_cost(  # chi^2 overflow: inf
+                        _cand, None, lambda p: np.asarray(_solver_residual_fn(p)), loss
+                    ),
                     _hres.x,
                     getattr(_hres, "fun", None),
                     loss,
@@ -1303,7 +1308,8 @@ def fit_with_stratified_least_squares(
     else:
         _progress_initial = host_cost(initial_residuals, loss)
         _progress_final = host_cost(final_residuals, loss)
-        if not (np.isfinite(_progress_final) and np.all(np.isfinite(popt))):
+        # data_cost's rules: finite parameters, residual, cost and chi^2 (no overflow)
+        if not np.isfinite(data_cost(popt, None, lambda _p: np.asarray(final_residuals), loss)):
             success = False
             message = f"Non-finite parameters or cost at the solution under loss={loss!r}"
     cost_reduction = (

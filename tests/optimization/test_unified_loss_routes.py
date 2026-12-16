@@ -9,6 +9,7 @@ by the ``_estimate_heterodyne_points`` seam.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -397,6 +398,64 @@ def test_homodyne_stratified_1e155_outlier_is_a_failed_result(loss):
     popt, _, info = _direct(loss, outlier=1e155)
     assert info["success"] is False
     assert np.all(np.isfinite(popt))
+
+
+def test_homodyne_stratified_arctan_overflow_is_neither_adopted_nor_converged(monkeypatch):
+    """arctan keeps a 1e155 outlier's cost finite, but its chi^2 overflows: ineligible."""
+    from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
+    from xpcsjax.optimization.nlsq.strategies import stratified_ls
+
+    def candidate(self, **kwargs):
+        return SimpleNamespace(x=kwargs["p0"], n_outer_iterations=1, success=True)
+
+    gates: list = []
+    real_gate = stratified_ls.keeps_candidate
+
+    def gate(candidate_cost, baseline_cost, tol, loss):
+        gates.append(candidate_cost)
+        return real_gate(candidate_cost, baseline_cost, tol, loss)
+
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", candidate)
+    monkeypatch.setattr(stratified_ls, "keeps_candidate", gate)
+    _, _, info = _direct("arctan", execute_layers=True, outlier=1e155)
+    assert gates and all(np.isinf(c) for c in gates), gates
+    assert info["anti_degeneracy"]["execute_layers_status"] == "attempted_but_rejected"
+    assert info["success"] is False  # the published fit is not converged with chi^2 = inf
+
+
+def test_two_component_stratified_arctan_overflow_is_neither_adopted_nor_converged(monkeypatch):
+    from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as hsl
+
+    gates: list = []
+    real_gate = hsl.keeps_candidate
+
+    def gate(candidate_cost, baseline_cost, tol, loss):
+        gates.append(candidate_cost)
+        return real_gate(candidate_cost, baseline_cost, tol, loss)
+
+    monkeypatch.setattr(hsl, "_run_hierarchical_layers", _runner_returning_the_start)
+    monkeypatch.setattr(hsl, "keeps_candidate", gate)
+    result = _tc_fit("arctan", model_c2_phi=_tc_data(outlier=1e155), **_TC_LAYERS)
+    assert gates and all(np.isinf(c) for c in gates), gates
+    assert result.nlsq_diagnostics["execute_layers_status"] == "attempted_but_rejected"
+    assert not (result.convergence_status == "converged" and not np.isfinite(result.chi_squared))
+
+
+def test_sequential_all_fixed_cost_uses_the_f_scale():
+    from xpcsjax.optimization.nlsq.strategies.sequential import AngleSubset, optimize_single_angle
+
+    one = np.zeros(1)
+    subset = AngleSubset(
+        phi_angle=0.0, phi_indices=np.arange(1), n_points=1, phi=one, t1=one, t2=one, g2_exp=one
+    )
+    empty = np.zeros(0)
+    out = optimize_single_angle(
+        subset, lambda *_a: np.array([2.0]), empty, (empty, empty), loss="soft_l1", f_scale=2.0
+    )
+    # 0.5 * f^2 * rho((r / f)^2) with rho(z) = 2 (sqrt(1 + z) - 1)
+    assert out["cost"] == pytest.approx(4.0 * (math.sqrt(2.0) - 1.0), rel=1e-12)
+    plain = optimize_single_angle(subset, lambda *_a: np.array([2.0]), empty, (empty, empty))
+    assert plain["cost"] == 2.0  # linear: 0.5 * r^2, f_scale unused
 
 
 @pytest.mark.parametrize("loss", ["linear", "soft_l1"])

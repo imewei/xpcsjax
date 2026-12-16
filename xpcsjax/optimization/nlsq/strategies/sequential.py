@@ -594,7 +594,15 @@ def optimize_single_angle(
                 )
             )
             success = bool(np.all(np.isfinite(residuals_at_fixed)))
-            cost = 0.5 * host_cost(residuals_at_fixed, loss) if success else np.inf
+            # The solver's objective 0.5 * f_scale**2 * rho(r**2 / f_scale**2), as below.
+            f_scale = float(optimizer_kwargs.get("f_scale", 1.0))
+            cost = (
+                np.inf
+                if not success
+                else 0.5 * host_cost(residuals_at_fixed, loss)
+                if loss == "linear" or f_scale == 1.0
+                else 0.5 * f_scale**2 * host_cost(residuals_at_fixed / f_scale, loss)
+            )
             # A robust loss needs a finite objective too (``linear``: residuals alone, as before).
             success = success and (loss == "linear" or bool(np.isfinite(cost)))
             return {

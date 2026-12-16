@@ -196,6 +196,17 @@ def stamp_fit(
     return result
 
 
+def cost_tier(cost: float | None) -> int:
+    """Rank tier of a candidate's configured-loss cost: lower ranks first.
+
+    0 = a finite cost (scored), 1 = no cost (unscored, still a valid fit, R6), 2 = a non-finite
+    cost (ineligible).
+    """
+    if cost is None:
+        return 1
+    return 0 if math.isfinite(cost) else 2
+
+
 def stamp_cost(
     result: Any,
     residual: np.ndarray,

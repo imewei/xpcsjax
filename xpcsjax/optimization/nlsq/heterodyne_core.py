@@ -45,14 +45,15 @@ from xpcsjax.optimization.nlsq.heterodyne_constant_mode import (
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.optimization.nlsq.results import OptimizationResult
-from xpcsjax.optimization.nlsq.robust_loss import data_cost as _loss_data_cost
 from xpcsjax.optimization.nlsq.robust_loss import (
+    cost_tier,
     ranking_costs,
     retained_solve_metadata,
     solve_applies_loss,
     stamp_fit,
     take_cost,
 )
+from xpcsjax.optimization.nlsq.robust_loss import data_cost as _loss_data_cost
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
@@ -2632,12 +2633,18 @@ def _fit_joint_multistart(
                     weights=weights,
                     warm_start_probe=True,
                 )
-        default_scored = take_cost(default) is not None
+        default_cost = take_cost(default)
         x_default = _public_to_optimizer_coords(model, prob, default.parameters)
         ssr_default = _ranked(x_default)
-        if loss != "linear" and (ms.best.data_cost is None or not default_scored):
+        if loss != "linear" and (ms.best.data_cost is None or default_cost is None):
             # an unscored side (STREAMING tier, R6): both compare on the sum of squares
             ssr_ms, ssr_default = _data_ssr(x_ms), _data_ssr(x_default)
+        if loss != "linear":
+            # an ineligible side ranks last, below a valid one whether scored or not
+            if cost_tier(default_cost) == 2:
+                ssr_default = np.inf
+            if cost_tier(ms.best.data_cost) == 2:
+                ssr_ms = np.inf
         if loss != "linear" and not ms.best.success and default.success:
             # A failed best never displaces a converged default, whatever its cost; when the
             # default also failed the two compare by cost and the status stays honest.

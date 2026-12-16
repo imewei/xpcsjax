@@ -1817,6 +1817,85 @@ def test_single_angle_non_finite_cost_is_ineligible(monkeypatch) -> None:
     assert _single_angle_dispatch(monkeypatch, "soft_l1", engine, other).parameters[0] == 2.0
 
 
+_NAN_R = np.array([np.nan] + [0.0] * 9)  # stamps an ineligible (inf) cost
+
+
+@pytest.mark.parametrize(
+    ("engine_args", "other_args", "winner"),
+    [
+        # a valid unscored fit beats an ineligible scored one, in both orders
+        ((1.0, _NAN_R, "soft_l1"), (2.0, R_B, None), 2.0),
+        ((1.0, R_B, None), (2.0, _NAN_R, "soft_l1"), 1.0),
+    ],
+    ids=["engine-ineligible", "other-ineligible"],
+)
+def test_single_angle_unscored_fit_beats_an_ineligible_one(
+    monkeypatch, engine_args, other_args, winner: float
+) -> None:
+    result = _single_angle_dispatch(
+        monkeypatch, "soft_l1", _fit_result(*engine_args), _fit_result(*other_args)
+    )
+    assert result.parameters[0] == winner
+    assert result.convergence_status == "converged"  # one fit is valid: not failed
+    assert np.isfinite(result.chi_squared)
+
+
+def test_flat_individual_multistart_unscored_best_beats_an_ineligible_default(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+    from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR
+
+    start = {"k": 0}
+
+    def tag(metadata):
+        if start["k"] >= 1:  # every start is the STREAMING tier's: the best is unscored
+            metadata["strategy"] = "streaming"
+
+    _tag_backend_results(monkeypatch, tag)
+    real_run = hc.run_multistart_nlsq
+
+    def spy(*a, **k):
+        fit = k["single_fit_func"]
+
+        def counting(data, x):
+            start["k"] += 1
+            return replace(fit(data, x), success=True)
+
+        k["single_fit_func"] = counting
+        out = real_run(*a, **k)
+        start["k"] = -1  # the default fit after the run is not a start
+        # the valid best sits at its start point: a higher chi^2 than the default fit
+        return replace(out, best=replace(out.best, final_params=out.best.initial_params))
+
+    real_default = hc._fit_joint_multi_phi
+
+    def default_fit(*a, **k):
+        out = real_default(*a, **k)
+        if start["k"] == -1:  # the default fit: scored, but its backend rejected it
+            out = copy.copy(out)
+            out.__dict__[COST_ATTR] = math.inf
+            out.convergence_status = "failed"
+        return out
+
+    monkeypatch.setattr(hc, "run_multistart_nlsq", spy)
+    monkeypatch.setattr(hc, "_fit_joint_multi_phi", default_fit)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": "individual",
+            "multistart": True,
+            "multistart_n": 2,
+        }
+    )
+    cfg.loss = "soft_l1"
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    assert result.nlsq_diagnostics["global_escape"] == "multistart"
+
+
 @pytest.mark.parametrize("route", ["joint", "engine"])
 @pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
 def test_real_result_builders_stamp_the_cost_of_their_own_residual(mode, route) -> None:

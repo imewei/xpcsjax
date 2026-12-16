@@ -1317,9 +1317,7 @@ def _fit_nlsq_heterodyne(
 
             with _single_angle_costs(1):
                 other = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
-            import math
-
-            from xpcsjax.optimization.nlsq.robust_loss import take_cost
+            from xpcsjax.optimization.nlsq.robust_loss import cost_tier, take_cost
 
             engine_cost, other_cost = take_cost(het_result), take_cost(other)
             neither_eligible = False
@@ -1327,12 +1325,18 @@ def _fit_nlsq_heterodyne(
                 # linear, or neither fit reported a configured cost: the sum of squares
                 keep_other = _escape_keeps_candidate(het_result.chi_squared, other.chi_squared)
             else:
-                # The lower configured cost of the data-only residual; a fit that supplied
-                # none (or a non-finite one) never displaces one that did.
-                engine_rank = float("inf") if engine_cost is None else engine_cost
-                other_rank = float("inf") if other_cost is None else other_cost
-                keep_other = _escape_keeps_candidate(engine_rank, other_rank)
-                neither_eligible = not (math.isfinite(engine_rank) or math.isfinite(other_rank))
+                # A finite cost ranks first, an unscored (valid) fit second, an ineligible one
+                # last; two finite costs compare by value.
+                engine_tier, other_tier = cost_tier(engine_cost), cost_tier(other_cost)
+                if engine_tier != other_tier:
+                    keep_other = other_tier < engine_tier
+                elif engine_tier == 0:
+                    keep_other = _escape_keeps_candidate(
+                        float(engine_cost or 0.0), float(other_cost or 0.0)
+                    )
+                else:  # both ineligible: the engine result stays, failed below
+                    keep_other = False
+                neither_eligible = engine_tier == other_tier == 2
             _get_logger(__name__).info(
                 "Single-angle fit: engine route chi^2=%.6e, fit_nlsq_multi_phi chi^2=%.6e; "
                 "keeping %s.",
