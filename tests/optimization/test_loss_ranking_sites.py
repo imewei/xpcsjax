@@ -60,9 +60,14 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "stamp_cost"): "per-angle "
     "solves minimize the loss; combined vector validated (combined_is_valid)",
     (_N + "wrapper_stratified_route.py", "run_stratified_ls_route", "stamp_cost"): "stratified "
-    "LS minimizes the loss (hybrid streaming is deliberately not stamped, R6)",
+    "LS minimizes the loss (hybrid streaming is deliberately not stamped, R6); an unusable "
+    "native solve of the returned vector -> inf",
     (_N + "robust_loss.py", "stamp_fit", "data_cost"): "the stamp's own score: params, native "
     "objective, data residual",
+    (_N + "robust_loss.py", "stamp_cost", "data_cost"): "the stamp's own score: native objective, "
+    "data residual, chi^2 overflow",
+    (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "data_cost"): "combined "
+    "vector: params, data residual and chi^2 overflow before success is published",
     # --- consumers of a stamped cost ---
     (_N + "core.py", "_SingleFitWorker.__call__", "take_cost"): "homodyne multistart start; "
     "ranked by multistart._rank_key",

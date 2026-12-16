@@ -370,6 +370,27 @@ def test_homodyne_stratified_linear_loss_ignores_the_native_cost_validation():
     assert info["message"] == plain["message"]
 
 
+def test_homodyne_stratified_native_solve_usable_describes_the_returned_vector(monkeypatch):
+    from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
+
+    soft_popt, _, info = _direct("soft_l1")
+    assert info["native_solve_usable"] is True
+    with _alter_native_results(_overflowed_cost):
+        _, _, rejected = _direct("soft_l1")
+    assert rejected["native_solve_usable"] is False
+
+    # an accepted execute_layers candidate replaces the unusable baseline: the returned vector is
+    # the candidate's, so it is usable
+    def candidate(self, **kwargs):
+        return SimpleNamespace(x=soft_popt, n_outer_iterations=1, success=True)
+
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", candidate)
+    with _alter_native_results(_overflowed_cost):
+        _, _, replaced = _direct("soft_l1", execute_layers=True)
+    assert replaced["anti_degeneracy"]["execute_layers_kind"] == "L2_hierarchical"
+    assert replaced["native_solve_usable"] is True
+
+
 @pytest.mark.parametrize("loss", ["soft_l1", "huber", "cauchy"])
 def test_homodyne_stratified_1e155_outlier_is_a_failed_result(loss):
     """nlsq squares the residual before the loss, so a 1e155 outlier overflows its native cost."""
@@ -819,6 +840,37 @@ def test_sequential_five_angles_one_nan_angle_is_not_published_as_success():
     assert result.nlsq_diagnostics["failed_angle_indices"] == [0]
     assert np.all(np.isfinite(result.parameters))
     assert np.isfinite(result.chi_squared)
+
+
+def test_sequential_overflowing_chi_squared_is_neither_converged_nor_scored(monkeypatch):
+    """A finite robust cost must not hide a combined fit whose chi-squared overflows."""
+    from xpcsjax.optimization.nlsq.robust_loss import take_cost
+
+    real = wrapper_module.optimize_per_angle_sequential
+
+    def overflowing(**kwargs):
+        sequential = real(**kwargs)
+        params = sequential.combined_parameters.copy()
+        params[0] = 1e156  # a scaling slot: the model, so the residual, reaches ~1e156
+        sequential.combined_parameters = params
+        return sequential
+
+    monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", overflowing)
+    top = {
+        "optimization": {
+            "stratification": {"force_sequential_fallback": True},
+            "nlsq": {"loss": "cauchy"},
+        }
+    }
+    config = ConfigManager(config_override=base._config("static_isotropic", extra_top=top))
+    result = fit_nlsq_jax(
+        _outlier_data("static_isotropic", n_phi=3), config, use_adapter=False, _rank_cost=True
+    )
+    assert result.device_info["strategy"] == "sequential_per_angle"
+    assert not np.isfinite(result.chi_squared)
+    assert result.convergence_status == "failed"
+    cost = take_cost(result)
+    assert cost is not None and np.isinf(cost)  # ranks with the ineligible starts
 
 
 def test_sequential_non_finite_combined_parameters_are_a_failed_result(monkeypatch):

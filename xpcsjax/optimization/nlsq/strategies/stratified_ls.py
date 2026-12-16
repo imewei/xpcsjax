@@ -1454,6 +1454,9 @@ def fit_with_stratified_least_squares(
         # The covariance's parameter count; the wrapper's reduced chi-squared uses it.
         "n_params_effective": int(n_params_effective),
         "n_observed": n_observed,
+        # Whether the RETURNED vector came from a usable solve: an accepted execute_layers
+        # candidate supersedes an unusable baseline.
+        "native_solve_usable": bool(_solve_usable or _lam_layer_outcome is not None),
     }
     if anti_degeneracy_info:
         info["anti_degeneracy"] = anti_degeneracy_info

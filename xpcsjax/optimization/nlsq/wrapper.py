@@ -241,7 +241,7 @@ from xpcsjax.optimization.nlsq.config import (
     safe_int,
     safe_positive_int,
 )
-from xpcsjax.optimization.nlsq.robust_loss import host_cost, stamp_cost
+from xpcsjax.optimization.nlsq.robust_loss import data_cost, stamp_cost
 from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool
 
 # Module-level logger
@@ -3580,12 +3580,13 @@ class NLSQWrapper(NLSQAdapterBase):
         )
         chi_squared = float(np.sum(final_residuals**2))
         # Under a robust loss the combined vector must itself be a valid fit before success is
-        # published: complete, finite parameters, a finite full-data residual and objective.
+        # published: complete, finite parameters, a finite full-data residual, objective and
+        # chi-squared (data_cost's rules: a robust cost can stay finite where chi^2 overflows).
         combined_is_valid = loss == "linear" or bool(
-            np.all(np.isfinite(combined_solver))
-            and np.all(np.isfinite(combined_physical))
-            and np.all(np.isfinite(np.asarray(final_residuals)))
-            and np.isfinite(host_cost(np.asarray(final_residuals), loss))
+            np.all(np.isfinite(combined_physical))
+            and np.isfinite(
+                data_cost(combined_solver, None, lambda _p: np.asarray(final_residuals), loss)
+            )
         )
         n_data = len(phi_flat)
         # A fixed slot (lower == upper) is restored into the vector but was never

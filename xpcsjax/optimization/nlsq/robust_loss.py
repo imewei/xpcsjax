@@ -154,20 +154,25 @@ def solve_applies_loss(metadata: Any) -> bool:
 
 
 def retained_solve_metadata(
-    metadata: dict[str, Any], escape_tag: str | None, floor_reverted: bool
+    metadata: dict[str, Any],
+    escape_tag: str | None,
+    floor_reverted: bool,
+    candidate_markers: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Return the plain solve's ``metadata`` when its vector is the one returned, else ``None``.
+    """Return the metadata of the solve whose vector is the one returned.
 
-    A floor revert or an adopted escape candidate replaces it; an escape that kept the warm
-    start (``*_warmstart_kept``, ``cmaes_warmstart_auto_skip``) returns the solve's vector.
+    That is the plain solve's ``metadata``, unless a floor revert (``None``: x0 came from no
+    solve) or an adopted escape candidate replaced it; an adopted candidate brings its own
+    ``candidate_markers`` (``None`` when it carries none). An escape that kept the warm start
+    (``*_warmstart_kept``, ``cmaes_warmstart_auto_skip``) returns the solve's vector.
     """
     if escape_tag == "cmaes_warmstart_auto_skip":
         return metadata
+    if escape_tag is not None and not escape_tag.endswith("_warmstart_kept"):
+        return candidate_markers or None
     if floor_reverted:
         return None
-    if escape_tag is None or escape_tag.endswith("_warmstart_kept"):
-        return metadata
-    return None
+    return metadata
 
 
 def stamp_fit(
@@ -191,13 +196,23 @@ def stamp_fit(
     return result
 
 
-def stamp_cost(result: Any, residual: np.ndarray, loss: str, *, loss_aware: bool) -> None:
-    """Attach ``host_cost(residual, loss)`` (NaN for a non-finite residual) to ``result``.
+def stamp_cost(
+    result: Any,
+    residual: np.ndarray,
+    loss: str,
+    *,
+    loss_aware: bool,
+    native_cost: float | None = None,
+) -> None:
+    """Attach the configured ``loss`` cost of ``residual`` to ``result``, by ``data_cost``'s rules.
 
-    Nothing is attached when the producing solve was not ``loss_aware`` (unscored).
+    ``inf`` marks an ineligible fit: a non-finite residual, one whose sum of squares (the
+    published chi-squared) overflows, or a non-finite ``native_cost`` (the backend rejected the
+    solve). Nothing is attached when the producing solve was not ``loss_aware`` (unscored).
     """
     if loss_aware:
-        result.__dict__[COST_ATTR] = host_cost(np.asarray(residual, dtype=np.float64), loss)
+        r = np.asarray(residual, dtype=np.float64)
+        result.__dict__[COST_ATTR] = data_cost(np.zeros(0), native_cost, lambda _p: r, loss)
 
 
 def take_cost(result: Any) -> float | None:

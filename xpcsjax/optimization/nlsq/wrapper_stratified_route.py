@@ -742,7 +742,13 @@ def run_stratified_ls_route(
 
         rank_loss = getattr(wrapper, "_rank_loss", None)
         if rank_loss is not None:
-            stamp_cost(result, final_residuals, str(rank_loss), loss_aware=True)  # LS uses loss
+            stamp_cost(
+                result,
+                final_residuals,
+                str(rank_loss),
+                loss_aware=True,  # LS uses the loss
+                native_cost=None if info.get("native_solve_usable", True) else float("inf"),
+            )
         return result
 
     except MemoryError:

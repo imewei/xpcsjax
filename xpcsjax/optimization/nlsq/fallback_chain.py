@@ -619,8 +619,11 @@ def execute_optimization_with_fallback(
                         "escalating"
                     )
 
-            # Only the STREAMING tier ignores loss_name; its fit then ranks as unscored.
-            info["loss_aware"] = current_strategy != OptimizationStrategy.STREAMING
+            # Only the hybrid streaming backend ignores loss_name; its fit then ranks as unscored.
+            # STREAMING without it ran curve_fit_large with the loss (the backend decides).
+            info["loss_aware"] = not (
+                current_strategy == OptimizationStrategy.STREAMING and streaming_available
+            )
             if strategy_attempts:
                 recovery_actions.append(f"strategy_fallback_to_{current_strategy.value}")
                 log.info(
