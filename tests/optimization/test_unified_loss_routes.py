@@ -635,6 +635,36 @@ def test_sequential_explicit_f_scale_none_reads_as_unit_scale(loss):
     assert solved["parameters"][0] == pytest.approx(1.5, abs=1e-6)
 
 
+@pytest.mark.parametrize("fixed", [True, False], ids=["all_fixed", "free"])
+def test_sequential_linear_ignores_an_array_f_scale(fixed):
+    """Under ``linear`` an array ``f_scale`` is not read, as on main (it used to raise TypeError)."""
+    import jax.numpy as jnp
+
+    from xpcsjax.optimization.nlsq.strategies.sequential import optimize_per_angle_sequential
+
+    t = np.tile(np.linspace(0.0, 2.0, 20), 2)
+    phi = np.repeat([0.0, 45.0], 20)
+    g2 = 0.5 * np.exp(-5.0 * t) + 0.01 * np.cos(7.0 * t)
+
+    def residual(p, phi, t1, t2, g2, *extra):
+        return p[0] * jnp.exp(-p[1] * t1) - g2
+
+    start = np.array([0.4, 3.0])
+    bounds = (start, start) if fixed else (np.array([0.0, 0.0]), np.array([2.0, 20.0]))
+
+    def run(f_scale):
+        return optimize_per_angle_sequential(
+            phi, t, t, g2, residual, start, bounds, loss="linear", f_scale=f_scale
+        )
+
+    plain, array = run(None), run(np.array([2.0, 3.0]))
+    assert array.n_angles_failed == 0
+    np.testing.assert_array_equal(array.combined_parameters, plain.combined_parameters)
+    assert [r["cost"] for r in array.per_angle_results] == [
+        r["cost"] for r in plain.per_angle_results
+    ]
+
+
 @pytest.mark.parametrize("loss", ["linear", "soft_l1"])
 @pytest.mark.parametrize(
     "order", ["finite_incumbent", "nan_incumbent", "nan_challenger", "both_nan"]

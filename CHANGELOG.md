@@ -91,6 +91,7 @@ the rendered documentation.
   uses the `f_scale` the solver used. Fits through `fit_nlsq` are unchanged (`f_scale` 1).
 - Direct callers of `optimize_per_angle_sequential` / `optimize_single_angle` that pass
   `f_scale=None` (scipy's default sentinel) work again under every loss; `None` means 1.0.
+  Under `linear` an array `f_scale` is ignored again, as before, instead of raising TypeError.
 
 ## [0.1.9] - 2026-12-12
 

@@ -601,7 +601,7 @@ def optimize_single_angle(
             )
             success = bool(np.all(np.isfinite(residuals_at_fixed)))
             # The solver's objective 0.5 * f_scale**2 * rho(r**2 / f_scale**2), as below.
-            f_scale = _unit_f_scale(optimizer_kwargs)
+            f_scale = 1.0 if loss == "linear" else _unit_f_scale(optimizer_kwargs)
             cost = (
                 np.inf
                 if not success
@@ -689,7 +689,7 @@ def optimize_single_angle(
                 n_params = len(initial_params)
                 # A direct caller may pass ``f_scale`` to the solver: rho at that scale,
                 # f_scale**2 * rho(r**2 / f_scale**2) (the wrapper path leaves it at 1).
-                f_scale = _unit_f_scale(optimizer_kwargs)
+                f_scale = 1.0 if loss == "linear" else _unit_f_scale(optimizer_kwargs)
                 cost_final = (
                     float(residuals_final @ residuals_final)
                     if loss == "linear"
