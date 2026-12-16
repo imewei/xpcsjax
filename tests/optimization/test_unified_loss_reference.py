@@ -382,8 +382,11 @@ def _run_tc_wrapper(monkeypatch, loss, outliers, *, tier, chunked=False):
         return cfg, data
 
     monkeypatch.setattr(fixtures, "make_cfgmgr_and_data", make)
+    # A real chunked solve needs identifiable chunks: on the default fixture every chunk is rank
+    # deficient, all are dropped, and the fit returns its start (see ``routes.USABLE_CHUNKS``).
+    setup: dict[str, Any] = dict(routes.USABLE_CHUNKS) if chunked else {}
     with record_nlsq_calls() as calls:
-        run = routes._wrapper_route(monkeypatch, routes._tier(tier), loss, chunked=chunked)
+        run = routes._wrapper_route(monkeypatch, routes._tier(tier), loss, chunked=chunked, **setup)
     assert calls and {c["loss"] for c in calls} == {loss}
     assert {configured for _, configured in run.solves} == {loss}
     if tier == "LARGE":  # ``_wrapper_route`` asserted which branch the strategy resolved to
@@ -395,9 +398,14 @@ def _run_tc_wrapper(monkeypatch, loss, outliers, *, tier, chunked=False):
         assert (CHUNKED_GLS_KEY in result.nlsq_diagnostics) is bool(chunked)
         assert not chunked or len(calls) >= 2  # the loss reached each chunk
     out = _tc_public(result, calls, combined=bool(chunked))
-    # The wrapper solves [physics (14) | contrast, offset] (averaged mode); the public vector
+    # The wrapper solves [varying physics | contrast, offset] (averaged mode); the public vector
     # leads with the scaling. The mapping is checked against the solver's own final vector.
-    out.solver_parameters = np.concatenate([out.parameters[2:], out.parameters[:2]])
+    from xpcsjax.config.heterodyne_parameter_names import ALL_PARAM_NAMES
+
+    held = {name for _, name in setup.get("fixed", ())}
+    varying = [k for k, name in enumerate(ALL_PARAM_NAMES) if name not in held]
+    out.solver_parameters = np.concatenate([out.parameters[2:][varying], out.parameters[:2]])
+    assert out.solver_parameters.shape == np.shape(calls[-1]["x0"])
     if not chunked:
         np.testing.assert_allclose(out.solver_parameters, calls[-1]["result"]["x"], rtol=1e-6)
     return out
@@ -829,12 +837,9 @@ def _noise_yardstick(soft, linear):
     """``(|soft - linear|, sigma)`` per parameter, the yardstick being the linear fit's.
 
     A chunk-combined fit (``solver_parameters`` set, ``combined``) has no covariance, and the
-    in-memory fit's sigma is the wrong yardstick for it: its solution is one chunk's optimum (the
-    combination keeps no chunk when all chunk covariances are unusable) and the chunk optima of a
-    weakly constrained parameter scatter by far more than the in-memory sigma (measured: the
-    chunked-vs-in-memory ``linear`` gap is 165 sigma_inmem, soft_l1 vs linear on the chunked
-    route 17 sigma_inmem but at most 1.9 chunk standard deviations, per-chunk soft_l1 and linear
-    costs agreeing to 1e-4). Its yardstick is the standard deviation of the chunk optima of the
+    in-memory fit's sigma is the wrong yardstick for it: its solution is a precision-weighted
+    combination of one-angle chunk optima (``routes.USABLE_CHUNKS``), which scatter by far more
+    than the in-memory sigma. Its yardstick is the standard deviation of the chunk optima of the
     linear fit.
     """
     if linear.combined and linear.solver_parameters is not None:

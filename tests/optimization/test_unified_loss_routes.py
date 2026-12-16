@@ -1134,8 +1134,42 @@ def _decline_the_better_routes(monkeypatch, tiers):
     monkeypatch.setattr(ad.NLSQWrapper, "_build_tier_list", lambda _self, _strategy: list(tiers))
 
 
-def _wrapper_route(monkeypatch, tier, loss, *, mode="averaged", chunked=False, **nlsq_settings):
-    """A ``fit_nlsq`` two_component fit that ends in one wrapper tier; returns what ran there."""
+# The ``_wrapper_route`` fixture is rank 13 of 16 at its start, so every real LARGE chunk has an
+# unusable covariance: on this data D0 and D_offset trade off (reference and sample), the fraction
+# model identifies only f0*exp(-f1*f2), and within one angle phi0 trades off with v0. With these
+# four held at their generating values and one angle per chunk (110 rows), every chunk is full rank.
+# The fit starts D0 off its generating value (1e4): started at the generating values, the
+# combination of chunk optima is no better than its start and the joint floor returns the start.
+USABLE_CHUNKS: dict[str, object] = {
+    "fixed": (
+        ("reference", "D_offset_ref"),
+        ("sample", "D_offset_sample"),
+        ("fraction", "f2"),
+        ("angle", "phi0"),
+    ),
+    "chunk_size": 110,
+    "start": {("reference", "D0_ref"): 5e4, ("sample", "D0_sample"): 2e3},
+}
+
+
+def _wrapper_route(
+    monkeypatch,
+    tier,
+    loss,
+    *,
+    mode="averaged",
+    chunked=False,
+    fixed=(),
+    chunk_size=150,
+    start=None,
+    **nlsq_settings,
+):
+    """A ``fit_nlsq`` two_component fit that ends in one wrapper tier; returns what ran there.
+
+    ``fixed`` holds ``(group, name)`` physics parameters at their generating values, ``start``
+    maps ``(group, name)`` to a start value other than the generating one, and ``chunk_size``
+    is the row count of a forced real chunk (``chunked=True``). The data are unchanged.
+    """
     import copy
     import dataclasses
 
@@ -1148,6 +1182,10 @@ def _wrapper_route(monkeypatch, tier, loss, *, mode="averaged", chunked=False, *
     cfg, data = make_cfgmgr_and_data(n_phi=3, n_t=12)
     raw = copy.deepcopy(cfg.config)
     raw["optimization"]["nlsq"].update({"loss": loss, "per_angle_mode": mode, **nlsq_settings})
+    for group, name in fixed:  # held at the generating value the data were made with
+        raw.setdefault("parameters", {}).setdefault(group, {}).setdefault(name, {})["vary"] = False
+    for (group, name), value in (start or {}).items():
+        raw.setdefault("parameters", {}).setdefault(group, {}).setdefault(name, {})["value"] = value
     _decline_the_better_routes(monkeypatch, [tier])
 
     tiers: list = []
@@ -1169,7 +1207,7 @@ def _wrapper_route(monkeypatch, tier, loss, *, mode="averaged", chunked=False, *
         return dataclasses.replace(
             strategy,
             size_threshold=10,
-            chunked=dataclasses.replace(strategy.chunked, chunk_size=150),
+            chunked=dataclasses.replace(strategy.chunked, chunk_size=chunk_size),
         )
 
     def large(**kwargs):
@@ -1234,6 +1272,38 @@ def test_wrapper_large_tier_marks_a_linear_chunked_fit_too(monkeypatch):
 
     run = _wrapper_route(monkeypatch, _tier("LARGE"), "linear", chunked=True)
     assert run.result.nlsq_diagnostics[CHUNKED_GLS_KEY] is True
+
+
+def _public_is_the_start(run) -> bool:
+    """Whether the public averaged vector ``[contrast, offset | physics]`` is the solver's start."""
+    public = np.asarray(run.result.parameters)
+    start = np.asarray(run.large_kwargs[0]["p0"])
+    return start.size == public.size and np.allclose(
+        np.concatenate([public[2:], public[:2]]), start, rtol=0, atol=0
+    )
+
+
+def test_wrapper_large_tier_robust_fit_with_only_unusable_chunks_reverts_unmarked(monkeypatch):
+    """Every chunk dropped: the fit is ineligible, the floor returns x0, which no chunk produced."""
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
+
+    run = _wrapper_route(monkeypatch, _tier("LARGE"), "soft_l1", chunked=True)
+    assert _public_is_the_start(run)
+    assert CHUNKED_GLS_KEY not in run.result.nlsq_diagnostics
+    assert CHUNKED_GLS_NOTE not in run.result.recovery_actions
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
+def test_wrapper_large_tier_marks_a_fit_whose_chunks_are_usable(monkeypatch, loss, caplog):
+    """Identifiable chunks: the combination is the published fit, and it says so."""
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
+
+    with caplog.at_level(logging.WARNING):
+        run = _wrapper_route(monkeypatch, _tier("LARGE"), loss, chunked=True, **USABLE_CHUNKS)
+    assert "left out" not in caplog.text and "reverting to" not in caplog.text
+    assert not _public_is_the_start(run)
+    assert run.result.nlsq_diagnostics[CHUNKED_GLS_KEY] is True
+    assert CHUNKED_GLS_NOTE in run.result.recovery_actions
 
 
 @pytest.mark.parametrize("mode", ["averaged", "individual", "constant"])
