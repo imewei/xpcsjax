@@ -111,9 +111,10 @@ def test_direct_call_with_a_dense_seed_and_no_bounds_holds_a_configured_fixed_pa
 ):
     # Sequential only: a dense seed on the standard path does not converge even with explicit
     # bounds (rank-deficient Jacobian), so it says nothing about the omitted bounds.
-    # Pinned to ``linear``: the held alpha (-1.0, truth -1.2) leaves residuals of thousands of
-    # sigma, and the default ``soft_l1`` then does not reach ftol in 1000 iterations -- a
-    # convergence matter, not the held-parameter rule under test.
+    # Pinned to ``linear``: under the default ``soft_l1`` both per-angle sub-fits stop at the
+    # 1000-function-evaluation budget (status 0) and the call raises "0/2 angles converged"; with
+    # a 20000 budget they reach ftol at ~2500 evaluations. A convergence-budget matter, not the
+    # held-parameter rule under test (the omitted-bounds soft_l1 case is covered above).
     result = _direct_fit(
         "sequential", monkeypatch, held=False, omit_bounds=True, dense_seed=True, loss="linear"
     )

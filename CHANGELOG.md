@@ -66,6 +66,12 @@ the rendered documentation.
   - Under a non-linear loss, of two `two_component` fallback attempts in the same tier the one
     with the lower configured-loss cost is kept (a tie keeps the later one); `linear` still keeps
     the last attempt.
+  - Under a non-linear loss, a `two_component` fallback fit from the STREAMING tier (plain least
+    squares) ranks below every fallback fit that minimized the configured loss, across tiers and
+    among retries (STREAMING fits order among themselves by reduced chi-squared); `linear` keeps
+    the reduced chi-squared order.
+  - A homodyne stratified least-squares fit whose native solve was rejected is reported `failed`,
+    never `max_iter`.
   - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
     (`tests/optimization/test_unified_loss_reference.py`), including each sequential per-angle
     sub-fit on its own problem.

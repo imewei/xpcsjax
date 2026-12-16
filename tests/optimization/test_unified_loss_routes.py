@@ -363,6 +363,26 @@ def test_homodyne_stratified_non_finite_native_cost_is_a_failed_result(loss):
     assert info["success"] is False and "Non-finite native solve" in info["message"]
 
 
+@pytest.mark.parametrize("status", [0, 1])
+@pytest.mark.parametrize("loss", ["linear", *ROBUST_LOSSES])
+def test_homodyne_stratified_unusable_native_solve_is_published_as_failed(
+    monkeypatch, loss, status
+):
+    """An unusable solve keeps no nlsq status: the public builder cannot grade it ``max_iter``."""
+
+    def overflowed(result, call):
+        _overflowed_cost(result, call)
+        result["status"] = status  # 0: nlsq's "evaluation budget exhausted"
+
+    with _alter_native_results(overflowed):
+        result, _ = _route_fit(monkeypatch, "static_isotropic", loss)
+    if loss == "linear":  # linear ignores the native cost: graded as without the alteration
+        plain, _ = _route_fit(monkeypatch, "static_isotropic", loss)
+        assert result.convergence_status == plain.convergence_status
+    else:
+        assert result.convergence_status == "failed"
+
+
 def test_homodyne_stratified_linear_loss_ignores_the_native_cost_validation():
     _, _, plain = _direct("linear")
     with _alter_native_results(_overflowed_cost):
@@ -1483,6 +1503,33 @@ def test_the_best_complete_candidate_wins_whichever_tier_produced_it(monkeypatch
     script = [("LARGE", [_BEST]), ("STANDARD", [_POOR])]
     result = _scripted(monkeypatch, script, "soft_l1", poor=True)
     assert _free(result) == pytest.approx(_BEST) and result.metadata["strategy"] == "large"
+
+
+@pytest.mark.parametrize(
+    ("loss", "kept", "tier"), [("soft_l1", _POOR, "standard"), ("linear", _BEST, "streaming")]
+)
+def test_a_scored_poor_fit_outranks_a_streaming_one_under_a_robust_loss(
+    monkeypatch, loss, kept, tier
+):
+    # The STREAMING tier minimizes plain least squares: its fit is unscored and ranks below every
+    # scored fit (the lower robust cost of _BEST does not count). ``linear`` keeps chi^2 order.
+    script = [("STREAMING", [_BEST]), ("STANDARD", [_POOR])]
+    result = _scripted(monkeypatch, script, loss, poor=True)
+    assert _free(result) == pytest.approx(kept) and result.metadata["strategy"] == tier
+
+
+def _native(free, fun):
+    """A raw solver result at the free vector ``free`` whose own residual is ``fun``."""
+    fun = np.asarray(fun, dtype=np.float64)
+    return {"x": np.array(free), "pcov": np.eye(2), "fun": fun, "cost": 0.5 * float(fun @ fun)}
+
+
+def test_streaming_retries_rank_among_themselves_by_reduced_chi_squared(monkeypatch):
+    # Unscored (STREAMING) fits order by reduced chi^2, not by robust cost: _BEST has the lower
+    # data-only cost (0) but the larger chi^2 here, so the earlier _POOR attempt is kept.
+    script = [("STREAMING", [_native(_POOR, [0.1, 0.1]), _native(_BEST, [10.0, 10.0])])]
+    result = _scripted(monkeypatch, script, "soft_l1", max_retries=2, poor=True)
+    assert _free(result) == pytest.approx(_POOR) and result.metadata["strategy"] == "streaming"
 
 
 def test_without_a_data_only_residual_the_penalty_rows_decide_the_ranking(monkeypatch):

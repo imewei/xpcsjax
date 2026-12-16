@@ -1290,7 +1290,8 @@ def fit_with_stratified_least_squares(
     # R2a (status-grading parity): expose the SciPy/NLSQ termination code + reason
     # so the wrapper can grade a max_nfev-limited good-chi^2 solve as ``max_iter``
     # rather than a blanket ``failed`` (the heterodyne path already threads this).
-    status = result.get("status")
+    # An unusable native solve keeps no status, so it cannot be graded ``max_iter``.
+    status = result.get("status") if (_solve_usable or _lam_layer_outcome is not None) else None
     # When an execute_layers candidate replaced popt, the reported outcome must
     # describe the LAYER that produced it, not the stale baseline solve.
     if _lam_layer_outcome is not None:

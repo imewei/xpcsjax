@@ -36,6 +36,7 @@ _WATCHED = _STAMPS | {
     "_eligible",
     "_escape_keeps_candidate",
     "cost_tier",
+    "_cascade_key",
 }
 
 _N = "xpcsjax/optimization/nlsq/"
@@ -99,12 +100,15 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_HA, "_ineligible", "data_cost"): "params, native objective, data residual",
     (_HA, "NLSQAdapter._fit_free", "_ineligible"): "sets INELIGIBLE_KEY on the result",
     (_HA, "NLSQAdapter._fit_jax_free", "_ineligible"): "sets INELIGIBLE_KEY on the result",
-    (_HA, "NLSQWrapper._fit_free", "_candidate_cost"): "tier cascade keeps the lowest eligible "
-    "cost",
+    (_HA, "NLSQWrapper._fit_free", "_cascade_key"): "tier cascade (non-linear loss only): scored "
+    "eligible by cost, then unscored STREAMING by reduced chi^2, then ineligible",
     (_HA, "NLSQWrapper._try_tier", "data_cost"): "dropped chunks -> inf; flag set before branching",
     (_HA, "NLSQWrapper._try_tier", "_supersedes"): "an ineligible attempt never displaces an "
-    "eligible one; of two eligible ones the lower cost is kept",
-    (_HA, "_supersedes", "_candidate_cost"): "compares ranked tier costs",
+    "eligible one; of two eligible ones the better cascade key is kept",
+    (_HA, "_supersedes", "_cascade_key"): "same order as the tier cascade; a tie keeps the last",
+    (_HA, "_cascade_key", "_candidate_cost"): "the ranked data-only cost (inf = ineligible)",
+    (_HA, "_cascade_key", "cost_tier"): "a STREAMING solve (solve_applies_loss False) ranks as "
+    "unscored, between scored and ineligible",
     # --- two_component joint fits, floor and escapes ---
     (_HC, "_fit_joint_averaged_multi_phi", "flagged_ineligible"): "floor: a rejected solve "
     "reverts to x0",

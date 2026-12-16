@@ -43,6 +43,7 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_result_from_nlsq,
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
+from xpcsjax.optimization.nlsq.robust_loss import cost_tier, solve_applies_loss
 from xpcsjax.optimization.nlsq.robust_loss import data_cost as _data_cost
 from xpcsjax.utils.logging import get_logger
 
@@ -292,19 +293,34 @@ def _published(result: NLSQResult) -> NLSQResult:
     return result
 
 
+def _chi2_rank(result: NLSQResult) -> float:
+    """Reduced chi^2 of ``result``; ``None`` or non-finite ranks worst."""
+    chi2 = result.reduced_chi_squared
+    return chi2 if chi2 is not None and np.isfinite(chi2) else np.inf
+
+
+def _cascade_key(result: NLSQResult) -> tuple[int, float]:
+    """Rank key of a poor attempt under a non-linear loss (lower is better).
+
+    Scored eligible fits first, by data-only cost; then unscored ones (a STREAMING solve, which
+    minimized plain least squares), by reduced chi^2; then ineligible ones (cost ``inf``).
+    """
+    cost = _candidate_cost(result)
+    if math.isfinite(cost) and not solve_applies_loss(result.metadata):
+        return cost_tier(None), _chi2_rank(result)
+    return cost_tier(cost), cost
+
+
 def _supersedes(new: NLSQResult, kept: NLSQResult | None) -> bool:
     """Whether a later attempt of one tier replaces the poor result kept so far.
 
     The last attempt wins (always under ``linear``, which carries no rank cost). Under a
-    non-linear loss an ineligible attempt (no finite data-only cost) never displaces an eligible
-    one, and of two eligible attempts the lower data-only cost is kept (a tie keeps the last).
+    non-linear loss the attempt with the better :func:`_cascade_key` is kept (a tie keeps the
+    last): an ineligible attempt never displaces an eligible one.
     """
     if kept is None or _RANK_KEY not in new.metadata or _RANK_KEY not in kept.metadata:
         return True
-    new_cost, kept_cost = _candidate_cost(new), _candidate_cost(kept)
-    if not math.isfinite(kept_cost):
-        return True
-    return math.isfinite(new_cost) and new_cost <= kept_cost
+    return _cascade_key(new) <= _cascade_key(kept)
 
 
 def _native_cost(raw: Any) -> float | None:
@@ -1062,21 +1078,17 @@ class NLSQWrapper(NLSQAdapterBase):
                 if last_poor_result is None:
                     last_poor_result = result
                 elif loss != "linear":
-                    # The lower configured cost of the data-only residual; an ineligible
-                    # candidate (cost inf) never displaces an eligible one.
-                    if _candidate_cost(result) < _candidate_cost(last_poor_result):
+                    # The lower configured cost of the data-only residual; a STREAMING fit
+                    # (plain least squares) is unscored and ranks below every scored one, and
+                    # an ineligible candidate (cost inf) never displaces an eligible one.
+                    if _cascade_key(result) < _cascade_key(last_poor_result):
                         last_poor_result = result
-                else:
-                    # Keep whichever poor result has the lower reduced chi^2,
-                    # not merely the most recent tier's — None/non-finite
-                    # ranks worst so a real (if bad) fit is never displaced
-                    # by an unscored one.
-                    def _rank(r: NLSQResult) -> float:
-                        chi2 = r.reduced_chi_squared
-                        return chi2 if chi2 is not None and np.isfinite(chi2) else np.inf
-
-                    if _rank(result) < _rank(last_poor_result):
-                        last_poor_result = result
+                # Keep whichever poor result has the lower reduced chi^2,
+                # not merely the most recent tier's — None/non-finite
+                # ranks worst so a real (if bad) fit is never displaced
+                # by an unscored one.
+                elif _chi2_rank(result) < _chi2_rank(last_poor_result):
+                    last_poor_result = result
             # This tier exhausted all retries; try next
             last_exc = RuntimeError(f"Tier {tier.value} failed after {self._max_retries} retries")
             if not self._enable_recovery:
