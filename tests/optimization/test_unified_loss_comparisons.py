@@ -1170,6 +1170,14 @@ def test_flat_multistart_all_streaming_warns_once_and_keeps_better_on_chi2(
     assert compared and all(_SENTINEL_COST not in pair for pair in compared), compared
 
 
+def test_flat_individual_multistart_compares_on_chi2_against_a_streaming_default(
+    monkeypatch,
+) -> None:
+    out, compared = _flat_streaming_run(monkeypatch, "individual", {-1})  # the default fit only
+    assert all(r.data_cost is not None for r in out.all_results)
+    assert compared and all(_SENTINEL_COST not in pair for pair in compared), compared
+
+
 @pytest.mark.parametrize("side", ["warm", "candidate"])
 def test_multistart_escape_compares_on_chi2_when_either_side_is_unscored(
     monkeypatch, side: str
