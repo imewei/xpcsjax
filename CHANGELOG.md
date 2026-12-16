@@ -40,7 +40,11 @@ the rendered documentation.
     the `two_component` STREAMING tier (which now logs a warning), out-of-core,
     hybrid streaming and CMA-ES. In a multistart, a start fitted by one of the first three
     carries no configured-loss cost: it ranks below every start that does, and when no start
-    has one the winner is chosen by chi-squared with a warning.
+    has one the winner is chosen by chi-squared with a warning. The keep-better of a
+    `two_component` multistart escape against its warm start or default fit also compares
+    chi-squared when either side carries no cost. When every start fails under a non-linear
+    loss, a complete start is returned ahead of one that dropped chunks, and
+    `raise_on_total_failure=True` now also raises for a failed fit at zero-volume bounds.
   - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
     (`tests/optimization/test_unified_loss_reference.py`).
 

@@ -354,6 +354,7 @@ def _fit_joint_constant_multi_phi(
             config,
             {"c2": c2_data, "phi": phi_angles_np, "n_contributing_rows": n_valid},
             warm_success=bool(nlsq_result.success) and not floor_reverted,
+            warm_loss_aware=floor_reverted or solve_applies_loss(nlsq_result.metadata),
         )
     else:
         global_escape_tag = None

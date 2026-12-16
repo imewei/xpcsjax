@@ -1090,6 +1090,17 @@ def run_multistart_nlsq(
                     "result is available (raise_on_total_failure=True)."
                 )
             result = _failed(result, "no finite configured-loss cost")
+        elif (
+            not eligible
+            and config.raise_on_total_failure
+            and config.ranking_loss != "linear"
+            and not any(a.startswith(DROPPED_CHUNKS_NOTE) for a in result.recovery_actions)
+        ):
+            # as the ranking below: a failed start with no dropped-chunk note is a total failure
+            raise RuntimeError(
+                "The multi-start fit failed; no converged result is available "
+                "(raise_on_total_failure=True)."
+            )
 
         return MultiStartResult(
             best=result,
@@ -1213,8 +1224,9 @@ def run_multistart_nlsq(
         if len(failed) > 5:
             logger.error(f"  ... and {len(failed) - 5} more failures")
 
-        # A start that only dropped chunks is reported, not raised, and is returned
-        # ahead of a failed one so the result carries the flag.
+        # A start that only dropped chunks is reported, not raised. Under ``linear`` it is
+        # returned ahead of a failed one so the result carries the flag; under another loss
+        # every start is ranked, so a complete failed start outranks a dropped-chunk one.
         dropped = [
             r for r in results if any(a.startswith(DROPPED_CHUNKS_NOTE) for a in r.recovery_actions)
         ]
@@ -1225,7 +1237,10 @@ def run_multistart_nlsq(
             )
 
         best = (
-            min(dropped or results, key=lambda r: _rank_key(r, rank_loss))
+            min(
+                (dropped or results) if rank_loss == "linear" else results,
+                key=lambda r: _rank_key(r, rank_loss),
+            )
             if results
             else SingleStartResult(
                 start_idx=0,

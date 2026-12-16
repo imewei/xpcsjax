@@ -106,15 +106,20 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_HC, "_apply_joint_keep_better_floor._data_ssr", "data_cost"): "configured-loss cost of "
     "the data residual",
     (_HC, "_solve_residual_nlsq", "flagged_ineligible"): "returned apart from convergence (R8)",
-    (_HC, "_multistart_joint_candidate.single_fit_func", "data_cost"): "flagged start -> inf",
+    (_HC, "_multistart_joint_candidate.single_fit_func", "data_cost"): "flagged start -> inf; "
+    "a STREAMING-tier start is unscored (R6)",
     (_HC, "_fit_joint_multistart._ranked", "data_cost"): "per-start vectors already passed the "
-    "floor",
+    "floor; scored only when the start's solve stamped a cost",
+    (_HC, "_fit_joint_multistart.single_fit_func", "take_cost"): "provenance only: no stamped "
+    "cost (STREAMING tier) -> unscored start (R6)",
+    (_HC, "_fit_joint_multistart", "take_cost"): "default fit's provenance: an unscored side "
+    "puts best vs default on chi^2 (R6)",
     (_HC, "_fit_joint_multistart", "_escape_keeps_candidate"): "best start vs default; a failed "
     "best never displaces a converged default (R8)",
     (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "CMA-ES stays on SSR by "
     "design (design decision, not loss-aware yet)",
     (_HC, "_apply_global_escape", "data_cost"): "multistart candidate vs warm start; flagged "
-    "best -> no candidate",
+    "best -> no candidate; an unscored side -> chi^2 (R6)",
     (_HC, "_apply_global_escape", "_escape_keeps_candidate"): "keep-better on the configured "
     "cost (multistart) or SSR (CMA-ES)",
     (_N + "heterodyne_constant_mode.py", "_fit_joint_constant_multi_phi", "flagged_ineligible"): (
@@ -138,6 +143,23 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "native objective",
     (_SLS, "_polish_early_stop", "_native_solve_usable"): "a restart is kept only when usable "
     "(nlsq rejects non-finite trial residuals)",
+}
+
+
+# A direct ``data_cost`` call scores a vector by the configured loss. When that vector came from
+# a solve, the scoring function (or one enclosing it) must also read whether the solve minimized
+# the loss: ``solve_applies_loss``, ``take_cost`` or a ``*loss_aware*`` name. Sites that score
+# something other than a finished solve's vector are listed here with the reason.
+DATA_COST_WITHOUT_PROVENANCE: dict[tuple[str, str], str] = {
+    (_N + "fallback_chain.py", "execute_optimization_with_fallback"): "the chain's own no-recovery "
+    "tier; the chain then sets info['loss_aware'] for the stamp",
+    (_N + "recovery.py", "execute_with_recovery._ineligible"): "recovery attempts inside one "
+    "solve; the caller stamps the kept result",
+    (_HA, "_ineligible"): "the backend's own rejection flag, set before any ranking",
+    (_HA, "NLSQWrapper._try_tier"): "the backend's own tier cascade; the result carries its tier "
+    "in metadata['strategy']",
+    (_HC, "_apply_joint_keep_better_floor._data_ssr"): "solve vs its own start x0 inside one fit, "
+    "not a ranking of fits",
 }
 
 
@@ -191,3 +213,57 @@ def test_every_cost_and_ranking_site_is_reviewed() -> None:
 def test_every_stamp_says_whether_its_solve_was_loss_aware() -> None:
     _, implicit = _call_sites()
     assert not implicit, "stamp_fit/stamp_cost without loss_aware=:\n" + "\n".join(implicit)
+
+
+def _names_in(node: ast.AST) -> set[str]:
+    """Every identifier ``node`` mentions: names, attributes, keywords and arguments."""
+    names: set[str] = set()
+    for sub in ast.walk(node):
+        for attr in ("id", "attr", "arg"):
+            value = getattr(sub, attr, None)
+            if isinstance(value, str):
+                names.add(value)
+    return names
+
+
+def _functions(rel: str) -> dict[str, ast.AST]:
+    """Map each function or class qualname in ``rel`` to its node."""
+    tree = ast.parse((_ROOT / rel).read_text(encoding="utf-8"))
+    out: dict[str, ast.AST] = {}
+    stack: list[tuple[ast.AST, str]] = [(tree, "")]
+    while stack:
+        node, scope = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{scope}.{child.name}" if scope else child.name
+                out[name] = child
+                stack.append((child, name))
+            else:
+                stack.append((child, scope))
+    return out
+
+
+def test_every_direct_data_cost_reads_whether_its_solve_was_loss_aware() -> None:
+    sites, _ = _call_sites()
+    missing: list[str] = []
+    for rel, scope, helper in sorted(sites):
+        if helper != "data_cost" or (rel, scope) in DATA_COST_WITHOUT_PROVENANCE:
+            continue
+        funcs = _functions(rel)
+        parts = scope.split(".")
+        enclosing = [".".join(parts[: i + 1]) for i in range(len(parts))]
+        names = set().union(*(_names_in(funcs[q]) for q in enclosing if q in funcs))
+        if not (
+            {"solve_applies_loss", "take_cost"} & names or any("loss_aware" in n for n in names)
+        ):
+            missing.append(f"{rel} {scope}")
+    stale = sorted(
+        f"{r} {s}" for r, s in DATA_COST_WITHOUT_PROVENANCE if (r, s, "data_cost") not in sites
+    )
+    assert not missing, (
+        "data_cost scores a solve's vector without reading whether that solve minimized the "
+        "loss (R6):\n" + "\n".join(missing)
+    )
+    assert not stale, (
+        "DATA_COST_WITHOUT_PROVENANCE lists sites that no longer exist:\n" + "\n".join(stale)
+    )

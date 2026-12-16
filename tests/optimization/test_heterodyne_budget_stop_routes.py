@@ -179,7 +179,7 @@ def test_escape_that_keeps_the_budget_candidate_stays_max_iter(mode, kind, monke
 
     # The global search finds nothing better, so the warm-start budget candidate is kept.
     monkeypatch.setattr(core, "_cmaes_joint_candidate", lambda *a, **k: (None, False))
-    monkeypatch.setattr(core, "_multistart_joint_candidate", lambda *a, **k: (None, False))
+    monkeypatch.setattr(core, "_multistart_joint_candidate", lambda *a, **k: (None, False, True))
     model, c2, phi, cfg = _case(mode, n_t=12)
     cfg.enable_cmaes = kind == "cmaes"
     cfg.multistart = kind == "multistart"

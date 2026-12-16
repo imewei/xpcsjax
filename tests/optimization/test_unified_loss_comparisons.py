@@ -7,7 +7,9 @@ must be ``B``; under ``linear`` it stays ``A``.
 
 from __future__ import annotations
 
+import copy
 import math
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -538,7 +540,9 @@ def test_multistart_escape_keep_better_uses_the_configured_cost(
     from xpcsjax.optimization.nlsq import heterodyne_core as hc
 
     monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
-    monkeypatch.setattr(hc, "_multistart_joint_candidate", lambda *a, **k: (np.array([1.0]), True))
+    monkeypatch.setattr(
+        hc, "_multistart_joint_candidate", lambda *a, **k: (np.array([1.0]), True, True)
+    )
     cfg = _escape_cfg(loss)
     fn = _table_fn({0.0: R_A, 1.0: R_B})
     _, got, _ = hc._apply_global_escape(
@@ -878,6 +882,92 @@ def test_ranker_puts_non_finite_params_and_dropped_chunks_last() -> None:
         assert np.all(np.isfinite(best.final_params)) and not best.recovery_actions, case
 
 
+def _ms_cfg(loss: str, n_starts: int = 2, raise_on_total_failure: bool = False) -> MultiStartConfig:
+    return MultiStartConfig(
+        enable=True,
+        n_starts=n_starts,
+        seed=0,
+        n_workers=1,
+        use_screening=False,
+        enable_progress_bar=False,
+        verbose=0,
+        ranking_loss=loss,
+        sampling_strategy="random",
+        raise_on_total_failure=raise_on_total_failure,
+    )
+
+
+@pytest.mark.parametrize(("loss", "dropped_wins"), [("soft_l1", False), ("linear", True)])
+def test_all_failed_ranking_never_lets_a_dropped_chunk_start_displace_a_complete_one(
+    loss: str, dropped_wins: bool
+) -> None:
+    from xpcsjax.optimization.nlsq.multistart import DROPPED_CHUNKS_NOTE
+
+    calls: list[int] = []
+
+    def fit(_d, x):
+        partial = bool(calls)  # start 1 is complete, start 2 dropped chunks
+        calls.append(1)
+        return SingleStartResult(
+            start_idx=0,
+            initial_params=np.asarray(x),
+            final_params=np.asarray(x),
+            chi_squared=5.0 if partial else 1.0,
+            success=False,
+            recovery_actions=[f"{DROPPED_CHUNKS_NOTE}: chunk 3"] if partial else [],
+            data_cost=2.0 if partial else 0.5,
+        )
+
+    best = run_multistart_nlsq(
+        data={"c2_exp": np.zeros((1, 4))},
+        bounds=np.array([[0.0, 1.0], [0.0, 1.0]]),
+        config=_ms_cfg(loss),
+        single_fit_func=fit,
+    ).best
+    # linear keeps the legacy order: the dropped start is returned so the flag is carried
+    assert bool(best.recovery_actions) is dropped_wins
+    assert not best.success
+
+
+@pytest.mark.parametrize(
+    ("loss", "dropped", "raise_on_total_failure", "raises"),
+    [
+        ("soft_l1", False, True, True),
+        ("linear", False, True, False),
+        ("soft_l1", True, True, False),
+        ("soft_l1", False, False, False),
+    ],
+)
+def test_zero_volume_shortcut_raises_on_a_failed_start_when_asked(
+    loss: str, dropped: bool, raise_on_total_failure: bool, raises: bool
+) -> None:
+    from xpcsjax.optimization.nlsq.multistart import DROPPED_CHUNKS_NOTE
+
+    def fit(_d, x):
+        return SingleStartResult(
+            start_idx=0,
+            initial_params=np.asarray(x),
+            final_params=np.asarray(x),
+            chi_squared=1.0,
+            success=False,
+            recovery_actions=[f"{DROPPED_CHUNKS_NOTE}: chunk 3"] if dropped else [],
+            data_cost=1.0,
+        )
+
+    run = lambda: run_multistart_nlsq(  # noqa: E731
+        data={"c2_exp": np.zeros((1, 4))},
+        bounds=np.array([[0.5, 0.5], [0.5, 0.5]]),
+        config=_ms_cfg(loss, raise_on_total_failure=raise_on_total_failure),
+        single_fit_func=fit,
+    )
+    if raises:
+        with pytest.raises(RuntimeError, match="raise_on_total_failure"):
+            run()
+    else:
+        out = run()
+        assert out.strategy_used == "single_start_fallback" and not out.best.success
+
+
 def test_hybrid_streaming_multistart_starts_stay_unscored(monkeypatch, caplog) -> None:
     """Hybrid streaming does not solve the configured loss yet (stage 2): its starts are unscored."""
     import logging
@@ -992,6 +1082,125 @@ def test_all_streaming_tier_starts_warn_that_the_ranking_is_not_loss_aware(
     assert any("not loss-aware" in m and "soft_l1" in m for m in caplog.messages)
 
 
+_SENTINEL_COST = 12345.0
+
+
+def _flat_streaming_run(monkeypatch, mode: str, streaming_starts: set[int] | None):
+    """Flat two_component multistart on real fits; ``streaming_starts`` (1-based) are labelled as
+    the STREAMING tier's, which ignores the loss. ``None`` labels every solve, the plain solve and
+    the default fit included. Every start counts as converged, so the ranking is what is seen.
+
+    ``_loss_data_cost`` returns a constant, so a keep-better that compares on the configured cost
+    is visible in the recorded ``_escape_keeps_candidate`` arguments.
+    """
+    from dataclasses import replace
+
+    from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    start = {"k": 0}
+
+    def tag(metadata):
+        if streaming_starts is None or start["k"] in streaming_starts:
+            metadata["strategy"] = "streaming"
+
+    _tag_backend_results(monkeypatch, tag)
+    seen: list = []
+    real_run = hc.run_multistart_nlsq
+
+    def spy(*a, **k):
+        fit = k["single_fit_func"]
+
+        def counting(data, x):
+            start["k"] += 1
+            return replace(fit(data, x), success=True)
+
+        k["single_fit_func"] = counting
+        seen.append(real_run(*a, **k))
+        start["k"] = -1  # the default fit after the run is not a start
+        return seen[-1]
+
+    monkeypatch.setattr(hc, "run_multistart_nlsq", spy)
+    compared: list[tuple[float, float]] = []
+    real_keep = hc._escape_keeps_candidate
+
+    def keep(*a, **k):
+        # the escapes' keep-better only; the floor inside each solve compares solve vs its x0
+        if sys._getframe(1).f_code.co_name in ("_fit_joint_multistart", "_apply_global_escape"):
+            compared.append((*a, *k.values()))
+        return real_keep(*a, **k)
+
+    monkeypatch.setattr(hc, "_escape_keeps_candidate", keep)
+    monkeypatch.setattr(hc, "_loss_data_cost", lambda *a, **k: _SENTINEL_COST)
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=12)
+    cfg = NLSQConfig.from_dict(
+        {
+            "analysis_mode": "two_component",
+            "per_angle_mode": mode,
+            "multistart": True,
+            "multistart_n": 2,
+        }
+    )
+    cfg.loss = "soft_l1"
+    hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    return seen[-1], compared
+
+
+@pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
+def test_flat_multistart_streaming_tier_start_is_unscored_and_ranks_below_a_scored_one(
+    monkeypatch, mode
+) -> None:
+    out, _ = _flat_streaming_run(monkeypatch, mode, {1})
+    costs = [r.data_cost for r in out.all_results]
+    assert costs[0] is None and all(c is not None for c in costs[1:]), costs
+    assert out.best.data_cost is not None  # a scored start wins
+
+
+@pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
+def test_flat_multistart_all_streaming_warns_once_and_keeps_better_on_chi2(
+    monkeypatch, caplog, mode
+) -> None:
+    with caplog.at_level("WARNING"):
+        out, compared = _flat_streaming_run(monkeypatch, mode, None)
+    assert all(r.data_cost is None for r in out.all_results)
+    warned = [m for m in caplog.messages if "not loss-aware" in m and "soft_l1" in m]
+    assert len(warned) == 1, warned
+    # the unscored winner and the plain solve / default fit compare on chi^2, not the loss cost
+    assert compared and all(_SENTINEL_COST not in pair for pair in compared), compared
+
+
+@pytest.mark.parametrize("side", ["warm", "candidate"])
+def test_multistart_escape_compares_on_chi2_when_either_side_is_unscored(
+    monkeypatch, side: str
+) -> None:
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
+    scored_candidate = side != "candidate"
+    monkeypatch.setattr(
+        hc,
+        "_multistart_joint_candidate",
+        lambda *a, **k: (np.array([1.0]), True, scored_candidate),
+    )
+    cfg = _escape_cfg("soft_l1")
+    fn = _table_fn({0.0: R_A, 1.0: R_B})
+    _, got, _ = hc._apply_global_escape(
+        "multistart",
+        fn,
+        np.array([0.0]),
+        np.array([-1.0]),
+        np.array([2.0]),
+        cfg,
+        ["p"],
+        cfg,
+        {},
+        warm_loss_aware=side != "warm",
+    )
+    # R_B wins on soft_l1 (see the scored case above); on chi^2 the warm start R_A is kept
+    assert got == "multistart_warmstart_kept"
+
+
 @pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
 def test_a_rejected_multistart_challenger_keeps_the_chunked_marker_of_the_retained_fit(
     monkeypatch, mode
@@ -1004,7 +1213,7 @@ def test_a_rejected_multistart_challenger_keeps_the_chunked_marker_of_the_retain
     _tag_backend_results(monkeypatch, lambda metadata: metadata.update({CHUNKED_GLS_KEY: True}))
     # The challenger always loses: no candidate (averaged/constant), a non-finite best start
     # (individual), so the warm or default fit supplies the returned parameters.
-    monkeypatch.setattr(hc, "_multistart_joint_candidate", lambda *a, **k: (None, False))
+    monkeypatch.setattr(hc, "_multistart_joint_candidate", lambda *a, **k: (None, False, True))
     real_run = hc.run_multistart_nlsq
 
     def losing(*a, **k):
@@ -1141,7 +1350,9 @@ def test_multistart_escape_never_adopts_a_failed_winner_over_the_warm_start(monk
     ]
     for converged, warm_ok, tag in cases:
         monkeypatch.setattr(
-            hc, "_multistart_joint_candidate", lambda *a, _c=converged, **k: (np.array([1.0]), _c)
+            hc,
+            "_multistart_joint_candidate",
+            lambda *a, _c=converged, **k: (np.array([1.0]), _c, True),
         )
         _, got, _ = hc._apply_global_escape(
             "multistart",
@@ -1199,7 +1410,9 @@ def test_flat_multistart_failed_best_never_displaces_the_converged_default(
 
     def default_fit(*a, **k):
         status = "converged" if default_ok else "failed"
-        return replace(real_default(*a, **k), convergence_status=status)
+        out = copy.copy(real_default(*a, **k))  # a copy keeps the stamped cost (R6 provenance)
+        out.convergence_status = status
+        return out
 
     monkeypatch.setattr(hc, "_fit_joint_multi_phi", default_fit)
     result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
