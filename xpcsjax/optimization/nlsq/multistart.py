@@ -27,6 +27,7 @@ from scipy.stats import qmc
 
 from xpcsjax.config.instrument_settings import InstrumentSettingsError
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
+from xpcsjax.optimization.nlsq.chunked_gls import marker_notes
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
@@ -454,7 +455,8 @@ class MultiStartResult:
             iterations=best.n_iterations,
             execution_time=self.total_wall_time,
             device_info={"type": "cpu", "multistart": True},
-            recovery_actions=dropped,
+            # the winner's combined-fit notes ride along with its markers (metadata only)
+            recovery_actions=[*dropped, *marker_notes(best.approximation_markers)],
             quality_flag=quality_flag,
             nlsq_diagnostics=multistart_diagnostics,
         )

@@ -85,6 +85,35 @@ def flag_chunked_gls(info: dict[str, Any], strategy: Auto, n_points: int) -> Non
         info[CHUNKED_GLS_KEY] = True
 
 
+_MARKER_NOTES = {
+    CHUNKED_GLS_KEY: CHUNKED_GLS_NOTE,
+    SEQUENTIAL_COMBINATION_KEY: SEQUENTIAL_COMBINATION_NOTE,
+}
+
+
+def approximation_markers(fit: Any) -> dict[str, bool]:
+    """Return the combined-fit markers ``fit`` carries, as ``{key: True}``.
+
+    ``fit`` is a public result (``nlsq_diagnostics``), a solver result (``metadata``) or a
+    metadata dict; a marker can also travel only as its note in ``recovery_actions`` (the
+    homodyne wrapper puts the chunked-GLS notice there).
+    """
+    tables: list[Any] = [fit] if isinstance(fit, dict) else []
+    tables += [getattr(fit, name, None) for name in ("nlsq_diagnostics", "metadata")]
+    notes = [str(a) for a in getattr(fit, "recovery_actions", None) or []]
+    return {
+        key: True
+        for key in _MARKER_NOTES
+        if any(isinstance(t, dict) and t.get(key) for t in tables)
+        or any(a.startswith(f"{key}:") for a in notes)
+    }
+
+
+def marker_notes(markers: dict[str, Any]) -> list[str]:
+    """Return the recovery note of each marker set in ``markers``."""
+    return [note for key, note in _MARKER_NOTES.items() if markers.get(key)]
+
+
 def surface_chunked_gls_diagnostics(info: Any, diagnostics: dict[str, Any]) -> list[str]:
     """Flag ``diagnostics`` and return the recovery actions for a fit that is flagged in ``info``.
 

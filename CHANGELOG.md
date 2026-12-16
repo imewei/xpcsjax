@@ -35,7 +35,17 @@ the rendered documentation.
     (linear loss included), also when a global escape keeps that fit. Multistart results carry the combined-fit markers
     (`chunked_gls_approximation`, `sequential_combination_approximation`) found in the selected
     start's `nlsq_diagnostics`. On homodyne fits the chunked-GLS note is listed in
-    `recovery_actions`, not in `nlsq_diagnostics`.
+    `recovery_actions`, not in `nlsq_diagnostics`. The multistart result now also carries the
+    selected start's marker and its `recovery_actions` note when the start reported it only as
+    a note (homodyne) or when a `two_component` multistart escape adopts that start. Metadata
+    only: no fitted number moves, and under `loss: linear` results change only by the marker and
+    note appearing.
+  - A fit whose chi-squared overflows (a robust cost can stay finite where the plain sum of
+    squares does not) is ineligible: it ranks last in a multistart and the sequential per-angle
+    route reports it as `failed`, not `converged`. A stratified least-squares fit whose native
+    solve was rejected ranks last too, unless an accepted layer 2/3 candidate replaced it. With
+    the `two_component` STREAMING tier requested but the streaming backend unavailable, the fit
+    ran with the configured loss and is now ranked by it.
   - Still plain least squares, whatever the configured loss (loss-aware in a follow-up):
     the `two_component` STREAMING tier (which now logs a warning), out-of-core,
     hybrid streaming and CMA-ES. In a multistart, a start fitted by one of the first three

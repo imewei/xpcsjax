@@ -340,6 +340,7 @@ def _fit_joint_constant_multi_phi(
 
     # Zero-weight pixels keep a (always-zero) residual row but are not observations.
     n_valid = n_contributing_rows(weights_batch)
+    escape_markers: dict[str, Any] = {}  # an adopted escape candidate's combined-fit markers
     if global_escape_kind is not None:
         from xpcsjax.optimization.nlsq.heterodyne_core import _apply_global_escape
 
@@ -355,6 +356,7 @@ def _fit_joint_constant_multi_phi(
             {"c2": c2_data, "phi": phi_angles_np, "n_contributing_rows": n_valid},
             warm_success=bool(nlsq_result.success) and not floor_reverted,
             warm_loss_aware=floor_reverted or solve_applies_loss(nlsq_result.metadata),
+            candidate_markers=escape_markers,
         )
     else:
         global_escape_tag = None
@@ -544,7 +546,7 @@ def _fit_joint_constant_multi_phi(
     # supplied the returned parameters (also when an escape kept it; not after a floor revert or
     # an adopted escape candidate).
     solve_metadata = retained_solve_metadata(
-        nlsq_result.metadata, global_escape_tag, floor_reverted
+        nlsq_result.metadata, global_escape_tag, floor_reverted, escape_markers
     )
     recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
 

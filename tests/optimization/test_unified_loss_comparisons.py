@@ -311,6 +311,7 @@ def test_homodyne_fit_supplies_no_cost_under_linear() -> None:
 def _stub_wrapper_fit(monkeypatch, residuals_in_order, supply_cost=True):
     """Replace ``NLSQWrapper.fit``: call i returns the start of ``residuals_in_order[i % n]``."""
     from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_NOTE
     from xpcsjax.optimization.nlsq.results import OptimizationResult
     from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
 
@@ -331,7 +332,8 @@ def _stub_wrapper_fit(monkeypatch, residuals_in_order, supply_cost=True):
             iterations=1,
             execution_time=0.0,
             device_info={},
-            nlsq_diagnostics={"chunked_gls_approximation": True},
+            # where the real wrapper puts the chunked-GLS notice (wrapper.py surface_chunked_gls)
+            recovery_actions=[CHUNKED_GLS_NOTE],
         )
         if rank_cost and supply_cost:
             stamp_cost(res, residual, "soft_l1", loss_aware=True)
@@ -356,6 +358,142 @@ def test_public_homodyne_multistart_winner_follows_the_configured_cost(
     # the winner's combined-fit marker reaches the public result
     assert result.nlsq_diagnostics["chunked_gls_approximation"] is True
     assert COST_ATTR not in result.__dict__
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
+def test_public_homodyne_multistart_winner_keeps_the_chunked_gls_note(monkeypatch, loss) -> None:
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_NOTE
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+
+    base, cm = _homodyne_cm(loss, multi_start=True)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    _stub_wrapper_fit(monkeypatch, [(100.0, R_A), (200.0, R_B)])
+    result = fit_nlsq_jax(data, cm, use_adapter=False)
+    # metadata only: the winner's chunked-GLS note survives the multistart converter
+    assert CHUNKED_GLS_NOTE in result.recovery_actions
+
+
+def _all_failed_overflow_run(monkeypatch):
+    """Homodyne multistart, cauchy: every start failed; one residual overflows its chi^2."""
+    from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+    from xpcsjax.optimization.nlsq.results import OptimizationResult
+    from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
+
+    overflowed = np.r_[np.full(99, 0.1), 1e155]
+    usable = np.full(100, 100.0)
+    # the robust score alone prefers the overflowed start
+    assert host_cost(overflowed, "cauchy") < host_cost(usable, "cauchy")
+    calls = {"n": 0}
+
+    def fake_fit(self, *args, rank_cost=False, **kwargs):
+        tag, residual = [(100.0, overflowed), (200.0, usable)][calls["n"] % 2]
+        calls["n"] += 1
+        params = np.full(9, 1.0)
+        params[0] = tag
+        with np.errstate(over="ignore"):
+            chi2 = float(np.sum(residual**2))
+        res = OptimizationResult(
+            parameters=params,
+            uncertainties=np.full(9, 0.1),
+            covariance=np.eye(9),
+            chi_squared=chi2,
+            reduced_chi_squared=chi2 / 91,
+            convergence_status="failed",
+            iterations=1,
+            execution_time=0.0,
+            device_info={},
+            quality_flag="poor",
+        )
+        if rank_cost:
+            stamp_cost(res, residual, "cauchy", loss_aware=True)
+        return res
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "fit", fake_fit)
+    base, cm = _homodyne_cm("cauchy", multi_start=True)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    return fit_nlsq_jax(data, cm, use_adapter=False)
+
+
+def test_all_failed_multistart_never_publishes_an_overflowed_chi2_winner(monkeypatch) -> None:
+    result = _all_failed_overflow_run(monkeypatch)
+    assert result.success is False
+    assert result.parameters[0] == 200.0  # the usable failed start
+    assert math.isfinite(result.chi_squared)
+
+
+def test_stamp_cost_applies_the_data_cost_eligibility_rules() -> None:
+    from xpcsjax.optimization.nlsq.robust_loss import data_cost, stamp_cost, take_cost
+
+    def stamped(residual, loss, **kw):
+        res = SimpleNamespace()
+        stamp_cost(res, residual, loss, loss_aware=True, **kw)
+        return take_cost(res)
+
+    overflowed = np.r_[np.full(99, 0.1), 1e155]
+    assert math.isinf(stamped(overflowed, "cauchy"))  # chi^2 overflows: ineligible
+    assert math.isinf(stamped(R_B, "soft_l1", native_cost=math.inf))  # the backend rejected it
+    assert math.isinf(stamped(R_BAD, "soft_l1"))
+    assert stamped(R_B, "soft_l1") == data_cost(np.zeros(1), None, lambda _p: R_B, "soft_l1")
+
+
+def test_stratified_route_stamps_an_ineligible_cost_on_a_rejected_native_solve(
+    monkeypatch,
+) -> None:
+    from tests.optimization.test_unified_loss_routes import (
+        _alter_native_results,
+        _overflowed_cost,
+    )
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+    from xpcsjax.optimization.nlsq.robust_loss import take_cost
+
+    base, cm, wrapper = _stratified_cm("cauchy")
+    monkeypatch.setattr(wrapper, "STRATIFIED_LS_MIN_POINTS", 1)
+    data = base._synthetic_data("static_isotropic", n_t=10, n_phi=3)
+    with _alter_native_results(_overflowed_cost):
+        result = fit_nlsq_jax(data, cm, use_adapter=False, _rank_cost=True)
+    assert result.device_info["sigma_basis"] == "data"  # the stratified-LS route ran
+    assert math.isinf(take_cost(result))
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_fallback_chain_streaming_label_follows_the_backend_that_ran(available: bool) -> None:
+    import logging
+    import time
+
+    from xpcsjax.optimization.nlsq.fallback_chain import (
+        OptimizationStrategy,
+        execute_optimization_with_fallback,
+    )
+
+    p0 = np.array([1.0, 2.0])
+
+    def recovery(**_k):  # the chunked/large backend: it minimizes the loss
+        return p0 + 0.5, np.eye(2), {}, [], "converged"
+
+    def hybrid(**_k):  # the hybrid streaming backend: plain least squares
+        return p0 + 0.5, np.eye(2), {"success": True}
+
+    _, _, info, _, _ = execute_optimization_with_fallback(
+        strategy=OptimizationStrategy.STREAMING,
+        wrapped_residual_fn=lambda p, x: np.zeros_like(x),
+        xdata=np.arange(5.0),
+        ydata=np.zeros(5),
+        validated_params=p0,
+        nlsq_bounds=None,
+        loss_name="soft_l1",
+        x_scale_value=1.0,
+        config=SimpleNamespace(hybrid_normalize=True),
+        start_time=time.time(),
+        log=logging.getLogger("test_fallback"),
+        enable_recovery=True,
+        execute_with_recovery_fn=recovery,
+        fit_with_hybrid_streaming_fn=hybrid,
+        streaming_available=available,
+        curve_fit_fn=None,
+        curve_fit_large_fn=None,
+    )
+    assert info["loss_aware"] is (not available)
 
 
 def test_public_homodyne_multistart_on_an_unscored_route_keeps_the_chi2_winner(
@@ -437,8 +575,8 @@ def test_stratified_ls_multistart_winner_is_chosen_by_the_route_cost(monkeypatch
     monkeypatch.setattr(wrapper, "STRATIFIED_LS_MIN_POINTS", 1)
 
     # The route's cost is what ranks: stamp a cost that orders the starts opposite to chi^2.
-    def reversed_cost(result, residual, loss, *, loss_aware):
-        stamp_cost(result, residual, loss, loss_aware=loss_aware)
+    def reversed_cost(result, residual, loss, *, loss_aware, **kwargs):
+        stamp_cost(result, residual, loss, loss_aware=loss_aware, **kwargs)
         result.__dict__["_candidate_cost"] = 1.0 / (1.0 + float(np.sum(np.square(residual))))
 
     monkeypatch.setattr(wrapper_stratified_route, "stamp_cost", reversed_cost)
@@ -1085,13 +1223,23 @@ def test_all_streaming_tier_starts_warn_that_the_ranking_is_not_loss_aware(
 _SENTINEL_COST = 12345.0
 
 
-def _flat_streaming_run(monkeypatch, mode: str, streaming_starts: set[int] | None):
+def _flat_streaming_run(
+    monkeypatch,
+    mode: str,
+    streaming_starts: set[int] | None,
+    *,
+    label: tuple[str, object] = ("strategy", "streaming"),
+    adopt: bool = False,
+    public: list | None = None,
+):
     """Flat two_component multistart on real fits; ``streaming_starts`` (1-based) are labelled as
     the STREAMING tier's, which ignores the loss. ``None`` labels every solve, the plain solve and
     the default fit included. Every start counts as converged, so the ranking is what is seen.
 
     ``_loss_data_cost`` returns a constant, so a keep-better that compares on the configured cost
-    is visible in the recorded ``_escape_keeps_candidate`` arguments.
+    is visible in the recorded ``_escape_keeps_candidate`` arguments. ``label`` is the metadata
+    entry set on a labelled solve; ``adopt`` makes the escape keep the multistart winner;
+    ``public`` receives the public result.
     """
     from dataclasses import replace
 
@@ -1103,7 +1251,7 @@ def _flat_streaming_run(monkeypatch, mode: str, streaming_starts: set[int] | Non
 
     def tag(metadata):
         if streaming_starts is None or start["k"] in streaming_starts:
-            metadata["strategy"] = "streaming"
+            metadata[label[0]] = label[1]
 
     _tag_backend_results(monkeypatch, tag)
     seen: list = []
@@ -1129,6 +1277,8 @@ def _flat_streaming_run(monkeypatch, mode: str, streaming_starts: set[int] | Non
         # the escapes' keep-better only; the floor inside each solve compares solve vs its x0
         if sys._getframe(1).f_code.co_name in ("_fit_joint_multistart", "_apply_global_escape"):
             compared.append((*a, *k.values()))
+            if adopt:
+                return True
         return real_keep(*a, **k)
 
     monkeypatch.setattr(hc, "_escape_keeps_candidate", keep)
@@ -1143,8 +1293,26 @@ def _flat_streaming_run(monkeypatch, mode: str, streaming_starts: set[int] | Non
         }
     )
     cfg.loss = "soft_l1"
-    hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    result = hc.fit_nlsq_multi_phi(model, c2, phi, cfg, weights=None)
+    if public is not None:
+        public.append(result)
     return seen[-1], compared
+
+
+@pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
+def test_an_adopted_flat_multistart_winner_keeps_its_chunked_gls_marker(monkeypatch, mode) -> None:
+    from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, CHUNKED_GLS_NOTE
+
+    public: list = []
+    # every start's solve was chunked; the plain solve and the default fit were not
+    out, _ = _flat_streaming_run(
+        monkeypatch, mode, {1, 2}, label=(CHUNKED_GLS_KEY, True), adopt=True, public=public
+    )
+    (result,) = public
+    assert result.nlsq_diagnostics["global_escape"] == "multistart"
+    assert out.best.approximation_markers.get(CHUNKED_GLS_KEY) is True
+    assert result.nlsq_diagnostics.get(CHUNKED_GLS_KEY) is True
+    assert CHUNKED_GLS_NOTE in result.recovery_actions
 
 
 @pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])

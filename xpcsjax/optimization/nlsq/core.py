@@ -52,7 +52,7 @@ import numpy as np
 from xpcsjax.config.instrument_settings import NO_GAP_KERNEL_ARG, InstrumentSettingsError
 from xpcsjax.config.types import PARAMETER_NAME_MAPPING, coerce_finite_float, dict_section
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
-from xpcsjax.optimization.nlsq.chunked_gls import CHUNKED_GLS_KEY, SEQUENTIAL_COMBINATION_KEY
+from xpcsjax.optimization.nlsq.chunked_gls import approximation_markers
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
@@ -1656,11 +1656,7 @@ class _SingleFitWorker:
             # residual: such a start is then unscored, never ranked by chi-squared) and the
             # combined-fit markers travel to the shared ranker.
             data_cost = take_cost(result)
-            markers = {
-                key: result.nlsq_diagnostics[key]
-                for key in (CHUNKED_GLS_KEY, SEQUENTIAL_COMBINATION_KEY)
-                if result.nlsq_diagnostics and key in result.nlsq_diagnostics
-            }
+            markers = approximation_markers(result)  # the chunked notice is a recovery note
 
             return SingleStartResult(
                 start_idx=0,
