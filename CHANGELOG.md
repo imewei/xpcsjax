@@ -72,6 +72,9 @@ the rendered documentation.
     squares) ranks below every fallback fit that minimized the configured loss, across tiers and
     among retries (STREAMING fits order among themselves by reduced chi-squared); `linear` keeps
     the reduced chi-squared order.
+  - Under a non-linear loss, when a `two_component` fallback tier stops on its evaluation budget,
+    a strictly better poor fit from an earlier tier is returned instead (with its own status); the
+    cascade still stops there. `linear` returns the budget stop as before.
   - A homodyne stratified least-squares fit whose native solve was rejected is reported `failed`,
     never `max_iter`.
   - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss

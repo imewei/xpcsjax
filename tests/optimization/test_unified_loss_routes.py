@@ -1614,6 +1614,35 @@ def test_a_non_finite_native_objective_is_not_a_success(monkeypatch):
     assert _scripted(monkeypatch, [("STANDARD", [native])], "linear").success
 
 
+def test_a_non_finite_native_objective_in_a_tuple_info_is_not_a_success(monkeypatch):
+    # Hardening: no nlsq backend returns (popt, pcov, info); the info's cost is still read.
+    native = (np.array(_BEST), np.eye(2), {"cost": np.inf})
+    result = _scripted(monkeypatch, [("STANDARD", [native])], "soft_l1")
+    assert not result.success and result.metadata.get("candidate_ineligible")
+    assert _scripted(monkeypatch, [("STANDARD", [native])], "linear").success
+
+
+def _budget_stop(free):
+    """A raw solve at ``free`` that ran out of its evaluation budget (status 0)."""
+    fun = np.asarray(_data_rows(np.array([free[0], _HELD, free[1]])), dtype=np.float64)
+    return {**_native(free, fun), "success": False, "status": 0, "message": "max_nfev"}
+
+
+@pytest.mark.parametrize(
+    ("loss", "kept", "tier"), [("soft_l1", _POOR, "large"), ("linear", (2.4, 0.5), "standard")]
+)
+def test_a_budget_stop_does_not_displace_a_better_earlier_tier_under_a_robust_loss(
+    monkeypatch, loss, kept, tier
+):
+    # The STANDARD budget stop has the higher data cost; the cascade stops there either way
+    # (STREAMING, which would succeed at _BEST, is never reached).
+    script = [("LARGE", [_POOR]), ("STANDARD", [_budget_stop((2.4, 0.5))]), ("STREAMING", [_BEST])]
+    result = _scripted(monkeypatch, script, loss)
+    assert not result.success
+    assert _free(result) == pytest.approx(kept) and result.metadata["strategy"] == tier
+    assert (result.convergence_reason == "max_iter") is (loss == "linear")
+
+
 def test_a_valid_retry_replaces_an_invalid_first_attempt_in_the_same_tier(monkeypatch):
     script = [("LARGE", [_NAN_RESIDUAL, _POOR])]
     result = _scripted(monkeypatch, script, "soft_l1", max_retries=2)

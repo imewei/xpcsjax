@@ -325,6 +325,8 @@ def _supersedes(new: NLSQResult, kept: NLSQResult | None) -> bool:
 
 def _native_cost(raw: Any) -> float | None:
     """Return the cost the solver itself reported for ``raw``, or ``None`` if it reported none."""
+    if isinstance(raw, tuple):  # hardening: no backend returns (popt, pcov, info) today
+        raw = raw[2] if len(raw) == 3 and isinstance(raw[2], dict) else {}
     read = raw.get if isinstance(raw, dict) else lambda key: getattr(raw, key, None)
     cost = read("cost")
     return None if cost is None else float(cost)
@@ -1074,6 +1076,13 @@ class NLSQWrapper(NLSQAdapterBase):
                     return _published(result)
                 if is_budget_stop(result):
                     # Finite evaluation-budget stop: another tier would get the same budget.
+                    # Under a non-linear loss it does not displace a strictly better earlier tier.
+                    if (
+                        loss != "linear"
+                        and last_poor_result is not None
+                        and _cascade_key(last_poor_result) < _cascade_key(result)
+                    ):
+                        return _published(last_poor_result)
                     return _published(result)
                 if last_poor_result is None:
                     last_poor_result = result
