@@ -256,17 +256,25 @@ _MAX_POLISH_RESTARTS = 5
 def _native_solve_usable(result: Any, loss: str) -> bool:
     """Whether a native solve may be used.
 
-    Always under ``linear``; under a robust loss only with finite parameters and a finite
-    native cost (a huge residual can make nlsq's cost infinite).
+    Always under ``linear``; under a robust loss only with finite parameters, a finite native
+    cost (a huge residual can make nlsq's cost infinite) and a finite sum of squared residuals.
     """
     if loss == "linear":
         return True
     cost = result.get("cost")
-    return bool(
+    if not (
         cost is not None
         and np.isfinite(cost)
         and np.all(np.isfinite(np.asarray(result["x"], dtype=np.float64)))
-    )
+    ):
+        return False
+    # A bounded rho keeps the native cost finite while the residuals' sum of squares overflows;
+    # the data cost taken on that vector later would reject the solve.
+    fun = result.get("fun")
+    if fun is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            return bool(np.isfinite(np.sum(np.square(np.asarray(fun, dtype=np.float64)))))
+    return True
 
 
 def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any) -> Any:

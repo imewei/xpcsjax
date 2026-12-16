@@ -64,7 +64,9 @@ the rendered documentation.
     default `1e-8`, which ended them after 2-3 steps, up to 3% above their minimum). Their
     evaluation budget, when `optimization.nlsq.max_iterations` is unset, is now 10000 (the
     templates' value; was 1000), since an ill-conditioned sub-fit can need ~1600 evaluations
-    to reach it. A configured budget is used as given. `linear` sub-fits are unchanged.
+    to reach it. A configured budget is used as given; an explicit `max_iterations: null` counts
+    as unset. `linear` sub-fits are unchanged. A polish restart whose squared residuals overflow
+    is no longer kept over a usable solve.
   - Under a non-linear loss, of two `two_component` fallback attempts in the same tier the one
     with the lower configured-loss cost is kept (a tie keeps the later one); `linear` still keeps
     the last attempt.

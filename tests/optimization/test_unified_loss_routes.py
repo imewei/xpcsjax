@@ -968,12 +968,19 @@ def test_sequential_robust_sub_fits_use_a_tight_xtol(loss):
     assert {c["xtol"] for c in calls} == {1e-8 if loss == "linear" else 1e-12}
 
 
+@pytest.mark.parametrize("settings", [{}, {"max_iterations": None}], ids=["absent", "null"])
 @pytest.mark.parametrize("loss", ["linear", "cauchy"])
-def test_sequential_robust_sub_fits_default_to_the_template_budget(loss):
-    """Unset ``nlsq.max_iterations``: robust sub-fits get the templates' 10000, linear main's 1000."""
+def test_sequential_robust_sub_fits_default_to_the_template_budget(loss, settings):
+    """Unset or null ``nlsq.max_iterations``: robust sub-fits get 10000; linear is as on main.
+
+    On main an absent budget is 1000 and a null one reaches the solver as ``None``.
+    """
     with record_nlsq_calls() as calls:
-        _sequential_fit(loss)
-    assert {c["max_nfev"] for c in calls} == {1000 if loss == "linear" else 10000}
+        _sequential_fit(loss, **settings)
+    if loss == "linear":
+        assert {c["max_nfev"] for c in calls} == {None if settings else 1000}
+    else:
+        assert {c["max_nfev"] for c in calls} == {10000}
 
 
 @pytest.mark.parametrize("loss", ["linear", "cauchy"])

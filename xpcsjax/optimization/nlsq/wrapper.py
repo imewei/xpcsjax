@@ -3524,8 +3524,12 @@ class NLSQWrapper(NLSQAdapterBase):
         loss = resolve_loss_name(nlsq_config.get("loss"))
         # An unset budget is 10000 (the templates' nlsq.max_iterations) for a robust loss: at
         # xtol=1e-12 an ill-conditioned sub-fit can need ~1600 evaluations. Linear keeps main's 1000.
+        max_nfev = nlsq_config.get("max_iterations", 1000 if loss == "linear" else 10000)
+        if max_nfev is None and loss != "linear":
+            # A bare YAML ``max_iterations:`` is unset; linear passes None through as on main.
+            max_nfev = 10000
         least_squares_kwargs: dict[str, Any] = {
-            "max_nfev": nlsq_config.get("max_iterations", 1000 if loss == "linear" else 10000),
+            "max_nfev": max_nfev,
             "ftol": nlsq_config.get("tolerance", 1e-8),
             "loss": loss,
         }

@@ -16,6 +16,7 @@ from tests.optimization import test_observed_row_count as observed
 from xpcsjax.optimization.exceptions import NLSQOptimizationError
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
     _MAX_POLISH_RESTARTS,
+    _native_solve_usable,
     _polish_early_stop,
 )
 
@@ -75,6 +76,22 @@ def test_the_restart_is_kept_only_when_cheaper_by_more_than_ftol_times_cost(
         np.testing.assert_array_equal(result["x"], [1.0, 2.0])
         np.testing.assert_array_equal(result["pcov"], 100.0 * np.eye(2))
         assert result["status"] == status
+
+
+def test_a_restart_whose_squared_residuals_overflow_does_not_replace_the_incumbent():
+    """``arctan`` keeps the native cost finite for residuals near 1e153, whose squares overflow."""
+    incumbent_fun = np.array([3.0, 3.0, 3.0, 3.0])
+    first = {**_solve(2, 2.92, x=(1.0,)), "fun": incumbent_fun}
+    overflow = {**_solve(1, 2.356, x=(2.0,)), "fun": np.array([8e153, 8e153, 8e153, 0.0])}
+
+    assert _native_solve_usable(first, "arctan")
+    assert not _native_solve_usable(overflow, "arctan")
+    assert _native_solve_usable(overflow, "linear")  # linear is unchanged
+
+    result = _polish_early_stop(_ls(overflow), {"loss": "arctan"}, first, _FTOL, _LOG)
+
+    assert result is first
+    np.testing.assert_array_equal(result["x"], [1.0])
 
 
 @pytest.mark.parametrize("status", [0, 1, -1])
