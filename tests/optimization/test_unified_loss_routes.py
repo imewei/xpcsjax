@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from tests.optimization import test_fixed_parameters_integration as base
-from tests.optimization._loss_spy import record_nlsq_loss, record_nlsq_solves
+from tests.optimization._loss_spy import record_nlsq_calls, record_nlsq_loss, record_nlsq_solves
 from xpcsjax.config import ConfigManager
 from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
@@ -586,6 +586,36 @@ def test_sequential_all_fixed_cost_uses_the_f_scale():
 
 
 @pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_sequential_explicit_f_scale_none_reads_as_unit_scale(loss):
+    """A direct caller may pass scipy's own ``f_scale=None`` sentinel: it means 1.0."""
+    from xpcsjax.optimization.nlsq.strategies.sequential import AngleSubset, optimize_single_angle
+
+    g2 = np.array([1.0, 2.0])
+    two = np.zeros(2)
+    subset = AngleSubset(
+        phi_angle=0.0, phi_indices=np.arange(2), n_points=2, phi=two, t1=two, t2=two, g2_exp=g2
+    )
+    empty = np.zeros(0)
+    fixed = optimize_single_angle(
+        subset, lambda *_a: np.array([0.2]), empty, (empty, empty), loss=loss, f_scale=None
+    )
+    unit = optimize_single_angle(
+        subset, lambda *_a: np.array([0.2]), empty, (empty, empty), loss=loss, f_scale=1.0
+    )
+    assert fixed["success"] and fixed["cost"] == unit["cost"]
+    solved = optimize_single_angle(
+        subset,
+        lambda p, phi, t1, t2, g: p[0] - g,
+        np.array([0.5]),
+        (np.array([-10.0]), np.array([10.0])),
+        loss=loss,
+        f_scale=None,
+    )
+    assert solved["success"]
+    assert solved["parameters"][0] == pytest.approx(1.5, abs=1e-6)
+
+
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
 @pytest.mark.parametrize(
     "order", ["finite_incumbent", "nan_incumbent", "nan_challenger", "both_nan"]
 )
@@ -877,6 +907,15 @@ def test_sequential_does_not_forward_f_scale():
     finally:
         LeastSquares.least_squares = inner  # type: ignore[method-assign]
     assert seen and all("f_scale" not in kwargs for kwargs in seen)
+
+
+@pytest.mark.parametrize("loss", ["linear", "cauchy"])
+def test_sequential_robust_sub_fits_use_a_tight_xtol(loss):
+    """A robust sub-fit stops at xtol 1e-12 (1e-8 left it above its minimum); linear is as on main."""
+    with record_nlsq_calls() as calls:
+        _sequential_fit(loss)
+    assert len(calls) == 3
+    assert {c["xtol"] for c in calls} == {1e-8 if loss == "linear" else 1e-12}
 
 
 # Parameters of the ``linear`` sequential fit (3 angles), recorded from base 8a6536e in a fresh
@@ -1460,6 +1499,15 @@ def test_linear_loss_keeps_the_last_attempt_as_before(monkeypatch):
     script = [("LARGE", [_POOR, (np.nan, np.nan)])]
     result = _scripted(monkeypatch, script, "linear", max_retries=2)
     assert not result.success and np.isnan(_free(result)).all()
+
+
+@pytest.mark.parametrize(("loss", "kept"), [("soft_l1", _BEST), ("linear", _POOR)])
+def test_same_tier_retries_keep_the_lower_data_cost_under_a_robust_loss(monkeypatch, loss, kept):
+    # both retries are eligible; the earlier one has the lower data-only cost (0). Under a
+    # robust loss it is kept; under linear the last attempt still wins.
+    script = [("LARGE", [_BEST, _POOR])]
+    result = _scripted(monkeypatch, script, loss, max_retries=2, poor=True)
+    assert _free(result) == pytest.approx(kept)
 
 
 def test_a_dropped_chunk_result_ranks_below_a_complete_poor_fit(monkeypatch):

@@ -295,12 +295,16 @@ def _published(result: NLSQResult) -> NLSQResult:
 def _supersedes(new: NLSQResult, kept: NLSQResult | None) -> bool:
     """Whether a later attempt of one tier replaces the poor result kept so far.
 
-    The last attempt wins, except that under a non-linear loss an ineligible attempt (no finite
-    data-only cost) never displaces an eligible one.
+    The last attempt wins (always under ``linear``, which carries no rank cost). Under a
+    non-linear loss an ineligible attempt (no finite data-only cost) never displaces an eligible
+    one, and of two eligible attempts the lower data-only cost is kept (a tie keeps the last).
     """
     if kept is None or _RANK_KEY not in new.metadata or _RANK_KEY not in kept.metadata:
         return True
-    return math.isfinite(_candidate_cost(new)) or not math.isfinite(_candidate_cost(kept))
+    new_cost, kept_cost = _candidate_cost(new), _candidate_cost(kept)
+    if not math.isfinite(kept_cost):
+        return True
+    return math.isfinite(new_cost) and new_cost <= kept_cost
 
 
 def _native_cost(raw: Any) -> float | None:

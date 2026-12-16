@@ -3527,6 +3527,10 @@ class NLSQWrapper(NLSQAdapterBase):
             "ftol": nlsq_config.get("tolerance", 1e-8),
             "loss": loss,
         }
+        if loss != "linear":
+            # The default xtol=1e-8 with unit x_scale stops a robust sub-fit after 2-3 steps,
+            # above its minimum (D0 ~ 1e4); linear keeps main's stopping rule.
+            least_squares_kwargs["xtol"] = 1e-12
         if "diff_step" in nlsq_config:
             least_squares_kwargs["diff_step"] = nlsq_config["diff_step"]
         if x_scale_value is not None:

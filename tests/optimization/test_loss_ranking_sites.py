@@ -103,7 +103,7 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "cost",
     (_HA, "NLSQWrapper._try_tier", "data_cost"): "dropped chunks -> inf; flag set before branching",
     (_HA, "NLSQWrapper._try_tier", "_supersedes"): "an ineligible attempt never displaces an "
-    "eligible one",
+    "eligible one; of two eligible ones the lower cost is kept",
     (_HA, "_supersedes", "_candidate_cost"): "compares ranked tier costs",
     # --- two_component joint fits, floor and escapes ---
     (_HC, "_fit_joint_averaged_multi_phi", "flagged_ineligible"): "floor: a rejected solve "

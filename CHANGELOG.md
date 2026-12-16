@@ -60,8 +60,15 @@ the rendered documentation.
     chi-squared when either side carries no cost. When every start fails under a non-linear
     loss, a complete start is returned ahead of one that dropped chunks, and
     `raise_on_total_failure=True` now also raises for a failed fit at zero-volume bounds.
+  - Under a non-linear loss the sequential per-angle sub-fits stop at `xtol=1e-12` (was the
+    default `1e-8`, which ended them after 2-3 steps, up to 3% above their minimum); `linear`
+    sub-fits are unchanged.
+  - Under a non-linear loss, of two `two_component` fallback attempts in the same tier the one
+    with the lower configured-loss cost is kept (a tie keeps the later one); `linear` still keeps
+    the last attempt.
   - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
-    (`tests/optimization/test_unified_loss_reference.py`).
+    (`tests/optimization/test_unified_loss_reference.py`), including each sequential per-angle
+    sub-fit on its own problem.
 
 ### Fixed
 
@@ -71,6 +78,8 @@ the rendered documentation.
 - `optimize_per_angle_sequential` / `optimize_single_angle` called directly with a robust
   `loss` and an `f_scale` other than 1 scaled the per-angle covariance at unit scale; it now
   uses the `f_scale` the solver used. Fits through `fit_nlsq` are unchanged (`f_scale` 1).
+- Direct callers of `optimize_per_angle_sequential` / `optimize_single_angle` that pass
+  `f_scale=None` (scipy's default sentinel) work again under every loss; `None` means 1.0.
 
 ## [0.1.9] - 2026-12-12
 

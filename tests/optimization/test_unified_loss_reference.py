@@ -6,9 +6,9 @@ same ``x0`` on the same residual and bounds (replayed from the spied nlsq call),
 cost ``sum(rho(r))`` over the data rows. The two must agree within 1e-3 relative.
 
 Routes that combine separate fits (sequential per-angle, LARGE resolved chunked) are exempt
-from that comparison; they assert the loss reached every sub-fit instead (the sequential sub-fits
-are not compared with SciPy one by one: six of the nine parameters of a one-angle sub-fit are
-inert and SciPy's ``trf`` does not converge on it in 2000 evaluations).
+from the full-data comparison and assert the loss reached every sub-fit. The sequential route's
+returned per-angle fits are compared with SciPy one by one, each on its own one-angle problem at
+the same 1e-3 bound (four of the nine parameters are inert for one angle and held at ``x0``).
 
 Layer-2 routes assert the layer ran and supplied the kept parameters. Their reference objective
 is built here, not taken from the layer: the spied baseline residual, ``robust_cost`` and the
@@ -169,6 +169,7 @@ class Run:
     combined: bool = False  # fits of separate pieces: exempt from the SciPy comparison
     layer2: dict[str, Any] | None = None  # captured layer-2 objective, start and kept vector
     solver_parameters: np.ndarray | None = None  # the public vector in the solver's layout
+    per_angle: list[dict[str, Any]] | None = None  # the sequential route's returned sub-fits
 
 
 def _noise_only_data(mode: str):
@@ -225,14 +226,26 @@ def _run_hom_stratified(monkeypatch, loss, outliers):
 
 
 def _run_hom_sequential(monkeypatch, loss, outliers):
+    returned: list[Any] = []
+    real = wrapper_module.optimize_per_angle_sequential
+
+    def sequential(*args, **kwargs):
+        returned.append(real(*args, **kwargs))
+        return returned[-1]
+
+    monkeypatch.setattr(wrapper_module, "optimize_per_angle_sequential", sequential)
     config = _hom_config(loss, stratification={"force_sequential_fallback": True})
     result, calls = _hom_fit(_hom_data(outliers), config)
     assert result.device_info["strategy"] == "sequential_per_angle"
-    assert len(calls) == 3  # one solve per angle
+    assert len(calls) == 3 and len(returned) == 1  # one solve per angle, one sequential run
     # Per-angle optima are combined, not one full-data solve: only a non-linear loss says so.
     assert ("sequential_combination_approximation" in result.nlsq_diagnostics) is (loss != "linear")
     return Run(
-        np.asarray(result.parameters), calls, np.asarray(result.uncertainties), combined=True
+        np.asarray(result.parameters),
+        calls,
+        np.asarray(result.uncertainties),
+        combined=True,
+        per_angle=list(returned[0].per_angle_results),
     )
 
 
@@ -627,6 +640,46 @@ def _check_layer2(route, loss, run):
     assert gap > TOLERANCE, f"{route} {loss}: layer 2 does not separate the loss ({gap:.2e})"
 
 
+def _check_sub_fits(route, loss, run):
+    """Each returned sequential sub-fit reaches the SciPy minimum of its own one-angle problem.
+
+    The combined vector is an approximation by design and is not compared. Of a sub-fit's nine
+    parameters only five act on its angle (zero Jacobian column at ``x0`` for the other angles'
+    contrast/offset); SciPy solves over the active columns with the inert ones held at ``x0``
+    (with them free its ``trf`` does not converge in 2000 evaluations).
+    """
+    assert len(run.per_angle) == len(run.calls)
+    for i, (call, fit) in enumerate(zip(run.calls, run.per_angle, strict=True)):
+        assert fit["success"], f"{route} {loss}: sub-fit {i} failed"
+        x = np.asarray(fit["parameters"], dtype=np.float64)
+        np.testing.assert_array_equal(x, np.asarray(call["result"]["x"]))  # this call's solve
+        residual = _residual(call)
+        x0 = np.asarray(call["x0"], dtype=np.float64)
+        jac = np.asarray(jax.jacfwd(lambda p, f=residual: jnp.asarray(f(p)))(jnp.asarray(x0)))
+        active = np.flatnonzero(np.any(jac != 0.0, axis=0))
+        assert 0 < active.size < x0.size, f"sub-fit {i}: {active.size} active columns"
+
+        def held(z, x0=x0, active=active):
+            return jnp.asarray(x0).at[active].set(z)
+
+        # The inert columns are inert at the fit too: resetting them leaves its residual unchanged.
+        np.testing.assert_allclose(
+            residual(held(jnp.asarray(x[active]))), residual(jnp.asarray(x)), rtol=1e-12, atol=0
+        )
+        sub = lambda z, f=residual, h=held: f(h(z))  # noqa: E731
+        bounds = tuple(np.asarray(b, dtype=np.float64)[active] for b in call["bounds"])
+        ours = float(robust_cost(residual(jnp.asarray(x)), loss))
+        reference = scipy_reference_cost(sub, x0[active], bounds, loss)
+        relative = _report(route, loss, ours, reference, f"sub-fit-{i}-data-cost")
+        assert abs(relative) <= TOLERANCE, f"{route} {loss} sub-fit {i}: {relative:+.3e} vs SciPy"
+        plain = scipy_reference_cost(sub, x0[active], bounds, "linear", at=loss)
+        gap = (plain - reference) / reference
+        print(
+            f"SEPARATION route={route} loss={loss} sub-fit {i} plain-least-squares gap={gap:+.3e}"
+        )
+        assert gap > TOLERANCE, f"{route} {loss} sub-fit {i}: no loss separation ({gap:.2e})"
+
+
 def check_route(route, loss, run):
     """Compare a route's public parameters with the reference for ``loss``."""
     if run.layer2 is not None:
@@ -639,10 +692,12 @@ def check_route(route, loss, run):
             # 9.8e-4. A SciPy comparison would rest on the weaker solve, so the L-BFGS-B minimum
             # of the rebuilt objective, required to converge, is the reference.
             return
+    if run.per_angle is not None:
+        _check_sub_fits(route, loss, run)
+        return
     if run.combined:
-        # Independent fits combined: exempt from the SciPy comparison (the runner asserted that
-        # the loss reached every sub-fit). SciPy cannot replay a sequential sub-fit either: 6 of
-        # its 9 parameters are inert for one angle and its ``trf`` stalls (2000 evaluations).
+        # Chunk optima combined: exempt from the full-data SciPy comparison (the runner asserted
+        # that the loss reached every chunk solve).
         return
     call = run.calls[0]
     residual = _residual(call)

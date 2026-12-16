@@ -502,6 +502,12 @@ def split_data_by_angle(
     return subsets
 
 
+def _unit_f_scale(optimizer_kwargs: dict[str, Any]) -> float:
+    """Return the caller's ``f_scale``; absent or ``None`` (scipy's own default sentinel) is 1.0."""
+    f_scale = optimizer_kwargs.get("f_scale")
+    return 1.0 if f_scale is None else float(f_scale)
+
+
 def optimize_single_angle(
     subset: AngleSubset,
     residual_func: Callable,
@@ -595,7 +601,7 @@ def optimize_single_angle(
             )
             success = bool(np.all(np.isfinite(residuals_at_fixed)))
             # The solver's objective 0.5 * f_scale**2 * rho(r**2 / f_scale**2), as below.
-            f_scale = float(optimizer_kwargs.get("f_scale", 1.0))
+            f_scale = _unit_f_scale(optimizer_kwargs)
             cost = (
                 np.inf
                 if not success
@@ -654,12 +660,16 @@ def optimize_single_angle(
 
         # Get NLSQ engine and run optimization
         engine = _get_nlsq_engine()
+        # nlsq rejects scipy's ``f_scale=None`` sentinel under a robust loss; its default is 1.0
+        solver_kwargs = {
+            k: v for k, v in optimizer_kwargs.items() if not (k == "f_scale" and v is None)
+        }
         result = engine.least_squares(
             fun=residuals,
             x0=initial_params,
             bounds=(lower_bounds, upper_bounds),
             method="trf",
-            **optimizer_kwargs,
+            **solver_kwargs,
         )
 
         # Extract Jacobian for diagnostics (NLSQ returns 'jac' key)
@@ -679,7 +689,7 @@ def optimize_single_angle(
                 n_params = len(initial_params)
                 # A direct caller may pass ``f_scale`` to the solver: rho at that scale,
                 # f_scale**2 * rho(r**2 / f_scale**2) (the wrapper path leaves it at 1).
-                f_scale = float(optimizer_kwargs.get("f_scale", 1.0))
+                f_scale = _unit_f_scale(optimizer_kwargs)
                 cost_final = (
                     float(residuals_final @ residuals_final)
                     if loss == "linear"
