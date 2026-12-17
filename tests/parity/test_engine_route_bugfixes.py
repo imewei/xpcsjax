@@ -350,7 +350,8 @@ def test_single_angle_2d_c2_no_worse_than_production(monkeypatch):
 
     def gate(*args, **kwargs):  # the fits' own floors call it too, by keyword
         keep_production = real_gate(*args, **kwargs)
-        gates.append((*args, keep_production))
+        if not kwargs:  # only the dispatcher's single-angle comparison passes costs positionally
+            gates.append((*args, keep_production))
         return keep_production
 
     monkeypatch.setattr(heterodyne_core, "_escape_keeps_candidate", gate)
@@ -360,13 +361,13 @@ def test_single_angle_2d_c2_no_worse_than_production(monkeypatch):
     result = fit_nlsq({"c2": c2_2d, "phi": phi}, _single_angle_config())
 
     assert set(chi2) == {"fit_two_component_via_engine", "fit_nlsq_multi_phi"}
-    # the single-angle comparison is the last call, made by position after both fits ran
-    engine_cost, production_cost, keep_production = gates[-1]
+    assert len(gates) == 1, gates  # exactly one single-angle comparison, after both fits ran
+    engine_cost, production_cost, keep_production = gates[0]
     assert np.isfinite(engine_cost) and np.isfinite(production_cost)
     kept_cost = production_cost if keep_production else engine_cost
-    assert kept_cost <= min(engine_cost, production_cost) * (1.0 + 1e-11), gates[-1]
+    assert kept_cost <= min(engine_cost, production_cost) * (1.0 + 1e-11), gates[0]
     kept = "fit_nlsq_multi_phi" if keep_production else "fit_two_component_via_engine"
-    assert result.chi_squared == pytest.approx(chi2[kept], rel=1e-9, abs=1e-30), (chi2, gates[-1])
+    assert result.chi_squared == pytest.approx(chi2[kept], rel=1e-9, abs=1e-30), (chi2, gates[0])
 
 
 @pytest.mark.parametrize(

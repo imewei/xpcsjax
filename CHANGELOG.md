@@ -92,8 +92,10 @@ the rendered documentation.
     (`tests/optimization/test_unified_loss_reference.py`), including each sequential per-angle
     sub-fit on its own problem.
   - A robust-loss covariance rejects a residual vector whose length differs from the Jacobian's
-    row count (`ValueError`, mapped to the NaN placeholder by its callers), as before; `linear`
-    is unchanged.
+    row count with an explicit `ValueError` (mapped to the NaN placeholder by its callers). The
+    blocked robust computation would otherwise have used different row sets for cost and
+    curvature; the previous full-matrix product failed on the mismatch with a numpy error.
+    `linear` is unchanged.
 
 ### Fixed
 
