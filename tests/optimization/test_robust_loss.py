@@ -6,7 +6,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from xpcsjax.optimization.nlsq.robust_loss import rho, robust_cost
 
 import xpcsjax  # noqa: F401  (enables x64 before JAX use)
 from xpcsjax.optimization.nlsq.covariance import (
@@ -14,6 +13,7 @@ from xpcsjax.optimization.nlsq.covariance import (
     gauss_newton_covariance,
     robust_scale_residual_jacobian,
 )
+from xpcsjax.optimization.nlsq.robust_loss import rho, robust_cost
 
 LOSSES = ["soft_l1", "huber", "cauchy", "arctan"]
 
