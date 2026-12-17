@@ -1004,6 +1004,7 @@ def _fit_nlsq_heterodyne(
                 anti_degeneracy_config=(
                     nlsq_dict.get("anti_degeneracy", {}) if isinstance(nlsq_dict, dict) else {}
                 ),
+                loss=nlsq_cfg.loss,
             )
             _ad = info.get("anti_degeneracy") or {}
             _hs_mode = _ad.get("per_angle_mode")

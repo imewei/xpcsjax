@@ -46,6 +46,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.parameter_utils import (
     compute_quantile_per_angle_scaling as _compute_quantile_per_angle_scaling,
 )
+from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model, with_row_ids
 from xpcsjax.optimization.nlsq.shear_weighting import (
     ShearSensitivityWeighting,
 )
@@ -104,8 +105,13 @@ def fit_with_hybrid_streaming_optimizer(
     logger: Any,
     nlsq_config: Any = None,
     fast_mode: bool = False,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets.
+
+    A non-linear ``loss`` is applied by wrapping the model (``robust_streaming_model``): the
+    solve minimizes ``sum(rho(r**2))`` and the covariance is the one nlsq reports for that loss,
+    computed from the raw residual (``whitened.data_covariance``). ``linear`` is unchanged.
 
     This method uses NLSQ's four-phase hybrid optimizer to fix three key issues:
     1. Shear-term weak gradients (scale imbalance) - via parameter normalization
@@ -239,6 +245,9 @@ def fit_with_hybrid_streaming_optimizer(
             rows = jnp.asarray(ids).astype(jnp.result_type(int))
             return y_full[rows] - residual_fn(x_full[rows], *params)
 
+    # The solver sees the transformed model; the covariance below uses the raw one.
+    solve_fn = robust_streaming_model(model_fn, y_full, loss)
+
     # T029/T030: progressive-recovery retry. On failure, retry up to
     # ``max_retries`` times with a more conservative config (increased
     # regularization, smaller trust region) before giving up
@@ -279,7 +288,7 @@ def fit_with_hybrid_streaming_optimizer(
         try:
             result = optimizer.fit(
                 data_source=(row_ids, ydata),
-                func=model_fn,
+                func=solve_fn,
                 p0=initial_params,
                 bounds=bounds,
                 sigma=None,  # TODO: Add sigma support if needed
@@ -326,6 +335,18 @@ def fit_with_hybrid_streaming_optimizer(
         # Extract results
         popt = np.asarray(result["x"])
         _raw = result.get("pcov")
+        if loss != "linear":
+            # nlsq's pcov belongs to the transformed model's Jacobian: recompute it from the raw
+            # residual (the covariance nlsq reports for this loss); NaN + flag when unknown.
+            _raw, _ = whitened.data_covariance(
+                model_fn,
+                row_ids,
+                np.asarray(ydata, dtype=np.float64),
+                popt,
+                n_params_effective=len(popt),
+                chunk_size=int(config.chunk_size),
+                loss=loss,
+            )
         pcov, perr, _ph = finalize_covariance(
             None if _raw is None else np.asarray(_raw, dtype=np.float64), len(popt)
         )
@@ -512,8 +533,17 @@ def fit_with_stratified_hybrid_streaming(
     hybrid_config: dict | None = None,
     anti_degeneracy_config: dict | None = None,
     resolved_physical: ResolvedPhysicalParameters | None = None,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets.
+
+    A non-linear ``loss`` makes the plain (non-layer-2) solve minimize ``sum(rho(r**2))`` on
+    the whitened residual: the solver's model is wrapped by ``robust_streaming_model``, which
+    finds each streamed row's target through a trailing row-id column (``with_row_ids``); the
+    start/end guard compares costs and the covariance is the one nlsq reports for the loss,
+    computed from the raw residual. nlsq's residual weighting stays warm-up only. The layer-2
+    branch is not loss-aware yet (``info["solve_applied_loss"]`` is ``False`` there). ``linear``
+    is unchanged.
 
     This method implements the 4-phase hybrid optimization from NLSQ:
     - Phase 0: Parameter normalization setup (bounds-based)
@@ -1442,6 +1472,7 @@ def fit_with_stratified_hybrid_streaming(
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
     used_least_squares_start = False
     start_cost = end_cost = float("nan")
+    solve_applied_loss = False  # set where the plain solve below ran with the loss applied
     covariance_unknown_reason: str | None = None
     if whitened_route:
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
@@ -1464,7 +1495,7 @@ def fit_with_stratified_hybrid_streaming(
                 f"offset={fit_initial_params[1]:.6f})"
             )
         start_cost = whitened.weighted_cost(
-            active_model_fn, x_data, y_data, fit_initial_params, chunk_size=chunk_size
+            active_model_fn, x_data, y_data, fit_initial_params, chunk_size=chunk_size, loss=loss
         )
 
     # Run hybrid optimization
@@ -1675,14 +1706,23 @@ def fit_with_stratified_hybrid_streaming(
             assert gradient_monitor is not None
             callback_kwargs["callback"] = build_gradient_collapse_callback(
                 gradient_monitor,
-                whitened.half_cost_gradient(active_model_fn, x_data, y_data, chunk_size=chunk_size),
+                whitened.half_cost_gradient(
+                    active_model_fn, x_data, y_data, chunk_size=chunk_size, loss=loss
+                ),
             )
         # Standard hybrid streaming optimization path. sigma is None on the
         # whitened route; other routes pass it, NLSQ refuses it and the caller
         # falls back.
+        # A robust loss: the solver's model is wrapped (target = the data, residual = g(r)); the
+        # raw ``active_model_fn`` stays what the guard, the start and the covariance evaluate.
+        solve_x, solve_fn = x_data, active_model_fn
+        if loss != "linear":
+            solve_x = with_row_ids(x_data)
+            solve_fn = robust_streaming_model(active_model_fn, y_data, loss)
+            solve_applied_loss = True
         result = optimizer.fit(
-            data_source=(x_data, y_data),
-            func=active_model_fn,
+            data_source=(solve_x, y_data),
+            func=solve_fn,
             p0=fit_initial_params,
             bounds=fit_bounds,
             sigma=sigma,
@@ -1724,7 +1764,7 @@ def fit_with_stratified_hybrid_streaming(
         raw = np.asarray(result["x"], dtype=np.float64)
         result["x"] = raw if fit_bounds is None else np.clip(raw, *fit_bounds)
         end_cost = whitened.weighted_cost(
-            active_model_fn, x_data, y_data, result["x"], chunk_size=chunk_size
+            active_model_fn, x_data, y_data, result["x"], chunk_size=chunk_size, loss=loss
         )
         # The unprojected vector: projection turns an infinity into a bound.
         whitened.check_streaming_result(raw, start_cost, end_cost)
@@ -1742,6 +1782,7 @@ def fit_with_stratified_hybrid_streaming(
             result["x"],
             n_params_effective=n_params_effective,
             chunk_size=chunk_size,
+            loss=loss,
         )
 
     elif _whiten_held:
@@ -1758,6 +1799,19 @@ def fit_with_stratified_hybrid_streaming(
                 else len(result["x"])
             ),
             chunk_size=chunk_size,
+            loss=loss,
+        )
+
+    elif solve_applied_loss:
+        # Neither whitened nor held: the solver's pcov belongs to the transformed model.
+        result["pcov"], covariance_unknown_reason = whitened.data_covariance(
+            active_model_fn,
+            x_data,
+            y_data,
+            np.asarray(result["x"], dtype=np.float64),
+            n_params_effective=len(result["x"]),
+            chunk_size=chunk_size,
+            loss=loss,
         )
 
     # Extract results
@@ -1944,6 +1998,7 @@ def fit_with_stratified_hybrid_streaming(
         "n_held_scaling": _n_held_expanded,  # held scaling slots are not parameters in the DOF
         "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
+    info["solve_applied_loss"] = solve_applied_loss
     if whitened_route:
         info["whitened"] = True
         info["n_params_effective"] = n_params_effective

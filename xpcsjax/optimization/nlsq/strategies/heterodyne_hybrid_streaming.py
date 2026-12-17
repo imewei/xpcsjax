@@ -40,6 +40,7 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 )
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
+from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model, with_row_ids
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.utils.logging import get_logger
@@ -519,11 +520,18 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     bounds: tuple[np.ndarray, np.ndarray],
     hybrid_config: dict[str, Any] | None = None,
     anti_degeneracy_config: dict[str, Any] | None = None,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Fit heterodyne model via NLSQ AdaptiveHybridStreamingOptimizer.
 
     Mirrors ``fit_with_stratified_hybrid_streaming`` from ``hybrid_streaming.py``
     for the heterodyne two-component kernel.
+
+    A non-linear ``loss`` makes the plain (non-layer-2) solve minimize ``sum(rho(r**2))`` on
+    the sigma-whitened residual (``robust_streaming_model``; a uniform non-unit sigma is divided
+    out before the loss) and the covariance is the one nlsq reports for that loss, computed from
+    the raw residual. The layer-2 branch is not loss-aware yet (``info["solve_applied_loss"]``
+    is ``False`` there). ``linear`` is unchanged.
 
     Parameters
     ----------
@@ -1077,9 +1085,25 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             observed = observed_equal_sigma_rows(sigma)
             if not observed.all():
                 x_fit, y_fit = x_data[observed], y_data[observed]
+            if loss != "linear":
+                # Plain least squares over these rows is the weighted fit only for ``linear``:
+                # the loss acts on r / s, so divide data and model by the one shared sigma first.
+                sigma_shared = float(np.asarray(sigma, dtype=np.float64)[observed][0])
+                y_fit = y_fit / sigma_shared
+                _unwhitened_fn = fit_fn
+
+                def fit_fn(x: Any, *params: Any) -> Any:
+                    return _unwhitened_fn(x, *params) / sigma_shared
+
+        # A robust loss: the solver's model is wrapped (target = the data, residual = g(r)); the
+        # covariance below evaluates the raw (whitened) ``fit_fn`` with the same rows.
+        solve_x, solve_fn = x_fit, fit_fn
+        if loss != "linear":
+            solve_x = with_row_ids(x_fit)
+            solve_fn = robust_streaming_model(fit_fn, y_fit, loss)
         result: dict[str, Any] = optimizer.fit(
-            data_source=(x_fit, y_fit),
-            func=fit_fn,
+            data_source=(solve_x, y_fit),
+            func=solve_fn,
             p0=p0_arr,
             bounds=bounds_arg,
             callback=l4_callback,
@@ -1100,6 +1124,18 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # streaming covariance has a rank check (#86 work). The solver's pcov
         # passes finalize_covariance with ~1e-17 uncertainties on a rank-deficient fit.
         _raw_pcov = result.get("pcov") if sigma is None else None
+        if loss != "linear":
+            # nlsq's pcov belongs to the wrapped model. The whitened raw residual is what the loss
+            # acts on and ``data_covariance`` rank-checks it, so it is published, sigma or not.
+            _raw_pcov, _ = whitened.data_covariance(
+                fit_fn,
+                x_fit,
+                y_fit,
+                popt,
+                n_params_effective=n,
+                chunk_size=int(cfg.chunk_size),
+                loss=loss,
+            )
         pcov, _, _plain_cov_placeholder = finalize_covariance(
             None if _raw_pcov is None else np.asarray(_raw_pcov, dtype=np.float64), n
         )
@@ -1128,6 +1164,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # Build info dict: everything except x and pcov
         info = {k: v for k, v in result.items() if k not in ("x", "pcov")}
         info["covariance_is_placeholder"] = bool(_plain_cov_placeholder)
+        info["solve_applied_loss"] = loss != "linear"
 
     # Ensure hybrid_streaming_diagnostics key is always present
     if "hybrid_streaming_diagnostics" not in info:
