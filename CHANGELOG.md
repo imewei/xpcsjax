@@ -108,6 +108,13 @@ the rendered documentation.
 - Direct callers of `optimize_per_angle_sequential` / `optimize_single_angle` that pass
   `f_scale=None` (scipy's default sentinel) work again under every loss; `None` means 1.0.
   Under `linear` an array `f_scale` is ignored again, as before, instead of raising TypeError.
+- The APS-U reader mislabelled (q, phi) when the dynamic partition is sparse: it read each
+  `processed_bins` entry as a position on the full q x phi grid. It now maps the dynamic bin
+  through `xpcs/qmap/dynamic_index_mapping` and raises on an unusable mapping. Files without
+  the dataset read as before (dense indexing), with a warning when there are fewer dynamic bins
+  than grid cells, since a sparse file without the mapping is still mislabelled. The NPZ cache
+  version is bumped to 2.2, so caches built from a sparse file are rebuilt from the HDF5. Not
+  checked against a real APS-U file.
 
 ## [0.1.9] - 2026-12-12
 

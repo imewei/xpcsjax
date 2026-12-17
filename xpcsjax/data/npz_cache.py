@@ -44,7 +44,9 @@ _OLD_FORMAT_RE = re.compile(r"(?<!\$)\{(\w+)(?::[^}]*)?\}")
 # 2.1: APS-U/APS-old matrices are only paired with (q, phi) rows when their counts agree, and
 # APS-old keeps only rows inside the q band (no nearest-ten widening); an older cache built
 # from an inconsistent file or a widened band carries mislabelled rows and bypasses those checks.
-CACHE_VERSION = "2.1"
+# 2.2: APS-U (q, phi) labels follow xpcs/qmap/dynamic_index_mapping; an older cache built from a
+# sparse partition carries the wrong (q, phi) on every row whose mapping differs from bin - 1.
+CACHE_VERSION = "2.2"
 
 
 def migrate_cache_template(template: str) -> str:
