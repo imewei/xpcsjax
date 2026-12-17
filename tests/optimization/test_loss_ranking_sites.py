@@ -62,8 +62,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "stamp_cost"): "per-angle "
     "solves minimize the loss; combined vector validated (combined_is_valid)",
     (_N + "wrapper_stratified_route.py", "run_stratified_ls_route", "stamp_cost"): "stratified "
-    "LS minimizes the loss, and so does the plain hybrid streaming solve (loss_aware only when "
-    "info says the wrapped solve ran: layer 2 still ranks as unscored, R6); an unusable native "
+    "LS minimizes the loss, and so does hybrid streaming, plain solve and layer 2 (loss_aware "
+    "only when info says the solve applied the loss); an unusable native "
     "solve of the returned vector -> inf",
     (_N + "wrapper_out_of_core_route.py", "run_out_of_core_route", "stamp_accumulated_cost"): (
         "the out-of-core accumulator minimizes the loss; its unstrided final refresh gives the "

@@ -258,6 +258,27 @@ def check_streaming_result(popt: np.ndarray, start_cost: float, end_cost: float)
         )
 
 
+def sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
+    """Per-point residuals divided by sigma, EXCLUDING invalid points.
+
+    Mirrors the safe_sigma/valid_sigma EPS-guard convention used in
+    strategies/residual_jit.py EXACTLY: points with sigma <= EPS are excluded
+    from the loss entirely (residual set to zero for that point, matching
+    residual_jit.py's `jnp.where(valid_sigma, (obs-theory)/safe_sigma, 0.0)`)
+    rather than falling back to the raw unweighted residual, which would be a
+    materially different (and uncited) aggregation behavior. When sigma is
+    None, this is the identity (residuals unchanged) -- both call sites below
+    then reduce to their pre-existing unweighted form.
+    """
+    if sigma is None:
+        return residuals
+    EPS = 1e-10
+    sigma_jax = jnp.asarray(sigma)
+    valid_sigma = sigma_jax > EPS
+    safe_sigma = jnp.where(valid_sigma, sigma_jax, 1.0)
+    return jnp.where(valid_sigma, residuals / safe_sigma, 0.0)
+
+
 def data_covariance(
     model_fn: Callable[..., Any],
     x: np.ndarray,
@@ -267,6 +288,9 @@ def data_covariance(
     n_params_effective: int,
     chunk_size: int,
     loss: str = "linear",
+    sigma: np.ndarray | None = None,
+    shear_weights: Any = None,
+    n_observations: int | None = None,
 ) -> tuple[np.ndarray, str | None]:
     """Return the Gauss-Newton covariance of the data residual at ``params``.
 
@@ -288,6 +312,15 @@ def data_covariance(
         The configured loss. A robust loss scales each row of ``(residual, J)`` by nlsq's rule
         (``robust_scale``) before the factorization and takes ``cost = sum(rho(r**2))``: the
         covariance nlsq reports from the raw residual and Jacobian. ``linear`` leaves them alone.
+    sigma : np.ndarray, optional
+        One sigma per row for a model that is not whitened (layer 2): the residual is divided by
+        it (:func:`sigma_weighted_residuals`, an unusable sigma drops the row). ``None``: ``y``
+        and ``model_fn`` already carry the weights.
+    shear_weights : array-like, optional
+        Per-angle weight table, indexed by ``x[:, 0]``: the residual is multiplied by its square
+        root, so the cost is ``sum(rho(w * r**2))`` (layer 2's data term).
+    n_observations : int, optional
+        Observed rows, for the degrees of freedom; defaults to ``len(y)``.
 
     Returns
     -------
@@ -301,19 +334,25 @@ def data_covariance(
     q = jnp.asarray(params, dtype=jnp.float64)
 
     @jax.jit
-    def linearize(q: Any, rows: Any, data: Any) -> tuple[Any, Any]:
+    def linearize(q: Any, rows: Any, data: Any, row_sigma: Any, table: Any) -> tuple[Any, Any]:
         def residual(q: Any) -> tuple[Any, Any]:
-            r = data - jnp.ravel(model_fn(rows, *q))
+            r = sigma_weighted_residuals(data - jnp.ravel(model_fn(rows, *q)), row_sigma)
+            if table is not None:
+                r = r * jnp.sqrt(table[rows[:, 0].astype(jnp.int32)])
             return r, r
 
         return jax.jacfwd(residual, has_aux=True)(q)
 
-    n = len(y)
+    n = len(y) if n_observations is None else int(n_observations)
+    table = None if shear_weights is None else jnp.asarray(shear_weights)
     unknown = np.full((q.size, q.size), np.nan)
     r_factor = np.empty((0, q.size))
     cost = 0.0
-    for lo in range(0, n, chunk_size):
-        jac, residual = linearize(q, x[lo : lo + chunk_size], y[lo : lo + chunk_size])
+    for lo in range(0, len(y), chunk_size):
+        chunk = slice(lo, lo + chunk_size)
+        jac, residual = linearize(
+            q, x[chunk], y[chunk], None if sigma is None else sigma[chunk], table
+        )
         jac, residual = np.asarray(jac), np.asarray(residual)
         # rank_deficient_covariance returns None for a non-finite matrix.
         if not np.isfinite(jac).all():

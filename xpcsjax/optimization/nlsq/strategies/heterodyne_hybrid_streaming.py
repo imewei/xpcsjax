@@ -40,7 +40,11 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 )
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
-from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model, with_row_ids
+from xpcsjax.optimization.nlsq.robust_loss import (
+    robust_cost,
+    robust_streaming_model,
+    with_row_ids,
+)
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.utils.logging import get_logger
@@ -530,8 +534,10 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     A non-linear ``loss`` makes the plain (non-layer-2) solve minimize ``sum(rho(r**2))`` on
     the sigma-whitened residual (``robust_streaming_model``; a uniform non-unit sigma is divided
     out before the loss) and the covariance is the one nlsq reports for that loss, computed from
-    the raw residual. The layer-2 branch is not loss-aware yet (``info["solve_applied_loss"]``
-    is ``False`` there). ``linear`` is unchanged.
+    the raw residual. The layer-2 branch minimizes ``sum(rho(r**2))`` of the sigma-divided
+    residual (``info["solve_applied_loss"]`` is ``True``), its penalty sees that cost, and its
+    covariance is the reweighted Gauss-Newton one over the contributing rows. ``linear`` is
+    unchanged.
 
     Parameters
     ----------
@@ -937,9 +943,15 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         n_hier_rows = int(y_data.shape[0])
 
         def _data_term(params: Any, rows: tuple[Any, ...], _aux: Any) -> Any:
-            """Sum over ``rows`` of the sigma-weighted squared residuals (JAX ops only)."""
+            """Sum over ``rows`` of the sigma-weighted squared residuals (JAX ops only).
+
+            A non-linear ``loss`` replaces each squared term by ``rho(r**2)`` of the
+            sigma-divided residual (the cost); the L3 penalty then sees that cost.
+            """
             x_rows, y_rows, sigma_rows = rows
             residuals = jnp.asarray(y_rows) - model_fn(x_rows, *params)
+            if loss != "linear":
+                return robust_cost(whitened.sigma_weighted_residuals(residuals, sigma_rows), loss)
             return _sigma_weighted_mse(residuals, sigma_rows) * residuals.shape[0]
 
         def _regularization(params: Any, data_loss: Any) -> Any:
@@ -1007,21 +1019,45 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         n_hier_data = int(meta.get("n_contributing_points", len(y_data)))
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
         covariance_is_placeholder = False
+        pcov_checked: np.ndarray | None
         try:
-            H = objective.hessian(popt)
-            if not np.all(np.isfinite(H)):
-                logger.error(
-                    "Non-finite Hessian in heterodyne L2 path; covariance is a NaN "
-                    "placeholder — reported uncertainties are NOT meaningful."
+            if loss != "linear":
+                # A robust loss: the reweighted Gauss-Newton covariance nlsq reports, over the
+                # contributing rows; unknown (None) maps to the placeholder below.
+                pcov_checked, _unknown = whitened.data_covariance(
+                    model_fn,
+                    x_data,
+                    np.asarray(y_data),
+                    popt,
+                    n_params_effective=n,
+                    chunk_size=int(cfg.chunk_size),
+                    loss=loss,
+                    sigma=sigma,
+                    n_observations=n_hier_data,
                 )
-                pcov_checked = None
-            else:
-                pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
-                if pcov_checked is None:
+                if _unknown is not None:
                     logger.error(
-                        "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                        "Reweighted covariance in heterodyne L2 path is unknown (%s); "
+                        "covariance is a NaN placeholder — reported uncertainties are NOT "
+                        "meaningful.",
+                        _unknown,
+                    )
+                    pcov_checked = None
+            else:
+                H = objective.hessian(popt)
+                if not np.all(np.isfinite(H)):
+                    logger.error(
+                        "Non-finite Hessian in heterodyne L2 path; covariance is a NaN "
                         "placeholder — reported uncertainties are NOT meaningful."
                     )
+                    pcov_checked = None
+                else:
+                    pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
+                    if pcov_checked is None:
+                        logger.error(
+                            "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                            "placeholder — reported uncertainties are NOT meaningful."
+                        )
         except Exception as e:
             logger.error(
                 "Hessian computation failed in heterodyne L2 path (%s); covariance "
@@ -1047,6 +1083,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             # mirroring laminar's same approximation. Diagnostic only — not exact.
             "function_evaluations": hier_result.n_outer_iterations * 150,
             "covariance_is_placeholder": covariance_is_placeholder,
+            "solve_applied_loss": loss != "linear",  # the layer-2 data term is the cost
             "hybrid_streaming_diagnostics": {
                 "phase_iterations": {"phase1": 0, "phase2": hier_result.n_outer_iterations},
                 "warmup_diagnostics": {},

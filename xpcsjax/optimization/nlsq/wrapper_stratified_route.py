@@ -580,8 +580,8 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
-                # Only the plain (non-layer-2) solve minimizes the loss; layer 2 still minimizes
-                # a weighted sum of squares, so its start ranks as unscored (ruling R6).
+                # Both the plain solve and layer 2 minimize the loss, so the start is scored by
+                # the data-only cost of the final residuals.
                 rank_loss = getattr(wrapper, "_rank_loss", None)
                 if rank_loss is not None:
                     stamp_cost(

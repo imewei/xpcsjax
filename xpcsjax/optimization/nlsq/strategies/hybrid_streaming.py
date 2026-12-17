@@ -46,7 +46,11 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.parameter_utils import (
     compute_quantile_per_angle_scaling as _compute_quantile_per_angle_scaling,
 )
-from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model, with_row_ids
+from xpcsjax.optimization.nlsq.robust_loss import (
+    robust_cost,
+    robust_streaming_model,
+    with_row_ids,
+)
 from xpcsjax.optimization.nlsq.shear_weighting import (
     ShearSensitivityWeighting,
 )
@@ -75,25 +79,7 @@ except ImportError:
     HybridStreamingConfig = None
 
 
-def _sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
-    """Per-point residuals divided by sigma, EXCLUDING invalid points.
-
-    Mirrors the safe_sigma/valid_sigma EPS-guard convention used in
-    strategies/residual_jit.py EXACTLY: points with sigma <= EPS are excluded
-    from the loss entirely (residual set to zero for that point, matching
-    residual_jit.py's `jnp.where(valid_sigma, (obs-theory)/safe_sigma, 0.0)`)
-    rather than falling back to the raw unweighted residual, which would be a
-    materially different (and uncited) aggregation behavior. When sigma is
-    None, this is the identity (residuals unchanged) -- both call sites below
-    then reduce to their pre-existing unweighted form.
-    """
-    if sigma is None:
-        return residuals
-    EPS = 1e-10
-    sigma_jax = jnp.asarray(sigma)
-    valid_sigma = sigma_jax > EPS
-    safe_sigma = jnp.where(valid_sigma, sigma_jax, 1.0)
-    return jnp.where(valid_sigma, residuals / safe_sigma, 0.0)
+_sigma_weighted_residuals = whitened.sigma_weighted_residuals  # layer 2: data term and covariance
 
 
 def fit_with_hybrid_streaming_optimizer(
@@ -542,7 +528,9 @@ def fit_with_stratified_hybrid_streaming(
     finds each streamed row's target through a trailing row-id column (``with_row_ids``); the
     start/end guard compares costs and the covariance is the one nlsq reports for the loss,
     computed from the raw residual. nlsq's residual weighting stays warm-up only. The layer-2
-    branch is not loss-aware yet (``info["solve_applied_loss"]`` is ``False`` there). ``linear``
+    branch minimizes ``sum(rho(w * r**2))`` (``w`` the shear weight, ``r`` the sigma-weighted
+    residual), its penalty sees that cost, and its covariance is the reweighted Gauss-Newton one
+    over the observed rows (all NaN with ``covariance_is_placeholder`` when unusable). ``linear``
     is unchanged.
 
     This method implements the 4-phase hybrid optimization from NLSQ:
@@ -1520,6 +1508,8 @@ def fit_with_stratified_hybrid_streaming(
         # iteration by ``shear_weight_update_callback``) rebinds that array,
         # so the phi0 feedback loop would be silently frozen at iteration 0.
         _shear_enabled = shear_weighter_local is not None
+        # A disabled weighter leaves the data unweighted (apply_weights_to_loss's own rule).
+        _shear_active = shear_weighter_local is not None and shear_weighter_local.config.enable
 
         def _current_shear_weights() -> Any:
             return (
@@ -1528,6 +1518,9 @@ def fit_with_stratified_hybrid_streaming(
 
         def _data_term(params: Any, rows: tuple[Any, ...], shear_w: Any) -> Any:
             """Sum over ``rows`` of the layer-5-weighted, sigma-weighted squared residuals.
+
+            A non-linear ``loss`` replaces each squared term by ``rho(w * r**2)`` (the cost); the
+            CV penalty then sees the accumulated cost in place of the sum of squares.
 
             CRITICAL: Must use jnp (JAX) operations, NOT np (NumPy).
             Using np.mean breaks the JAX autodiff computation graph,
@@ -1545,6 +1538,11 @@ def fit_with_stratified_hybrid_streaming(
             residuals = _sigma_weighted_residuals(
                 y_rows - active_model_fn(x_rows, *params), sigma_chunk
             )
+            if loss != "linear":
+                # rho(w * r**2): the weight belongs to the residual, so it scales sqrt(w) * r.
+                if _shear_active:
+                    residuals = residuals * jnp.sqrt(shear_w[x_rows[:, 0].astype(jnp.int32)])
+                return robust_cost(residuals, loss)
             if _shear_enabled:
                 # Emphasizes angles parallel/antiparallel to the flow direction,
                 # evaluated on the TRACED weight table so phi0 updates reach the
@@ -1628,15 +1626,39 @@ def fit_with_stratified_hybrid_streaming(
         n_hier_params = len(hier_result.x)
         no_observed_dof = is_laminar_flow and n_hier_data <= n_hier_params
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
-        try:
-            # The FINAL L5 weights, evaluated chunk by chunk after the solve.
-            H = objective.hessian(hier_result.x, _current_shear_weights())
-        except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
-            logger.warning(f"Could not compute Hessian: {e}. Using a NaN placeholder.")
-            H = None
+        # A robust loss: the Hessian of rho is not the normal matrix nlsq reports, so the
+        # covariance is the reweighted Gauss-Newton one (below); ``linear`` keeps the Hessian.
+        reweighted_covariance = loss != "linear" and not no_observed_dof
+        H = None
+        if not reweighted_covariance:
+            try:
+                # The FINAL L5 weights, evaluated chunk by chunk after the solve.
+                H = objective.hessian(hier_result.x, _current_shear_weights())
+            except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
+                logger.warning(f"Could not compute Hessian: {e}. Using a NaN placeholder.")
 
         covariance_is_placeholder = False
-        if no_observed_dof:
+        if reweighted_covariance:
+            # The FINAL L5 weights again; the observed count (not the rows) is the dof.
+            pcov_hier, hier_unknown_reason = whitened.data_covariance(
+                active_model_fn,
+                x_data,
+                np.asarray(y_data),
+                np.asarray(hier_result.x, dtype=np.float64),
+                n_params_effective=n_hier_params,
+                chunk_size=chunk_size,
+                loss=loss,
+                sigma=sigma,
+                shear_weights=_current_shear_weights() if _shear_active else None,
+                n_observations=n_hier_data,
+            )
+            covariance_is_placeholder = hier_unknown_reason is not None
+            if covariance_is_placeholder:
+                logger.error(
+                    f"Reweighted covariance in hierarchical path is unknown ({hier_unknown_reason}); "
+                    "covariance is a NaN placeholder — reported uncertainties are NOT meaningful."
+                )
+        elif no_observed_dof:
             logger.error(
                 f"No observed degrees of freedom ({n_hier_data} observed rows, "
                 f"{n_hier_params} parameters); covariance is a NaN placeholder."
@@ -1696,6 +1718,7 @@ def fit_with_stratified_hybrid_streaming(
                 "covariance_is_placeholder": covariance_is_placeholder,
             },
         }
+        solve_applied_loss = loss != "linear"  # the layer-2 data term is rho(w * r**2)
         logger.info(f"  Hierarchical result: success={hier_result.success}")
         logger.info(f"  Outer iterations: {hier_result.n_outer_iterations}")
         logger.info(f"  Final loss: {hier_result.fun:.6e}")
@@ -1802,7 +1825,7 @@ def fit_with_stratified_hybrid_streaming(
             loss=loss,
         )
 
-    elif solve_applied_loss:
+    elif solve_applied_loss and not use_hierarchical:
         # Neither whitened nor held: the solver's pcov belongs to the transformed model.
         result["pcov"], covariance_unknown_reason = whitened.data_covariance(
             active_model_fn,

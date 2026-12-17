@@ -835,3 +835,323 @@ def test_two_component_uniform_sigma_is_divided_out_before_the_loss(
 def test_provenance_a_streaming_fit_ranks_as_scored() -> None:
     assert solve_applies_loss({"strategy": "streaming"})
     assert solve_applies_loss(None)
+
+
+# --- Task 11: streaming layer 2 and its covariance ---------------------------------------------
+# Layer 2 minimizes ``sum(rho(w * r**2))`` (laminar: ``w`` the shear weight, ``r`` the
+# sigma-divided residual; two_component: ``w = 1``). The start/end guard of the whitened route
+# already compares costs (``check_streaming_result`` is fed ``weighted_cost(..., loss)``).
+# Spied: the solver is replaced by one that returns the start point, so each fit is one pass of
+# compile and evaluation. ``linear`` is compared against with the same spy.
+
+import functools  # noqa: E402
+
+from tests.optimization import _hybrid_streaming_fixtures as _small  # noqa: E402
+from tests.optimization import test_layer2_chunked_heterodyne as _het_l2  # noqa: E402
+from tests.optimization.test_streaming_time_axes import _LOWER, _PHYSICS, _UPPER  # noqa: E402
+from xpcsjax.optimization.nlsq.hierarchical import (  # noqa: E402
+    HierarchicalOptimizer,
+    HierarchicalResult,
+)
+from xpcsjax.optimization.nlsq.robust_loss import rho  # noqa: E402
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened  # noqa: E402
+
+
+class _Layer2Spy:
+    """What a layer-2 fit did: its objectives, its covariance calls and its Hessian calls."""
+
+    def __init__(self) -> None:
+        self.objectives: list[Any] = []
+        self.covariance_calls: list[dict[str, Any]] = []
+        self.hessian_calls = 0
+        self.result: tuple[np.ndarray, np.ndarray, dict[str, Any]] | None = None
+
+    def term_per_row(self, params: np.ndarray, i: int) -> float:
+        """The data term of the one row ``i``, on the weights the fit last used."""
+        objective = self.objectives[0]
+        rows = tuple(None if a is None else a[i : i + 1] for a in objective.data)
+        return float(objective.term(jnp.asarray(params), rows, objective.aux))
+
+
+def _spy_objective(spy: _Layer2Spy, real: type) -> type:
+    class Objective(real):  # type: ignore[valid-type, misc]
+        def __init__(self, term: Any, rows: Any, **kwargs: Any) -> None:
+            super().__init__(term, rows, **kwargs)
+            self.term, self.data, self.aux = term, rows, None
+            spy.objectives.append(self)
+
+        def value_and_grad(self, params: Any, aux: Any = None) -> Any:
+            self.aux = aux
+            return super().value_and_grad(params, aux)
+
+        def hessian(self, params: Any, aux: Any = None) -> Any:
+            spy.hessian_calls += 1
+            return super().hessian(params, aux)
+
+    return Objective
+
+
+def _spy_covariance(spy: _Layer2Spy, mp: pytest.MonkeyPatch, module: Any, stub: Any) -> None:
+    real = whitened.data_covariance
+
+    def data_covariance(*args: Any, **kwargs: Any) -> Any:
+        spy.covariance_calls.append(kwargs)
+        return real(*args, **kwargs) if stub is None else stub(*args, **kwargs)
+
+    mp.setattr(module.whitened, "data_covariance", data_covariance)
+
+
+def _solver_at_start(self: Any, **kwargs: Any) -> HierarchicalResult:
+    p0 = np.asarray(kwargs["p0"], dtype=np.float64)
+    return HierarchicalResult(
+        x=p0, fun=float(kwargs["loss_fn"](p0)), success=True, n_outer_iterations=1
+    )
+
+
+@functools.cache
+def _laminar_layer2(loss: str, regularization: bool = False, stub: str = "") -> _Layer2Spy:
+    spy = _Layer2Spy()
+    data, n_phi = _small._laminar_dataset()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HierarchicalOptimizer, "fit", _solver_at_start)
+        mp.setattr(hs, "ChunkedObjective", _spy_objective(spy, hs.ChunkedObjective))
+        if stub == "unknown":
+            unknown = lambda *a, **k: (np.full((15, 15), np.nan), "rank-deficient Jacobian")  # noqa: E731
+        elif stub == "known":
+            unknown = lambda *a, **k: (3.0 * np.eye(15), None)  # noqa: E731
+        else:
+            unknown = None
+        _spy_covariance(spy, mp, hs, unknown)
+        spy.result = hs.fit_with_stratified_hybrid_streaming(
+            stratified_data=data,
+            per_angle_scaling=True,
+            physical_param_names=_small._PHYSICAL_NAMES,
+            initial_params=np.concatenate([np.full(n_phi, 0.3), np.full(n_phi, 1.0), _PHYSICS]),
+            bounds=(
+                np.concatenate([np.zeros(n_phi), np.full(n_phi, 0.5), _LOWER]),
+                np.concatenate([np.ones(n_phi), np.full(n_phi, 1.5), _UPPER]),
+            ),
+            logger=logging.getLogger(__name__),
+            hybrid_config={"verbose": 0},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": {"enable": True, "max_outer_iterations": 1},
+                "regularization": {"enable": True, "mode": "relative"}
+                if regularization
+                else {"enable": False},
+                "gradient_monitoring": {"enable": False},
+            },
+            loss=loss,
+        )
+    return spy
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_laminar_layer2_data_term_is_rho_of_the_shear_weighted_residual(loss: str) -> None:
+    lin, rob = _laminar_layer2("linear"), _laminar_layer2(loss)
+    assert rob.objectives[0].aux is not None  # the shear table: layer 5 is on
+    assert np.allclose(rob.objectives[0].aux, lin.objectives[0].aux)
+    p = np.asarray(_small_start(), dtype=np.float64)
+    differs = 0
+    for i in range(0, 80, 5):
+        w_r2 = lin.term_per_row(p, i)  # linear: w * r**2 of the row
+        expect = float(rho(loss, jnp.sqrt(w_r2)))
+        np.testing.assert_allclose(rob.term_per_row(p, i), expect, rtol=1e-12, atol=1e-300)
+        differs += not np.isclose(expect, w_r2, rtol=1e-6)
+    assert differs  # the loss changed at least one row: the check has power
+
+
+def _small_start() -> np.ndarray:
+    n_phi = 4
+    return np.concatenate([np.full(n_phi, 0.31), np.full(n_phi, 1.02), _PHYSICS * 1.01])
+
+
+def test_laminar_layer2_penalty_sees_the_cost_in_place_of_the_sum_of_squares() -> None:
+    lin, rob = _laminar_layer2("linear", True), _laminar_layer2("soft_l1", True)
+    objective = rob.objectives[0]
+    p = jnp.asarray(_small_start())
+    cost = float(sum(rob.term_per_row(np.asarray(p), i) for i in range(80)))
+    ssr = float(sum(lin.term_per_row(np.asarray(p), i) for i in range(80)))
+    assert not np.isclose(cost, ssr, rtol=1e-6)
+    value = float(objective.value_and_grad(p, objective.aux)[0])
+    penalty = float(objective._penalty(p, jnp.asarray(cost)))
+    np.testing.assert_allclose(value, cost + penalty, rtol=1e-10)  # the penalty took the cost
+
+
+def test_laminar_layer2_covariance_is_the_reweighted_one_over_the_observed_rows() -> None:
+    lin, rob = _laminar_layer2("linear"), _laminar_layer2("soft_l1")
+    assert lin.hessian_calls == 1 and not lin.covariance_calls  # linear: the Hessian, as before
+    assert rob.hessian_calls == 0  # a robust loss: not the Hessian of rho
+    (call,) = rob.covariance_calls  # and the post-solve block does not recompute it
+    assert call["loss"] == "soft_l1"
+    assert call["n_observations"] == 80 and call["n_params_effective"] == 15
+    assert call["sigma"] is None
+    np.testing.assert_allclose(call["shear_weights"], rob.objectives[0].aux)
+
+
+def test_laminar_layer2_keeps_the_reweighted_covariance_it_computed() -> None:
+    spy = _laminar_layer2("soft_l1", stub="known")
+    assert spy.result is not None
+    _, pcov, info = spy.result
+    assert len(spy.covariance_calls) == 1
+    np.testing.assert_array_equal(pcov, 3.0 * np.eye(15))
+    assert info["covariance_is_placeholder"] is False
+
+
+def test_laminar_layer2_unknown_covariance_is_nan_and_flagged_without_raising() -> None:
+    spy = _laminar_layer2("soft_l1", stub="unknown")
+    assert spy.result is not None
+    _, pcov, info = spy.result
+    assert len(spy.covariance_calls) == 1  # the reweighted covariance ran, and said unknown
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
+    assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True
+
+
+@pytest.mark.parametrize(("loss", "applied"), [("linear", False), ("soft_l1", True)])
+def test_laminar_layer2_reports_whether_it_applied_the_loss(loss: str, applied: bool) -> None:
+    spy = _laminar_layer2(loss)
+    assert spy.result is not None
+    assert spy.result[2]["solve_applied_loss"] is applied
+
+
+def _heterodyne_layer2(loss: str, weighted: bool, stub: bool = False) -> _Layer2Spy:
+    return _heterodyne_layer2_cached(loss, weighted, stub)
+
+
+@functools.cache
+def _heterodyne_layer2_cached(loss: str, weighted: bool, stub: bool) -> _Layer2Spy:
+    spy = _Layer2Spy()
+    model, strat = _het_l2._weighted_dataset() if weighted else _het_l2._dataset()
+    lower, upper = model.param_manager.get_bounds()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HierarchicalOptimizer, "fit", _solver_at_start)
+        mp.setattr(
+            heterodyne_streaming,
+            "ChunkedObjective",
+            _spy_objective(spy, heterodyne_streaming.ChunkedObjective),
+        )
+        _spy_covariance(
+            spy,
+            mp,
+            heterodyne_streaming,
+            (lambda *a, **k: (np.full((22, 22), np.nan), "rank-deficient Jacobian"))
+            if stub
+            else None,
+        )
+        spy.result = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne(
+            stratified_data=strat,
+            model=model,
+            physical_param_names=list(model.param_manager.varying_names),
+            initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+            bounds=(np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
+            hybrid_config={"verbose": 0, "chunk_size": 32},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": _het_l2._HIERARCHICAL,
+                "regularization": {"enable": False},
+            },
+            loss=loss,
+        )
+    return spy
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_two_component_layer2_data_term_is_rho_of_the_sigma_divided_residual(loss: str) -> None:
+    lin, rob = _heterodyne_layer2("linear", True), _heterodyne_layer2(loss, True)
+    assert rob.objectives[0].data[2] is not None  # uneven sigma, with masked pixels
+    p = np.asarray(rob.result[0] if rob.result else 0.0) * 1.003
+    differs = 0
+    for i in range(0, len(rob.objectives[0].data[1]), 7):
+        r2 = lin.term_per_row(p, i)  # linear: (r / sigma)**2 of the row (0 for a masked pixel)
+        expect = float(rho(loss, jnp.sqrt(r2)))
+        np.testing.assert_allclose(rob.term_per_row(p, i), expect, rtol=1e-12, atol=1e-300)
+        differs += not np.isclose(expect, r2, rtol=1e-6)
+    assert differs
+
+
+def test_two_component_layer2_covariance_and_provenance() -> None:
+    lin, rob = _heterodyne_layer2("linear", True), _heterodyne_layer2("soft_l1", True)
+    assert lin.hessian_calls == 1 and not lin.covariance_calls
+    assert rob.hessian_calls == 0
+    (call,) = rob.covariance_calls
+    assert call["loss"] == "soft_l1" and call["n_params_effective"] == 22
+    assert call["n_observations"] == rob.result[2]["n_data_points"] == 165  # 3 masked pixels out
+    assert call["sigma"] is not None
+    assert lin.result[2]["solve_applied_loss"] is False
+    assert rob.result[2]["solve_applied_loss"] is True
+
+
+def test_two_component_layer2_unknown_covariance_is_nan_and_flagged() -> None:
+    spy = _heterodyne_layer2("soft_l1", False, stub=True)
+    _, pcov, info = spy.result
+    assert len(spy.covariance_calls) == 1  # the reweighted covariance ran, and said unknown
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
+    assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True
+
+
+def _constant_model(x: Any, a: Any) -> Any:
+    return a * jnp.ones(jnp.shape(x)[0])
+
+
+def test_the_start_end_guard_compares_costs_not_sums_of_squares() -> None:
+    y = np.array([0.0] * 8 + [8.0])  # one outlier: the least-squares optimum chases it
+    x = np.zeros((9, 3))
+    start, end = np.array([0.0]), np.array([8.0 / 9.0])  # the sum of squares falls 64 -> 7.1
+    ssr = [whitened.weighted_cost(_constant_model, x, y, p, chunk_size=4) for p in (start, end)]
+    assert ssr[1] < ssr[0]
+    soft = [
+        whitened.weighted_cost(_constant_model, x, y, p, chunk_size=4, loss="soft_l1")
+        for p in (start, end)
+    ]
+    assert soft[1] > soft[0]  # but the soft_l1 cost rises 14.1 -> 17.7
+    whitened.check_streaming_result(end, ssr[0], ssr[1])  # linear: accepted
+    with pytest.raises(RuntimeError, match="exceeds the start"):
+        whitened.check_streaming_result(end, soft[0], soft[1])
+
+
+@pytest.mark.parametrize("loss", ["linear", *LOSSES])
+def test_streaming_covariance_equals_one_block_gauss_newton(loss: str) -> None:
+    rng = np.random.default_rng(11)
+    n = 61
+    x = np.column_stack([rng.integers(0, 3, n), rng.integers(0, 10, n)]).astype(np.int32)
+    y = 1.4 * np.exp(-0.3 * x[:, 1]) + 0.05 * rng.standard_normal(n)
+    y[::9] += 3.0  # beyond f_scale = 1: huber differs from linear
+    sigma = rng.uniform(0.5, 1.5, n)
+    sigma[4] = 0.0  # an unusable sigma drops the row
+    sigma[20] = np.nan
+    weights = np.array([0.4, 1.0, 1.6])
+    p = np.array([1.3, 0.28])
+
+    def model(rows: Any, a: Any, b: Any) -> Any:
+        return a * jnp.exp(-b * rows[:, 1].astype(jnp.float64))
+
+    def weighted(q: Any) -> Any:  # the residual the layer-2 data term squares: sqrt(w) * r / sigma
+        r = whitened.sigma_weighted_residuals(jnp.asarray(y) - model(x, *q), sigma)
+        return r * jnp.sqrt(jnp.asarray(weights)[x[:, 0]])
+
+    f = np.asarray(weighted(jnp.asarray(p)))
+    jac = np.asarray(jax.jacfwd(weighted)(jnp.asarray(p)))
+    n_obs = int(np.sum(np.isfinite(sigma) & (sigma > 1e-10)))
+    expect = gauss_newton_covariance(f, jac, n_valid=n_obs, n_params=2, loss=loss)
+    got, reason = whitened.data_covariance(
+        model,
+        x,
+        y,
+        p,
+        n_params_effective=2,
+        chunk_size=8,  # eight chunks and a short last one
+        loss=loss,
+        sigma=sigma,
+        shear_weights=weights,
+        n_observations=n_obs,
+    )
+    assert reason is None
+    np.testing.assert_allclose(got, expect, rtol=1e-8)
+    if loss != "linear":
+        plain = whitened.data_covariance(
+            model, x, y, p, n_params_effective=2, chunk_size=8, loss="linear", sigma=sigma,
+            shear_weights=weights, n_observations=n_obs,
+        )[0]  # fmt: skip
+        assert not np.allclose(got, plain, rtol=1e-3)  # the loss mattered
