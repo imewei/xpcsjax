@@ -263,8 +263,12 @@ def _production_support_chi2(
     contrast_per_angle: np.ndarray,
     offset_per_angle: np.ndarray,
     weights: np.ndarray | None,
+    residual_sink: list[np.ndarray] | None = None,
 ) -> tuple[float, np.ndarray]:
     """``(chi_squared, chi2_per_angle)`` on the PRODUCTION support.
+
+    ``residual_sink``, when given, receives the production residual vector (the data-only
+    residual a candidate is ranked on, so the engine and the joint fit compare like with like).
 
     Evaluates the production residual ``compute_multi_angle_residuals`` (which
     excludes the diagonal AND the t=0 boundary → ``(n_t-1)*(n_t-2)`` per angle)
@@ -315,6 +319,8 @@ def _production_support_chi2(
         final_residual=residuals, n_phi=n_phi, n_per_angle=n_per_angle
     )
     chi_squared = float(np.sum(residuals**2))
+    if residual_sink is not None:
+        residual_sink.append(residuals)
     return chi_squared, chi2_per_angle
 
 
@@ -367,7 +373,7 @@ def fit_two_component_via_engine(
     import jax.numpy as jnp
 
     from xpcsjax.optimization.nlsq.covariance import finalize_covariance, rescale_covariance_dof
-    from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import NLSQAdapter, flagged_ineligible
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig as _NLSQConfig
     from xpcsjax.optimization.nlsq.heterodyne_config import joint_x_scale
     from xpcsjax.optimization.nlsq.heterodyne_core import (
@@ -387,6 +393,7 @@ def fit_two_component_via_engine(
         OptimizationResult,
         QualityFlag,
     )
+    from xpcsjax.optimization.nlsq.robust_loss import stamp_fit
     from xpcsjax.optimization.nlsq.strategies.heterodyne_hybrid_streaming import (
         build_heterodyne_pointwise_model,
     )
@@ -662,6 +669,7 @@ def fit_two_component_via_engine(
     offset_used = np.asarray(offset_used, dtype=np.float64)
 
     # -- Production-support objective (REUSE production residual + helpers) --
+    production_residuals: list[np.ndarray] = []
     chi_squared, chi2_per_angle = _production_support_chi2(
         model=model,
         c2_data=c2,
@@ -670,6 +678,7 @@ def fit_two_component_via_engine(
         contrast_per_angle=contrast_used,
         offset_per_angle=offset_used,
         weights=weights,
+        residual_sink=production_residuals,
     )
 
     n_total_params = int(popt_sf.size)
@@ -778,22 +787,30 @@ def fit_two_component_via_engine(
     }
     diagnostics["covariance_is_placeholder"] = bool(_cov_placeholder)
 
-    return OptimizationResult(
-        parameters=popt_sf,
-        uncertainties=uncertainties,
-        covariance=covariance,
-        chi_squared=chi_squared,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=int(res.n_iterations or 0),
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "engine_route.StratifiedResidualFunctionJIT"},
-        recovery_actions=[],
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        n_physics=n_physics_field,
+    return stamp_fit(
+        OptimizationResult(
+            parameters=popt_sf,
+            uncertainties=uncertainties,
+            covariance=covariance,
+            chi_squared=chi_squared,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=int(res.n_iterations or 0),
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "engine_route.StratifiedResidualFunctionJIT"},
+            recovery_actions=[],
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            n_physics=n_physics_field,
+        ),
+        popt_sf,
+        lambda _p: production_residuals[0],
+        config.loss,
+        # The adapter's rejection survives the re-scoring on the production residual.
+        native_cost=float("inf") if flagged_ineligible(res) else None,
+        loss_aware=True,  # one NLSQAdapter solve with the configured loss (no STREAMING tier)
     )
 
 

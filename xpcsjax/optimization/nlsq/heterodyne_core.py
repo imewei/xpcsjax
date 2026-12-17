@@ -10,6 +10,7 @@ Unified entry point for NLSQ optimization with:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -28,6 +29,11 @@ from xpcsjax.core.heterodyne_jax_backend import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
+from xpcsjax.optimization.nlsq.chunked_gls import (
+    approximation_markers,
+    surface_chunked_gls_diagnostics,
+)
+from xpcsjax.optimization.nlsq.config import resolve_loss_name
 from xpcsjax.optimization.nlsq.heterodyne_config import (
     NLSQConfig,
     ResolvedPerAngleMode,
@@ -40,6 +46,15 @@ from xpcsjax.optimization.nlsq.heterodyne_constant_mode import (
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
 from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.robust_loss import (
+    cost_tier,
+    ranking_costs,
+    retained_solve_metadata,
+    solve_applies_loss,
+    stamp_fit,
+    take_cost,
+)
+from xpcsjax.optimization.nlsq.robust_loss import data_cost as _loss_data_cost
 from xpcsjax.optimization.nlsq.validation import classify_quality_flag
 from xpcsjax.utils.diagnostics import unidentified_parameter_names
 from xpcsjax.utils.logging import get_logger
@@ -161,11 +176,13 @@ try:
     from xpcsjax.optimization.nlsq.heterodyne_adapter import (
         NLSQAdapter,
         NLSQWrapper,
+        flagged_ineligible,
     )
 
     HAS_ADAPTERS = True
     HAS_WRAPPER = True
 except ImportError:
+    flagged_ineligible = lambda _result: False  # type: ignore[assignment]  # noqa: E731
     NLSQAdapter = None  # type: ignore[assignment,misc]
     NLSQWrapper = None  # type: ignore[assignment,misc]
     HAS_ADAPTERS = False
@@ -618,6 +635,7 @@ def _fit_nlsq_jax_varying(
     """
     if config is None:
         config = NLSQConfig()
+    resolve_loss_name(config.loss)  # an unknown loss raises before any route or solver
 
     # A single-angle fit holds contrast and offset, so with every physics parameter fixed
     # or excluded there is nothing to optimize; say so before any global search or solve.
@@ -1116,6 +1134,8 @@ def fit_nlsq_multi_phi(
     >>> result.nlsq_diagnostics["per_angle_mode"]  # resolved dispatch token
     'averaged'
     """
+    if config is not None:
+        resolve_loss_name(config.loss)  # an unknown loss raises before any route or solver
     phi_angles = np.asarray(phi_angles)
 
     if c2_data.ndim == 2:
@@ -1693,6 +1713,7 @@ def _fit_joint_averaged_multi_phi(
             initial_params=x0,
             bounds=(lb, ub),
             config=joint_config,
+            base_residual_fn=base_residual_fn,  # ranks the tiers without the penalty rows
         )
 
     if joint_result is None:
@@ -1705,7 +1726,12 @@ def _fit_joint_averaged_multi_phi(
     # pre-solve warm-start when the plain solve regressed past its own start,
     # BEFORE this (possibly degraded) vector is used as the escape warm-start.
     fitted_all, floor_reverted = _apply_joint_keep_better_floor(
-        base_residual_fn, x0, fitted_all, mode_label="averaged mode"
+        base_residual_fn,
+        x0,
+        fitted_all,
+        mode_label="averaged mode",
+        loss=config.loss,
+        solved_eligible=not flagged_ineligible(joint_result),
     )
 
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,
@@ -1722,6 +1748,7 @@ def _fit_joint_averaged_multi_phi(
 
     # Zero-weight pixels keep a (always-zero) residual row but are not observations.
     n_valid = n_contributing_rows(weights_batch)
+    escape_markers: dict[str, Any] = {}  # an adopted escape candidate's combined-fit markers
     fitted_all, global_escape_tag, escape_kept_success = _apply_global_escape(
         global_escape_kind,
         base_residual_fn,
@@ -1733,6 +1760,8 @@ def _fit_joint_averaged_multi_phi(
         config,
         {"c2": c2_data, "phi": phi_angles, "n_contributing_rows": n_valid},
         warm_success=bool(joint_result.success) and not floor_reverted,
+        warm_loss_aware=floor_reverted or solve_applies_loss(joint_result.metadata),
+        candidate_markers=escape_markers,
     )
     # A pure floor-revert (no escape) also loses the covariance / iteration
     # stats tied to the discarded solve — treat it as escape-shaped for the
@@ -2056,22 +2085,36 @@ def _fit_joint_averaged_multi_phi(
         mode="averaged", physics_names=list(ALL_PARAM_NAMES), n_phi=n_phi
     )
 
-    return OptimizationResult(
-        parameters=parameters_full,
-        uncertainties=uncertainties_full,
-        covariance=covariance_full,
-        chi_squared=ssr,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=[],
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        n_physics=14,
+    # The marker of a chunked LARGE-tier fit reaches the public result only when that fit
+    # supplied the returned parameters (also when an escape kept it; not after a floor revert or
+    # an adopted escape candidate).
+    solve_metadata = retained_solve_metadata(
+        joint_result.metadata, global_escape_tag, floor_reverted, escape_markers
+    )
+    recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
+
+    return stamp_fit(
+        OptimizationResult(
+            parameters=parameters_full,
+            uncertainties=uncertainties_full,
+            covariance=covariance_full,
+            chi_squared=ssr,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=(0 if is_escape else int(joint_result.n_iterations or 0)),
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
+            recovery_actions=recovery_actions,
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            n_physics=14,
+        ),
+        fitted_all,
+        base_residual_fn,
+        config.loss,
+        loss_aware=solve_applies_loss(solve_metadata),
     )
 
 
@@ -2383,6 +2426,7 @@ def _fit_joint_cmaes_multi_phi(
 
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
+        _retained_fit: OptimizationResult | None = None  # the warm fit, when it is kept
         if cres.success and _escape_keeps_candidate(ssr_warm=ssr_warm, ssr_cand=cmaes_ssr):
             x_final, escape = x_cmaes, "cmaes"
             # ``cres.success`` is True when EITHER the CMA-ES global search
@@ -2404,7 +2448,7 @@ def _fit_joint_cmaes_multi_phi(
             ) not in CMAES_CONVERGED_REASONS or not cres.diagnostics.get("converged", True):
                 _kept_result_success = False
         else:
-            x_final, escape = x_warm, "cmaes_warmstart_kept"
+            x_final, escape, _retained_fit = x_warm, "cmaes_warmstart_kept", warm
             # The kept vector (``x_warm``) is only a genuine SUCCESS when the
             # warm-start probe that produced it actually converged. When it
             # did NOT (degenerate Jacobian, reverted to x0) AND CMA-ES also
@@ -2439,6 +2483,7 @@ def _fit_joint_cmaes_multi_phi(
             wall_time=time.perf_counter() - _t_escape_start,
             kept_result_success=_kept_result_success,
             kept_budget_stop=_kept_budget_stop,
+            retained_fit=_retained_fit,
         )
     # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
     except Exception as exc:
@@ -2506,6 +2551,15 @@ def _fit_joint_multistart(
         def _data_ssr(x: np.ndarray) -> float:
             return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
+        # The comparison unit: SSR under ``linear`` (unchanged), else the configured-loss cost
+        # of the same data-only residual (``inf`` = ineligible, never a winner).
+        loss = config.loss
+
+        def _ranked(x: np.ndarray) -> float:
+            if loss == "linear":
+                return _data_ssr(x)
+            return _loss_data_cost(x, None, base_residual_fn, loss)
+
         # Seed-pinned LHS multistart config. ``n_starts`` is heterodyne's flat
         # ``multistart_n``. ``n_workers=1`` (JAX-pickle constraint). Screening is
         # left off: the cost_func IS the data-only SSR, so every start is a full
@@ -2520,18 +2574,22 @@ def _fit_joint_multistart(
             use_screening=False,
             enable_progress_bar=int(getattr(config, "verbose", 1)) > 0,
             verbose=int(getattr(config, "verbose", 1)),
+            ranking_loss=loss,
         )
 
         def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
-            res = _fit_joint_multi_phi(
-                model=model,
-                c2_data=c2_data,
-                phi_angles=np.asarray(phi_angles),
-                config=config,
-                weights=weights,
-                x0_override=np.asarray(x_start, dtype=np.float64),
-                warm_start_probe=True,
-            )
+            with ranking_costs():
+                res = _fit_joint_multi_phi(
+                    model=model,
+                    c2_data=c2_data,
+                    phi_angles=np.asarray(phi_angles),
+                    config=config,
+                    weights=weights,
+                    x0_override=np.asarray(x_start, dtype=np.float64),
+                    warm_start_probe=True,
+                )
+            # no stamped cost: the STREAMING tier ignored the loss, so the start is unscored (R6)
+            scored = take_cost(res) is not None
             x_fit = _public_to_optimizer_coords(model, prob, res.parameters)
             assert SingleStartResult is not None, "HAS_JOINT_MULTISTART guards entry"
             return SingleStartResult(
@@ -2541,6 +2599,8 @@ def _fit_joint_multistart(
                 chi_squared=_data_ssr(x_fit),
                 success=bool(getattr(res, "success", True)),
                 message=str(getattr(res, "message", "")),
+                data_cost=_ranked(x_fit) if loss != "linear" and scored else None,
+                approximation_markers=approximation_markers(res),
             )
 
         def cost_func(x: np.ndarray) -> float:
@@ -2565,31 +2625,49 @@ def _fit_joint_multistart(
                 cost_func=cost_func,
             )
             x_ms = np.asarray(ms.best.final_params, dtype=np.float64)
-            ssr_ms = _data_ssr(x_ms)
+            ssr_ms = _ranked(x_ms)
 
             # Keep-better vs the default joint fit (no override).
-            default = _fit_joint_multi_phi(
-                model=model,
-                c2_data=c2_data,
-                phi_angles=np.asarray(phi_angles),
-                config=config,
-                weights=weights,
-                warm_start_probe=True,
-            )
+            with ranking_costs():
+                default = _fit_joint_multi_phi(
+                    model=model,
+                    c2_data=c2_data,
+                    phi_angles=np.asarray(phi_angles),
+                    config=config,
+                    weights=weights,
+                    warm_start_probe=True,
+                )
+        default_cost = take_cost(default)
         x_default = _public_to_optimizer_coords(model, prob, default.parameters)
-        ssr_default = _data_ssr(x_default)
+        ssr_default = _ranked(x_default)
+        if loss != "linear" and (ms.best.data_cost is None or default_cost is None):
+            # an unscored side (STREAMING tier, R6): both compare on the sum of squares
+            ssr_ms, ssr_default = _data_ssr(x_ms), _data_ssr(x_default)
+        if loss != "linear":
+            # an ineligible side ranks last, below a valid one whether scored or not
+            if cost_tier(default_cost) == 2:
+                ssr_default = np.inf
+            if cost_tier(ms.best.data_cost) == 2:
+                ssr_ms = np.inf
+        if loss != "linear" and not ms.best.success and default.success:
+            # A failed best never displaces a converged default, whatever its cost; when the
+            # default also failed the two compare by cost and the status stays honest.
+            ssr_ms = np.inf
 
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
+        _retained_fit: OptimizationResult | None = None  # the default fit, when it is kept
+        _winner_markers: dict[str, Any] | None = None  # the adopted best start's markers
         if _escape_keeps_candidate(ssr_warm=ssr_default, ssr_cand=ssr_ms):
             x_final, escape = x_ms, "multistart"
+            _winner_markers = ms.best.approximation_markers
             # ``MultiStartConfig`` leaves ``raise_on_total_failure`` at its False
             # default, so ``ms.best`` is the least-bad of a possibly all-failed
             # set. Thread its real success through instead of letting
             # ``solve_success`` key off the escape tag alone.
             _kept_result_success = bool(ms.best.success)
         else:
-            x_final, escape = x_default, "multistart_default_kept"
+            x_final, escape, _retained_fit = x_default, "multistart_default_kept", default
             # Same reasoning as the CMA-ES escape's "kept" branch: the kept
             # vector (``x_default``) came from a warm-start PROBE, which may
             # not have converged. Thread its real success through so
@@ -2617,6 +2695,8 @@ def _fit_joint_multistart(
             wall_time=time.perf_counter() - _t_escape_start,
             kept_result_success=_kept_result_success,
             kept_budget_stop=_kept_budget_stop,
+            retained_fit=_retained_fit,
+            candidate_markers=_winner_markers,
         )
     # Phase-2: intentionally left — implements the keep-better/fallback contract; conversion would risk parity.
     except Exception as exc:
@@ -2715,16 +2795,21 @@ def _solve_residual_nlsq(
     ub: np.ndarray,
     solver_config: NLSQConfig,
     param_names: list[str],
-) -> tuple[np.ndarray, bool, str]:
+) -> tuple[np.ndarray, bool, str, bool, bool, dict[str, bool]]:
     """Local trust-region solve of ``residual_fn`` from ``x0`` (adapter→wrapper).
 
     Mirrors the adapter-primary / wrapper-fallback dispatch the averaged and
     constant solvers use for their warm-start solve, but without the L4 monitor
     callback (the per-start refines inside a multistart escape are not
-    monitored). Returns ``(fitted_params, success, message)`` — the REAL
+    monitored). Returns ``(fitted_params, success, message, ineligible, loss_aware, markers)`` —
+    the REAL
     NLSQResult verdict, not a blanket success, so callers (e.g. the multistart
     escape's ``single_fit_func``) can thread the actual convergence outcome
     through instead of hardcoding ``success=True`` for every start.
+    ``ineligible`` is the backend's own rejection (``flagged_ineligible``), kept apart
+    from convergence: an unconverged fit may still compete, a rejected one may not.
+    ``loss_aware`` is False when the STREAMING tier, which ignores the loss, produced the fit;
+    ``markers`` are its combined-fit markers (``approximation_markers``).
     """
     res = None
     if NLSQAdapter is not None:
@@ -2752,6 +2837,9 @@ def _solve_residual_nlsq(
         np.asarray(res.parameters, dtype=np.float64),
         bool(res.success),
         str(res.message or ""),
+        flagged_ineligible(res),
+        solve_applies_loss(res.metadata),
+        approximation_markers(res),
     )
 
 
@@ -2831,7 +2919,8 @@ def _multistart_joint_candidate(
     param_names: list[str],
     config: NLSQConfig,
     data: dict[str, Any],
-) -> tuple[np.ndarray | None, bool]:
+    markers_out: dict[str, Any] | None = None,
+) -> tuple[np.ndarray | None, bool, bool]:
     """Seed-pinned LHS multistart over ``base_residual_fn``; returns the best start.
 
     Mirrors ``_fit_joint_multistart`` but each start is a local trust-region
@@ -2839,13 +2928,17 @@ def _multistart_joint_candidate(
     The keep-better vs the warm-start is applied by the caller
     (``_apply_global_escape``).
 
-    Returns ``(best_params, converged)``. ``MultiStartConfig`` leaves
+    Returns ``(best_params, converged, scored)``. ``MultiStartConfig`` leaves
     ``raise_on_total_failure`` at its ``False`` default, so ``ms.best`` is the
     least-bad of a possibly all-failed set — the caller must not treat a kept
-    winner as converged without this flag.
+    winner as converged without this flag. Under a non-linear loss a start the backend
+    rejected ranks with cost ``inf``; when even the best start is such, ``(None, False, True)``
+    is returned and the caller keeps the warm start. ``scored`` is False when the winner
+    carries no configured-loss cost (its solve was the STREAMING tier's, R6). The returned
+    winner's combined-fit markers are copied into ``markers_out``.
     """
     if not HAS_JOINT_MULTISTART:
-        return None, False
+        return None, False, True
     bounds2 = np.stack([np.asarray(lb, dtype=np.float64), np.asarray(ub, dtype=np.float64)], axis=1)
 
     def _ssr(x: np.ndarray) -> float:
@@ -2861,16 +2954,19 @@ def _multistart_joint_candidate(
         use_screening=False,
         enable_progress_bar=int(getattr(config, "verbose", 1)) > 0,
         verbose=int(getattr(config, "verbose", 1)),
+        ranking_loss=config.loss,
     )
 
     def single_fit_func(_data: dict[str, Any], x_start: np.ndarray) -> Any:
-        x_fit, fit_success, fit_message = _solve_residual_nlsq(
-            base_residual_fn,
-            np.asarray(x_start, dtype=np.float64),
-            lb,
-            ub,
-            solver_config,
-            param_names,
+        x_fit, fit_success, fit_message, fit_ineligible, fit_loss_aware, fit_markers = (
+            _solve_residual_nlsq(
+                base_residual_fn,
+                np.asarray(x_start, dtype=np.float64),
+                lb,
+                ub,
+                solver_config,
+                param_names,
+            )
         )
         return SingleStartResult(
             start_idx=0,
@@ -2879,6 +2975,16 @@ def _multistart_joint_candidate(
             chi_squared=_ssr(x_fit),
             success=fit_success,
             message=fit_message,
+            data_cost=(
+                None
+                if config.loss == "linear"
+                else math.inf
+                if fit_ineligible
+                else _loss_data_cost(x_fit, None, base_residual_fn, config.loss)
+                if fit_loss_aware
+                else None  # the STREAMING tier ignored the loss: unscored (R6)
+            ),
+            approximation_markers=fit_markers,
         )
 
     def cost_func(x: np.ndarray) -> float:
@@ -2892,7 +2998,17 @@ def _multistart_joint_candidate(
         single_fit_func=single_fit_func,
         cost_func=cost_func,
     )
-    return np.asarray(ms.best.final_params, dtype=np.float64), bool(ms.best.success)
+    best_cost = ms.best.data_cost
+    if config.loss != "linear" and best_cost is not None and not math.isfinite(best_cost):
+        # Even the best start is ineligible: no candidate, so the warm start is kept.
+        return None, False, True
+    if markers_out is not None:
+        markers_out.update(ms.best.approximation_markers)
+    return (
+        np.asarray(ms.best.final_params, dtype=np.float64),
+        bool(ms.best.success),
+        best_cost is not None,
+    )
 
 
 def _escape_keeps_candidate(ssr_warm: float, ssr_cand: float) -> bool:
@@ -2927,8 +3043,18 @@ def _apply_joint_keep_better_floor(
     floor_fallback_x0: np.ndarray | None = None,
     warm_start_probe: bool = False,
     mode_label: str = "",
+    loss: str = "linear",
+    solved_eligible: bool = True,
 ) -> tuple[np.ndarray, bool]:
     """L2 keep-better SSR floor, shared by every joint per-angle-mode solve.
+
+    Under a non-linear ``loss`` the compared quantity is the configured-loss cost of the
+    same data-only residual, finite first: an ineligible point (non-finite parameters or
+    residual, cost ``inf``) never displaces an eligible one, and ``linear`` is unchanged.
+    ``solved_eligible=False`` (the backend flagged the solve itself ineligible, e.g. a
+    non-finite native objective) ranks ``solved_params`` as ``inf`` whatever its recomputed cost.
+    Under a non-linear ``loss`` the solve is kept only if it also beats ``floor_fallback_x0``
+    (the floor is the cheaper of ``x0`` and the fallback); ``linear`` compares with ``x0`` only.
 
     A trust-region solve must never return worse than its own start. Compares
     the DATA-ONLY SSR (``base_residual_fn`` — excludes any L3 penalty rows) at
@@ -2949,18 +3075,28 @@ def _apply_joint_keep_better_floor(
     """
 
     def _data_ssr(x: np.ndarray) -> float:
+        if loss != "linear":
+            return _loss_data_cost(x, None, base_residual_fn, loss)
         return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
-    ssr_solved = _data_ssr(solved_params)
+    ssr_solved = _data_ssr(solved_params) if solved_eligible else np.inf
     ssr_x0 = _data_ssr(x0)
-    if _escape_keeps_candidate(ssr_warm=ssr_x0, ssr_cand=ssr_solved):
+    ssr_fallback: float | None = None
+    floor_ssr = ssr_x0
+    if loss != "linear" and floor_fallback_x0 is not None:
+        # Robust loss: the solve must also beat the Stage-1 fallback (cost is never NaN: inf).
+        ssr_fallback = _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
+        floor_ssr = min(ssr_x0, ssr_fallback)
+    # A tie within the helper's 1e-12 relative allowance keeps the solve (as on main under linear).
+    if _escape_keeps_candidate(ssr_warm=floor_ssr, ssr_cand=ssr_solved):
         return np.asarray(solved_params, dtype=np.float64), False
 
-    ssr_fallback = (
-        _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
-        if floor_fallback_x0 is not None
-        else np.inf
-    )
+    if ssr_fallback is None:
+        ssr_fallback = (
+            _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
+            if floor_fallback_x0 is not None
+            else np.inf
+        )
     if np.isfinite(ssr_fallback) and ssr_fallback < ssr_x0:
         final_params = np.asarray(floor_fallback_x0, dtype=np.float64)
         revert_ssr = ssr_fallback
@@ -2972,12 +3108,13 @@ def _apply_joint_keep_better_floor(
 
     logger.log(
         logging.DEBUG if warm_start_probe else logging.WARNING,
-        "L2 joint solve degraded data-only SSR vs warm-start x0%s "
+        "L2 joint solve degraded data-only SSR vs the floor point "
+        "(warm-start x0 or Stage-1 fallback, whichever is cheaper)%s "
         "(%.6e > %.6e); reverting to %s (SSR %.6e) to preserve "
         "the keep-better floor",
         f" ({mode_label})" if mode_label else "",
         ssr_solved,
-        ssr_x0,
+        floor_ssr,
         revert_label,
         revert_ssr,
     )
@@ -3072,6 +3209,8 @@ def _apply_global_escape(
     multistart_data: dict[str, Any],
     *,
     warm_success: bool = True,
+    warm_loss_aware: bool = True,
+    candidate_markers: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, str | None, bool | None]:
     """Run a global escape over the data residual and keep-better vs ``x_warm``.
 
@@ -3093,7 +3232,11 @@ def _apply_global_escape(
     comparison, mirroring individual-mode ``_fit_joint_multistart``), or
     ``warm_success`` for a kept warm-start. Shared by the averaged and
     constant solvers so keep-better semantics live in ONE place. Never
-    raises — search failures fall back to ``x_warm``.
+    raises — search failures fall back to ``x_warm``. ``warm_loss_aware`` is False when
+    ``x_warm`` came from the STREAMING tier, which ignores the loss; a multistart comparison
+    with an unscored side (warm start or winner) is then made on the sum of squares (R6).
+    When the escape candidate is adopted, its combined-fit markers are copied into
+    ``candidate_markers``.
     """
     if escape_kind is None:
         return np.asarray(x_warm, dtype=np.float64), None, None
@@ -3129,6 +3272,8 @@ def _apply_global_escape(
             float(getattr(config, "cmaes_warmstart_skip_threshold", 5.0)),
         )
         return x_warm, "cmaes_warmstart_auto_skip", None
+    cand_scored = True
+    cand_markers: dict[str, Any] = {}
     try:
         if escape_kind == "cmaes":
             cand, cand_converged = _cmaes_joint_candidate(base_residual_fn, x_warm, lb, ub, config)
@@ -3137,7 +3282,7 @@ def _apply_global_escape(
             # a kept winner must not be reported converged just because it won
             # the keep-better SSR comparison (mirrors individual-mode
             # ``_fit_joint_multistart``, which threads ``ms.best.success``).
-            cand, cand_converged = _multistart_joint_candidate(
+            cand, cand_converged, cand_scored = _multistart_joint_candidate(
                 base_residual_fn,
                 x_warm,
                 lb,
@@ -3146,6 +3291,7 @@ def _apply_global_escape(
                 param_names,
                 config,
                 multistart_data,
+                markers_out=cand_markers,
             )
         else:  # pragma: no cover — unknown kind treated as no escape
             return x_warm, None, None
@@ -3163,6 +3309,17 @@ def _apply_global_escape(
         return x_warm, f"{escape_kind}_warmstart_kept", warm_success
     cand = np.asarray(cand, dtype=np.float64)
     cand_ssr = _ssr(cand)
+    if escape_kind == "multistart" and config.loss != "linear":
+        # A multistart candidate is judged by the configured cost of the data-only residual
+        # (CMA-ES candidates stay on SSR with the search they judge; both move together later).
+        # When either side was solved by the STREAMING tier, both stay on SSR (R6).
+        if warm_loss_aware and cand_scored:
+            ssr_warm = _loss_data_cost(x_warm, None, base_residual_fn, config.loss)
+            cand_ssr = _loss_data_cost(cand, None, base_residual_fn, config.loss)
+        if not cand_converged and warm_success:
+            # A failed winner never displaces a converged warm start; when the warm start also
+            # failed the two compare by cost, and the published status stays honest.
+            cand_ssr = np.inf
     logger.info(
         "Joint %s escape (%s layout): warm SSR=%.6e, escape SSR=%.6e",
         escape_kind,
@@ -3171,6 +3328,8 @@ def _apply_global_escape(
         cand_ssr,
     )
     if _escape_keeps_candidate(ssr_warm, cand_ssr):
+        if candidate_markers is not None:
+            candidate_markers.update(cand_markers)
         return cand, escape_kind, cand_converged
     return x_warm, f"{escape_kind}_warmstart_kept", warm_success
 
@@ -3899,6 +4058,7 @@ def _fit_joint_multi_phi(
             initial_params=x0,
             bounds=(lb, ub),
             config=joint_config,
+            base_residual_fn=prob.meta["base_residual_fn"],  # ranks the tiers without penalties
         )
 
     if joint_result is None:
@@ -3933,6 +4093,8 @@ def _fit_joint_multi_phi(
         floor_fallback_x0=floor_x0,
         warm_start_probe=warm_start_probe,
         mode_label="individual mode",
+        loss=config.loss,
+        solved_eligible=not flagged_ineligible(joint_result),
     )
     if reverted:
         # The covariance / uncertainties / iteration counts / L4-monitor data in
@@ -3977,8 +4139,14 @@ def _build_joint_result(
     global_escape: str | None = None,
     kept_result_success: bool | None = None,
     kept_budget_stop: bool = False,
+    retained_fit: OptimizationResult | None = None,
+    candidate_markers: dict[str, Any] | None = None,
 ) -> OptimizationResult:
     """Assemble the joint :class:`OptimizationResult` from a final parameter vector.
+
+    ``retained_fit`` is the public result of the fit an escape kept (its warm start or
+    default fit), whose chunked-GLS marker then carries over; ``candidate_markers`` are the
+    markers of an adopted escape candidate (the multistart winner).
 
     Behavior-preserving extraction of :func:`_fit_joint_multi_phi`'s result tail
     so the plain joint fit and the global escapes (CMA-ES, multistart) emit an
@@ -4325,27 +4493,44 @@ def _build_joint_result(
         mode=resolved_mode, physics_names=list(ALL_PARAM_NAMES), n_phi=n_phi
     )
 
-    return OptimizationResult(
-        parameters=parameters_full,
-        uncertainties=uncertainties_full,
-        covariance=covariance_full,
-        chi_squared=ssr,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=n_iterations,
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=[],
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        # Mirror the engine route's ``n_physics_field`` rule: the constant
-        # (frozen-scaling) layout reports ``None`` (physics-only vector, no
-        # scaling tail to disambiguate); averaged/individual report the physics
-        # count (now always the full 14) so the scaling-first
-        # ``[scaling_head | physics]`` tail is read.
-        n_physics=None if resolved_mode == "constant" else 14,
+    # ``joint_result`` is None when a global escape or a floor revert supplied the parameters;
+    # an escape that kept its warm start or default fit carries that fit's marker over.
+    solve_metadata: dict[str, Any] | None
+    if joint_result is not None:
+        solve_metadata = joint_result.metadata
+    elif retained_fit is not None:
+        solve_metadata = approximation_markers(retained_fit) or None
+    else:
+        solve_metadata = candidate_markers or None
+    recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
+
+    return stamp_fit(
+        OptimizationResult(
+            parameters=parameters_full,
+            uncertainties=uncertainties_full,
+            covariance=covariance_full,
+            chi_squared=ssr,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=n_iterations,
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
+            recovery_actions=recovery_actions,
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            # Mirror the engine route's ``n_physics_field`` rule: the constant
+            # (frozen-scaling) layout reports ``None`` (physics-only vector, no
+            # scaling tail to disambiguate); averaged/individual report the physics
+            # count (now always the full 14) so the scaling-first
+            # ``[scaling_head | physics]`` tail is read.
+            n_physics=None if resolved_mode == "constant" else 14,
+        ),
+        fitted_params_full,
+        prob.meta["base_residual_fn"],
+        config.loss,
+        loss_aware=solve_applies_loss(solve_metadata),
     )
 
 

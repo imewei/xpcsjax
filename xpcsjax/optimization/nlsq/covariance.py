@@ -331,7 +331,8 @@ def _rho(loss: str, z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         return rho0, rho1, rho2
     if loss == "soft_l1":
         t = 1.0 + z
-        return 2.0 * (np.sqrt(t) - 1.0), t**-0.5, -0.5 * t**-1.5
+        # z / (sqrt(1 + z) + 1) is exact for tiny z, where sqrt(1 + z) - 1 cancels to 0.
+        return 2.0 * (z / (np.sqrt(t) + 1.0)), t**-0.5, -0.5 * t**-1.5
     if loss == "cauchy":
         return np.log1p(z), 1.0 / (1.0 + z), -1.0 / (1.0 + z) ** 2
     if loss == "arctan":
@@ -353,13 +354,21 @@ def robust_scale_residual_jacobian(
     J = np.asarray(J, dtype=np.float64)
     if loss == "linear":
         return f, J, float(np.sum(f * f))
+    f_s, j_scale, cost = _robust_row_scale(f, loss, f_scale)
+    return f_s, J * j_scale[:, None], cost
+
+
+def _robust_row_scale(
+    f: np.ndarray, loss: str, f_scale: float
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """``(f_scaled, j_scale, cost)`` of a non-linear ``loss``; row ``i`` of ``J`` scales by ``j_scale[i]``."""
     z = (f / f_scale) ** 2
     rho0, rho1, rho2 = _rho(loss, z)
     rho0 = rho0 * f_scale**2
     rho2 = rho2 / f_scale**2
     j_scale = rho1 + 2.0 * rho2 * f * f
     j_scale = np.sqrt(np.where(j_scale < _EPS, _EPS, j_scale))
-    return f * rho1 / j_scale, J * j_scale[:, None], float(np.sum(rho0))
+    return f * rho1 / j_scale, j_scale, float(np.sum(rho0))
 
 
 # Row block for the R factor, so the rank check adds no second copy of J.
@@ -388,17 +397,39 @@ def gauss_newton_covariance(
     the estimable parameters' entries with NaN for the rest (``ValueError`` when
     none is estimable). Without it no pseudo-inverse is used.
     """
-    _, J_s, cost = robust_scale_residual_jacobian(f, J, loss=loss, f_scale=f_scale)
+    f = np.asarray(f, dtype=np.float64)
+    J = np.asarray(J, dtype=np.float64)
+    # A non-linear loss scales J's rows block by block: at 1M rows x tens of parameters a
+    # scaled copy of J beside J itself is the peak of the whole covariance step.
+    j_scale = None
+    if loss == "linear":
+        cost = float(np.sum(f * f))
+    else:
+        if f.shape != (J.shape[0],):
+            raise ValueError(
+                f"residual length {f.shape} does not match Jacobian row count {J.shape[0]}"
+            )
+        _, j_scale, cost = _robust_row_scale(f, loss, f_scale)
+
+    def rows(start: int) -> np.ndarray:
+        block = J[start : start + _QR_BLOCK_ROWS]
+        return block if j_scale is None else block * j_scale[start : start + _QR_BLOCK_ROWS, None]
+
     pcov = None
     if check_rank:
-        R = np.empty((0, J_s.shape[1]))
-        for start in range(0, J_s.shape[0], _QR_BLOCK_ROWS):
-            R = np.linalg.qr(np.vstack([R, J_s[start : start + _QR_BLOCK_ROWS]]), mode="r")
+        R = np.empty((0, J.shape[1]))
+        for start in range(0, J.shape[0], _QR_BLOCK_ROWS):
+            R = np.linalg.qr(np.vstack([R, rows(start)]), mode="r")
         pcov = rank_deficient_covariance(R, cost=cost / 2, n_data=int(n_valid), pair=pair)
     if pcov is None:
         s2 = cost / max(int(n_valid) - int(n_params), 1)
-        JTJ = J_s.T @ J_s
-        del J_s
+        if j_scale is None:
+            JTJ = J.T @ J
+        else:
+            JTJ = np.zeros((J.shape[1], J.shape[1]))
+            for start in range(0, J.shape[0], _QR_BLOCK_ROWS):
+                block = rows(start)
+                JTJ += block.T @ block
         pcov = np.linalg.inv(JTJ) * s2
     _, _, placeholder = finalize_covariance(pcov, pcov.shape[0])
     if placeholder:

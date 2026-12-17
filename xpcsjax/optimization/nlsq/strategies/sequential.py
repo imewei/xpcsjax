@@ -32,6 +32,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     restore_fixed_parameters,
     strip_fixed_parameters,
 )
+from xpcsjax.optimization.nlsq.robust_loss import host_cost
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -501,6 +502,12 @@ def split_data_by_angle(
     return subsets
 
 
+def _unit_f_scale(optimizer_kwargs: dict[str, Any]) -> float:
+    """Return the caller's ``f_scale``; absent or ``None`` (scipy's own default sentinel) is 1.0."""
+    f_scale = optimizer_kwargs.get("f_scale")
+    return 1.0 if f_scale is None else float(f_scale)
+
+
 def optimize_single_angle(
     subset: AngleSubset,
     residual_func: Callable,
@@ -541,6 +548,8 @@ def optimize_single_angle(
     Uses NLSQ LeastSquares for JAX-accelerated optimization.
     """
     logger.debug(f"Optimizing angle {subset.phi_angle:.2f} deg ({subset.n_points:,} points)")
+    # Forwarded to the solver below (f_scale is fixed at 1.0 and never forwarded by the caller).
+    loss = optimizer_kwargs.get("loss", "linear")
 
     try:
         # Sanitize dtypes: enforce float64 arrays
@@ -591,7 +600,17 @@ def optimize_single_angle(
                 )
             )
             success = bool(np.all(np.isfinite(residuals_at_fixed)))
-            cost = float(0.5 * np.sum(residuals_at_fixed**2)) if success else np.inf
+            # The solver's objective 0.5 * f_scale**2 * rho(r**2 / f_scale**2), as below.
+            f_scale = 1.0 if loss == "linear" else _unit_f_scale(optimizer_kwargs)
+            cost = (
+                np.inf
+                if not success
+                else 0.5 * host_cost(residuals_at_fixed, loss)
+                if loss == "linear" or f_scale == 1.0
+                else 0.5 * f_scale**2 * host_cost(residuals_at_fixed / f_scale, loss)
+            )
+            # A robust loss needs a finite objective too (``linear``: residuals alone, as before).
+            success = success and (loss == "linear" or bool(np.isfinite(cost)))
             return {
                 "parameters": initial_params,
                 "covariance": np.zeros((0, 0)),
@@ -641,12 +660,16 @@ def optimize_single_angle(
 
         # Get NLSQ engine and run optimization
         engine = _get_nlsq_engine()
+        # nlsq rejects scipy's ``f_scale=None`` sentinel under a robust loss; its default is 1.0
+        solver_kwargs = {
+            k: v for k, v in optimizer_kwargs.items() if not (k == "f_scale" and v is None)
+        }
         result = engine.least_squares(
             fun=residuals,
             x0=initial_params,
             bounds=(lower_bounds, upper_bounds),
             method="trf",
-            **optimizer_kwargs,
+            **solver_kwargs,
         )
 
         # Extract Jacobian for diagnostics (NLSQ returns 'jac' key)
@@ -654,15 +677,27 @@ def optimize_single_angle(
         final_jacobian_norms = _compute_final_jacobian_norms(jac, jac_sample, subset.n_points)
 
         # Compute covariance if possible
+        residuals_final = None
         try:
             # Covariance from Jacobian: (J^T J)^{-1} * s^2
-            # where s^2 = sum(r^2) / (n - p) is the residual variance estimate
+            # where s^2 = cost / (n - p) and cost = sum rho(r^2) (= sum(r^2) for ``linear``).
+            # nlsq's ``jac`` is already the loss-scaled Jacobian, so the loss enters once, in s^2.
             if jac is not None:
                 # result["fun"] is scalar cost, not residual vector — always recompute
                 residuals_final = residuals(result["x"])
                 n_residuals = len(residuals_final)
                 n_params = len(initial_params)
-                s2 = float(residuals_final @ residuals_final) / max(n_residuals - n_params, 1)
+                # A direct caller may pass ``f_scale`` to the solver: rho at that scale,
+                # f_scale**2 * rho(r**2 / f_scale**2) (the wrapper path leaves it at 1).
+                f_scale = 1.0 if loss == "linear" else _unit_f_scale(optimizer_kwargs)
+                cost_final = (
+                    float(residuals_final @ residuals_final)
+                    if loss == "linear"
+                    else host_cost(residuals_final, loss)
+                    if f_scale == 1.0
+                    else f_scale**2 * host_cost(np.asarray(residuals_final) / f_scale, loss)
+                )
+                s2 = cost_final / max(n_residuals - n_params, 1)
                 JTJ = np.asarray(jac.T @ jac, dtype=np.float64)
                 try:
                     cov = np.asarray(np.linalg.inv(JTJ)) * s2
@@ -694,6 +729,31 @@ def optimize_single_angle(
         cost = result.get("cost", np.inf)
         n_iterations = result.get("nfev", 0)
         message = result.get("message", "")
+
+        if loss != "linear":
+            # Eligible for combination only with complete, finite parameters, a finite
+            # data-only residual and a finite native objective (``linear`` keeps its rule).
+            if residuals_final is None:
+                residuals_final = residuals(result["x"])
+            invalid = [
+                name
+                for name, ok in (
+                    ("parameters", np.all(np.isfinite(np.asarray(result["x"])))),
+                    ("residual", np.all(np.isfinite(np.asarray(residuals_final)))),
+                    ("native objective", np.isfinite(cost)),
+                )
+                if not ok
+            ]
+            if invalid:
+                if success:
+                    message = f"Non-finite solve result under loss {loss!r}: {', '.join(invalid)}"
+                    logger.warning(
+                        "Angle %.2f deg: %s; excluded from the combination",
+                        subset.phi_angle,
+                        message,
+                    )
+                success = False
+                final_jacobian_norms = None
 
         return {
             "parameters": np.asarray(result["x"]),

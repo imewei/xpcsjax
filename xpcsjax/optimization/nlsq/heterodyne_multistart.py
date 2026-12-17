@@ -26,6 +26,7 @@ from xpcsjax.optimization.nlsq.multistart import (
     run_multistart_nlsq,
 )
 from xpcsjax.optimization.nlsq.results import OptimizationResult
+from xpcsjax.optimization.nlsq.robust_loss import ranking_costs, take_cost
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -91,6 +92,17 @@ def fit_nlsq_multistart_heterodyne(
     phi = np.asarray(phi)
     data = {"c2_exp": c2, "phi_angles_list": phi}
 
+    # Under a non-linear loss each start's fit is kept with the model state it left, so the
+    # winner is returned as fitted (a rerun from its seed need not reproduce it). Keyed by the
+    # fitted vector, not the seed: two starts with one seed can fit differently (each begins
+    # from the scaling state the previous fit left), and the later must not replace the winner.
+    loss = str(getattr(nlsq_cfg, "loss", "linear"))
+    ms_cfg = replace(ms_cfg, ranking_loss=loss)
+    fitted_starts: dict[bytes, tuple[OptimizationResult, tuple[np.ndarray, ...]]] = {}
+
+    def _vector_key(vector: np.ndarray) -> bytes:
+        return np.ascontiguousarray(vector, dtype=np.float64).tobytes()
+
     def _single_fit(_data, start_params):
         import time
 
@@ -105,7 +117,21 @@ def fit_nlsq_multistart_heterodyne(
             pm.reseed_initial_values(
                 {name: float(v) for name, v in zip(varying_names, start_params, strict=True)}
             )
-            res = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
+            with ranking_costs():
+                res = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
+            cost = take_cost(res)
+            key = _vector_key(res.parameters)
+            held = fitted_starts.get(key)
+            # A failed fit never overwrites a successful one landing on the same vector.
+            if loss != "linear" and (held is None or not held[0].success or res.success):
+                fitted_starts[key] = (
+                    res,
+                    (
+                        np.array(pm.get_full_values(), dtype=np.float64),
+                        np.array(model.scaling.contrast, dtype=np.float64),
+                        np.array(model.scaling.offset, dtype=np.float64),
+                    ),
+                )
             return SingleStartResult(
                 start_idx=0,
                 initial_params=start_params,
@@ -115,6 +141,7 @@ def fit_nlsq_multistart_heterodyne(
                 success=bool(getattr(res, "success", True)),
                 message=str(getattr(res, "message", "")),
                 wall_time=time.perf_counter() - t0,
+                data_cost=cost,
             )
         except (ValueError, RuntimeError, TypeError, FloatingPointError) as exc:
             return SingleStartResult(
@@ -151,7 +178,19 @@ def fit_nlsq_multistart_heterodyne(
     pm.reseed_initial_values(
         {name: float(v) for name, v in zip(varying_names, best_start, strict=True)}
     )
-    final = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
+    kept = fitted_starts.get(_vector_key(ms_result.best.final_params))
+    if kept is not None:
+        # The winner as it was fitted: its result, and the model state that fit left.
+        final, (full_values, contrast, offset) = kept
+        model.set_params(full_values)
+        model.scaling.contrast[:] = contrast
+        model.scaling.offset[:] = offset
+    else:
+        final = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
+    if loss != "linear" and not ms_result.best.success:
+        # Starts returned results but none had a finite configured cost: report failed.
+        # (A start that raised is never cached; if all raised, the rerun above raises.)
+        final.convergence_status = "failed"
 
     # Attach multistart provenance. nlsq_diagnostics defaults to None on
     # OptimizationResult, so initialise it rather than silently dropping the

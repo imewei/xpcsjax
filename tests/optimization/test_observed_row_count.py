@@ -69,7 +69,7 @@ def _masked_sigma():
     return sigma
 
 
-def _fit(monkeypatch, route, sigma, n_tile, mode="laminar_flow"):
+def _fit(monkeypatch, route, sigma, n_tile, mode="laminar_flow", loss=None):
     """Run the real stratified route on a small dataset with every cell repeated."""
     anti_degeneracy, streaming, tag = _ROUTES[route]
     standard = StrategyDecision(
@@ -97,6 +97,8 @@ def _fit(monkeypatch, route, sigma, n_tile, mode="laminar_flow"):
         dt=DT,
     )
     nlsq = {"anti_degeneracy": anti_degeneracy}
+    if loss is not None:  # absent means the default, soft_l1
+        nlsq["loss"] = loss
     if streaming:
         nlsq["use_streaming"] = True
         nlsq["hybrid_streaming"] = {

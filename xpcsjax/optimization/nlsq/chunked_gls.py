@@ -34,6 +34,16 @@ CHUNKED_GLS_NOTE = (
 )
 
 
+# The sequential per-angle route likewise combines per-angle optima (inverse-variance weights);
+# under a non-linear loss the combination does not minimize the loss over the full data.
+SEQUENTIAL_COMBINATION_KEY = "sequential_combination_approximation"
+SEQUENTIAL_COMBINATION_NOTE = (
+    f"{SEQUENTIAL_COMBINATION_KEY}: the fit combined per-angle optima, which is not "
+    "equivalent to one solve of the configured robust loss over all angles; parameters and "
+    "covariance can differ from a full-data solve"
+)
+
+
 def chunked_gls_strategy(
     *,
     stability: Literal["auto", "check", False] | None = False,
@@ -73,6 +83,48 @@ def flag_chunked_gls(info: dict[str, Any], strategy: Auto, n_points: int) -> Non
     """Set the approximation flag on ``info`` when the call fit ``n_points`` in chunks."""
     if used_chunked_gls(strategy, n_points):
         info[CHUNKED_GLS_KEY] = True
+
+
+_MARKER_NOTES = {
+    CHUNKED_GLS_KEY: CHUNKED_GLS_NOTE,
+    SEQUENTIAL_COMBINATION_KEY: SEQUENTIAL_COMBINATION_NOTE,
+}
+
+
+def approximation_markers(fit: Any) -> dict[str, bool]:
+    """Return the combined-fit markers ``fit`` carries, as ``{key: True}``.
+
+    ``fit`` is a public result (``nlsq_diagnostics``), a solver result (``metadata``) or a
+    metadata dict; a marker can also travel only as its note in ``recovery_actions`` (the
+    homodyne wrapper puts the chunked-GLS notice there).
+    """
+    tables: list[Any] = [fit] if isinstance(fit, dict) else []
+    tables += [getattr(fit, name, None) for name in ("nlsq_diagnostics", "metadata")]
+    notes = [str(a) for a in getattr(fit, "recovery_actions", None) or []]
+    return {
+        key: True
+        for key in _MARKER_NOTES
+        if any(isinstance(t, dict) and t.get(key) for t in tables)
+        or any(a.startswith(f"{key}:") for a in notes)
+    }
+
+
+def marker_notes(markers: dict[str, Any]) -> list[str]:
+    """Return the recovery note of each marker set in ``markers``."""
+    return [note for key, note in _MARKER_NOTES.items() if markers.get(key)]
+
+
+def surface_chunked_gls_diagnostics(info: Any, diagnostics: dict[str, Any]) -> list[str]:
+    """Flag ``diagnostics`` and return the recovery actions for a fit that is flagged in ``info``.
+
+    ``info`` is the metadata of the solver result that supplied the returned parameters (or
+    ``None`` when a global escape or a floor revert supplied them): the public result then
+    says, like every other chunked-GLS route, that its parameters combine per-chunk optima.
+    """
+    actions = surface_chunked_gls(info, [])
+    if actions:
+        diagnostics[CHUNKED_GLS_KEY] = True
+    return actions or []
 
 
 def surface_chunked_gls(info: Any, recovery_actions: list[str] | None) -> list[str] | None:

@@ -11,6 +11,7 @@ Part of the homodyne architecture.
 
 from __future__ import annotations
 
+import math
 import multiprocessing
 import os
 import pickle
@@ -18,7 +19,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, TimeoutError, as_completed
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -26,6 +27,7 @@ from scipy.stats import qmc
 
 from xpcsjax.config.instrument_settings import InstrumentSettingsError
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
+from xpcsjax.optimization.nlsq.chunked_gls import marker_notes
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.parameter_utils import (
     ResolvedPhysicalParameters,
@@ -112,6 +114,11 @@ class MultiStartConfig:
     # multi-start progress bar on for callers that build this config directly.
     enable_progress_bar: bool = True
     verbose: int = 1
+    # Ranking objective of this run: "linear" ranks by ``chi_squared`` (the legacy rule); any
+    # other loss ranks by ``SingleStartResult.data_cost``, the configured-loss cost of the
+    # data-only residual. A start with a non-finite one is ineligible; one with none is unscored
+    # and ranks after every scored start (by chi^2).
+    ranking_loss: str = "linear"
 
     @classmethod
     def from_nlsq_config(cls, nlsq_config: Any) -> MultiStartConfig:
@@ -144,6 +151,7 @@ class MultiStartConfig:
             degeneracy_threshold=nlsq_config.multi_start_degeneracy_threshold,
             enable_progress_bar=getattr(nlsq_config, "enable_progress_bar", True),
             verbose=getattr(nlsq_config, "verbose", 1),
+            ranking_loss=_loss_of(nlsq_config),
         )
 
     def to_nlsq_global_config(self) -> Any:
@@ -251,6 +259,11 @@ class SingleStartResult:
         Final Jacobian matrix.
     recovery_actions : list[str]
         The start's recovery actions, including any dropped-chunk notes.
+    data_cost : float | None
+        Internal: the configured-loss cost of the data-only residual at ``final_params``
+        (no penalty rows). ``None`` = not supplied; only ``ranking_loss != "linear"`` reads it.
+    approximation_markers : dict[str, Any]
+        Combined-fit markers (``chunked_gls_approximation`` ...) of the start's fit.
     """
 
     start_idx: int
@@ -268,11 +281,55 @@ class SingleStartResult:
     covariance: NDArray[np.float64] | None = None
     jacobian: NDArray[np.float64] | None = None
     recovery_actions: list[str] = field(default_factory=list)
+    data_cost: float | None = None
+    approximation_markers: dict[str, Any] = field(default_factory=dict)
 
 
 def _rank_chi2(result: SingleStartResult) -> float:
     """Ranking key: a NaN chi-squared sorts last (``min`` would keep a leading NaN)."""
     return np.inf if np.isnan(result.chi_squared) else result.chi_squared
+
+
+def _loss_of(nlsq_config: Any) -> str:
+    """Return the configured loss name of ``nlsq_config``; ``linear`` (legacy ranking) if absent."""
+    loss = getattr(nlsq_config, "loss", None)
+    return loss if isinstance(loss, str) else "linear"
+
+
+def _rank_key(result: SingleStartResult, loss: str) -> tuple[int, float]:
+    """Return the ranking key ``(tier, value)`` of a start under ``loss``; lower wins.
+
+    Tier 0 is a scored start (value: the finite configured-loss ``data_cost``). Tier 1 is an
+    unscored start: its route attached no cost (a route that is not loss-aware yet), so it ranks
+    after every scored start and among its peers by chi-squared. Tier 2 is an ineligible start:
+    a cost that is not finite, parameters that are not finite, a fit that dropped chunks (a
+    recovery note), or an unscored start whose chi-squared is not finite. A dropped-chunk start
+    keeps its score as the value, so dropped starts still order among themselves.
+    ``linear`` is the legacy chi-squared order (every start tier 0).
+    """
+    if loss == "linear":
+        return 0, _rank_chi2(result)
+    if not np.all(np.isfinite(np.asarray(result.final_params, dtype=np.float64))):
+        return 2, np.inf
+    cost = result.data_cost
+    if cost is None:
+        # No cost to check, so the fit itself must at least be finite.
+        key = (1, _rank_chi2(result)) if math.isfinite(result.chi_squared) else (2, np.inf)
+    else:
+        key = (0, float(cost)) if math.isfinite(cost) else (2, np.inf)
+    if any(a.startswith(DROPPED_CHUNKS_NOTE) for a in result.recovery_actions):
+        return 2, key[1]  # incomplete: never eligible, whatever its score
+    return key
+
+
+def _eligible(result: SingleStartResult, loss: str) -> bool:
+    """Whether ``result`` may win or be refined: it succeeded and has no non-finite cost."""
+    return bool(result.success) and _rank_key(result, loss)[0] < 2
+
+
+def _failed(result: SingleStartResult, why: str) -> SingleStartResult:
+    """Return a failed copy of ``result``; a worker's own result is never mutated."""
+    return replace(result, success=False, message=f"{why}; {result.message}".rstrip("; "))
 
 
 @dataclass
@@ -358,6 +415,7 @@ class MultiStartResult:
             "degeneracy_detected": self.degeneracy_detected,
             "total_wall_time": self.total_wall_time,
             "best_start_idx": best.start_idx,
+            **best.approximation_markers,
         }
 
         # ONE covariance rule (covariance.finalize_covariance): an absent or
@@ -397,7 +455,8 @@ class MultiStartResult:
             iterations=best.n_iterations,
             execution_time=self.total_wall_time,
             device_info={"type": "cpu", "multistart": True},
-            recovery_actions=dropped,
+            # the winner's combined-fit notes ride along with its markers (metadata only)
+            recovery_actions=[*dropped, *marker_notes(best.approximation_markers)],
             quality_flag=quality_flag,
             nlsq_diagnostics=multistart_diagnostics,
         )
@@ -782,6 +841,7 @@ def detect_degeneracy(
     results: list[SingleStartResult],
     chi_sq_threshold: float = 0.1,
     param_threshold: float = 0.2,
+    ranking_loss: str = "linear",
 ) -> tuple[bool, int, NDArray[np.int64] | None]:
     """Detect parameter degeneracy from multiple optimization results.
 
@@ -799,14 +859,25 @@ def detect_degeneracy(
     tuple[bool, int, NDArray[np.int64] | None]
         (degeneracy_detected, n_unique_basins, basin_labels)
     """
-    # Filter successful results
-    successful = [r for r in results if r.success and not np.isnan(r.chi_squared)]
+
+    # Filter successful results. Under a non-linear ``ranking_loss`` the compared value is
+    # the carried configured cost (an unscored start is left out), else the chi-squared.
+    def _value(r: SingleStartResult) -> float:
+        return r.chi_squared if ranking_loss == "linear" else _rank_key(r, ranking_loss)[1]
+
+    if ranking_loss == "linear":
+        successful = [r for r in results if r.success and not np.isnan(r.chi_squared)]
+    else:
+        # Scored starts only when there are any (costs and chi-squared are not comparable).
+        scored = [r for r in results if r.success and _rank_key(r, ranking_loss)[0] == 0]
+        unscored = [r for r in results if r.success and _rank_key(r, ranking_loss)[0] == 1]
+        successful = [r for r in (scored or unscored) if np.isfinite(_value(r))]
     if len(successful) < 2:
         return False, 1, None
 
-    # Sort by chi-squared
-    successful.sort(key=lambda r: r.chi_squared)
-    best_chi_sq = successful[0].chi_squared
+    # Sort by the compared value
+    successful.sort(key=_value)
+    best_chi_sq = _value(successful[0])
 
     # Cluster into basins. Labels are scattered back into a full-length array
     # indexed by each result's ORIGINAL position in ``results`` (sentinel -1 for
@@ -820,7 +891,7 @@ def detect_degeneracy(
     for r in successful:
         orig_i = index_of[id(r)]
         # Check chi-squared similarity
-        chi_sq_diff = abs(r.chi_squared - best_chi_sq) / (best_chi_sq + 1e-10)
+        chi_sq_diff = abs(_value(r) - best_chi_sq) / (best_chi_sq + 1e-10)
         if chi_sq_diff > chi_sq_threshold:
             # Not similar enough, leave in the "other" basin (-1)
             continue
@@ -1012,13 +1083,33 @@ def run_multistart_nlsq(
         result = single_fit_func(data, center)
         result.start_idx = 0
         result.initial_params = center
+        # The same eligibility as the ranking below: no finite configured cost, no success.
+        eligible = _eligible(result, config.ranking_loss)
+        if result.success and not eligible:
+            if config.raise_on_total_failure:
+                raise RuntimeError(
+                    "The multi-start fit has no finite configured-loss cost; no converged "
+                    "result is available (raise_on_total_failure=True)."
+                )
+            result = _failed(result, "no finite configured-loss cost")
+        elif (
+            not eligible
+            and config.raise_on_total_failure
+            and config.ranking_loss != "linear"
+            and not any(a.startswith(DROPPED_CHUNKS_NOTE) for a in result.recovery_actions)
+        ):
+            # as the ranking below: a failed start with no dropped-chunk note is a total failure
+            raise RuntimeError(
+                "The multi-start fit failed; no converged result is available "
+                "(raise_on_total_failure=True)."
+            )
 
         return MultiStartResult(
             best=result,
             all_results=[result],
             config=config,
             strategy_used="single_start_fallback",
-            n_successful=1 if result.success else 0,
+            n_successful=1 if eligible else 0,
             n_unique_basins=1,
             degeneracy_detected=False,
             total_wall_time=time.perf_counter() - start_time,
@@ -1121,8 +1212,12 @@ def run_multistart_nlsq(
     logger.info("PHASE 4: Analyzing results")
     logger.info("-" * 40)
 
-    successful = [r for r in results if r.success]
-    failed = [r for r in results if not r.success]
+    # Under a non-linear loss a start that claims success with a non-finite configured cost is
+    # not eligible: it never wins. A start with no cost at all is unscored: it ranks after every
+    # scored start (``linear`` keeps ``r.success`` and the chi-squared order).
+    rank_loss = config.ranking_loss
+    successful = [r for r in results if _eligible(r, rank_loss)]
+    failed = [r for r in results if not _eligible(r, rank_loss)]
 
     if not successful:
         logger.error("All multi-start optimizations failed!")
@@ -1131,8 +1226,11 @@ def run_multistart_nlsq(
         if len(failed) > 5:
             logger.error(f"  ... and {len(failed) - 5} more failures")
 
-        # A start that only dropped chunks is reported, not raised, and is returned
-        # ahead of a failed one so the result carries the flag.
+        # A start that only dropped chunks is reported, not raised. Under ``linear`` it is
+        # returned ahead of a failed one so the result carries the flag; under another loss
+        # every start is ranked, so a dropped-chunk start never displaces a complete one with a
+        # FINITE configured-loss cost (a complete start with an infinite cost, e.g. one that
+        # raised, can still rank behind it).
         dropped = [
             r for r in results if any(a.startswith(DROPPED_CHUNKS_NOTE) for a in r.recovery_actions)
         ]
@@ -1143,7 +1241,10 @@ def run_multistart_nlsq(
             )
 
         best = (
-            min(dropped or results, key=_rank_chi2)
+            min(
+                (dropped or results) if rank_loss == "linear" else results,
+                key=lambda r: _rank_key(r, rank_loss),
+            )
             if results
             else SingleStartResult(
                 start_idx=0,
@@ -1154,8 +1255,16 @@ def run_multistart_nlsq(
                 message="All optimizations failed",
             )
         )
+        if best.success:  # claimed success without a finite configured cost: publish it failed
+            best = _failed(best, "no finite configured-loss cost")
     else:
-        best = min(successful, key=_rank_chi2)
+        best = min(successful, key=lambda r: _rank_key(r, rank_loss))
+        if rank_loss != "linear" and all(r.data_cost is None for r in successful):
+            logger.warning(
+                "Multi-start under loss=%r: no start reported a configured-loss cost (its route "
+                "is not loss-aware yet), so the winner is chosen by chi-squared.",
+                rank_loss,
+            )
         logger.info(f"Successful optimizations: {len(successful)}/{len(results)}")
         if failed:
             logger.warning(f"Failed optimizations: {len(failed)}")
@@ -1174,8 +1283,8 @@ def run_multistart_nlsq(
             config.refinement_ftol,
         )
         logger.info("-" * 40)
-        success_idx = [i for i, r in enumerate(results) if r.success]
-        success_idx.sort(key=lambda i: _rank_chi2(results[i]))
+        success_idx = [i for i, r in enumerate(results) if _eligible(r, rank_loss)]
+        success_idx.sort(key=lambda i: _rank_key(results[i], rank_loss))
         n_improved = 0
         for i in success_idx[: config.refine_top_k]:
             original = results[i]
@@ -1191,21 +1300,21 @@ def run_multistart_nlsq(
             # keep-better: adopt the refined fit only when it strictly improves.
             if (
                 refined is not None
-                and refined.success
-                and _rank_chi2(refined) < _rank_chi2(original)
+                and _eligible(refined, rank_loss)
+                and _rank_key(refined, rank_loss) < _rank_key(original, rank_loss)
             ):
                 refined.start_idx = original.start_idx
                 refined.initial_params = original.initial_params
                 results[i] = refined
                 n_improved += 1
         logger.info("PHASE 5: %d/%d refined result(s) improved", n_improved, config.refine_top_k)
-        successful = [r for r in results if r.success]
+        successful = [r for r in results if _eligible(r, rank_loss)]
         if successful:
-            best = min(successful, key=_rank_chi2)
+            best = min(successful, key=lambda r: _rank_key(r, rank_loss))
 
     # Degeneracy detection
     degeneracy_detected, n_unique_basins, basin_labels = detect_degeneracy(
-        results, config.degeneracy_threshold
+        results, config.degeneracy_threshold, ranking_loss=rank_loss
     )
 
     total_time = time.perf_counter() - start_time

@@ -26,7 +26,7 @@ from xpcsjax.optimization.exceptions import NLSQOptimizationError
 from xpcsjax.optimization.nlsq.anti_degeneracy_controller import (
     AntiDegeneracyController,
 )
-from xpcsjax.optimization.nlsq.config import safe_float, safe_int
+from xpcsjax.optimization.nlsq.config import resolve_loss_name, safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, gauss_newton_covariance
 from xpcsjax.optimization.nlsq.data_prep import (
     full_sigma_grid,
@@ -41,6 +41,13 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
     shared_head_hold,
     strip_by_mask,
     zero_held_covariance,
+)
+from xpcsjax.optimization.nlsq.robust_loss import (
+    data_cost,
+    host_cost,
+    keeps_candidate,
+    layer_candidate_cost,
+    robust_cost,
 )
 from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
@@ -246,6 +253,30 @@ def _n_contributing_rows(stratified_data: Any, sigma: Any = None) -> int:
 _MAX_POLISH_RESTARTS = 5
 
 
+def _native_solve_usable(result: Any, loss: str) -> bool:
+    """Whether a native solve may be used.
+
+    Always under ``linear``; under a robust loss only with finite parameters, a finite native
+    cost (a huge residual can make nlsq's cost infinite) and a finite sum of squared residuals.
+    """
+    if loss == "linear":
+        return True
+    cost = result.get("cost")
+    if not (
+        cost is not None
+        and np.isfinite(cost)
+        and np.all(np.isfinite(np.asarray(result["x"], dtype=np.float64)))
+    ):
+        return False
+    # A bounded rho keeps the native cost finite while the residuals' sum of squares overflows;
+    # the data cost taken on that vector later would reject the solve.
+    fun = result.get("fun")
+    if fun is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            return bool(np.isfinite(np.sum(np.square(np.asarray(fun, dtype=np.float64)))))
+    return True
+
+
 def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any) -> Any:
     """Restart from a status 2, 3 or 4 stop until a restart stops gaining.
 
@@ -257,7 +288,11 @@ def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any
     when no restart is kept. An ordinary error in a restart keeps the best result so far;
     typed optimization failures and ``MemoryError`` propagate. A solve that a kept restart
     replaces loses its ``fun`` and ``jac`` entries in place; the caller never sees it again.
+
+    Under a non-linear ``kwargs["loss"]`` a restart with non-finite parameters or native cost
+    is never kept, and a usable restart replaces a solve that is not usable.
     """
+    loss = kwargs.get("loss", "linear")
     best = result
     for _ in range(_MAX_POLISH_RESTARTS):
         if best.get("status") not in (2, 3, 4):
@@ -271,7 +306,9 @@ def _polish_early_stop(ls: Any, kwargs: dict, result: Any, ftol: float, log: Any
                 f"Polish restart failed ({type(exc).__name__}: {exc}); keeping the best solve so far"
             )
             break
-        if not (polish.get("success") and polish["cost"] < best["cost"] * (1.0 - ftol)):
+        if not polish.get("success") or not _native_solve_usable(polish, loss):
+            break
+        if _native_solve_usable(best, loss) and not polish["cost"] < best["cost"] * (1.0 - ftol):
             break
         log.info(
             f"Polish restart lowered the cost {best['cost']:.8e} -> {polish['cost']:.8e} "
@@ -829,6 +866,8 @@ def fit_with_stratified_least_squares(
     opt_xtol = safe_float(cfg.get("xtol"), 1e-8)
     opt_gtol = safe_float(cfg.get("gtol"), 1e-8)
     opt_max_nfev = safe_int(cfg.get("max_iterations"), 1000)
+    # Every solve below minimizes this loss (f_scale 1); an absent setting is soft_l1.
+    loss = resolve_loss_name(cfg.get("loss"))
 
     ls = LeastSquares(enable_stability=True, enable_diagnostics=True)
 
@@ -843,6 +882,7 @@ def fit_with_stratified_least_squares(
         if bounds is not None
         else (np.full(len(initial_params), -np.inf), np.full(len(initial_params), np.inf)),
         method="trf",  # Trust Region Reflective
+        loss=loss,
         ftol=opt_ftol,
         xtol=opt_xtol,
         gtol=opt_gtol,
@@ -856,6 +896,7 @@ def fit_with_stratified_least_squares(
     result = ls.least_squares(**_ls_kwargs)
 
     result = _polish_early_stop(ls, _ls_kwargs, result, opt_ftol, log)
+    _solve_usable = _native_solve_usable(result, loss)
 
     optimization_time = time.perf_counter() - optimization_start
     log.info(f"Optimization completed in {optimization_time:.2f}s")
@@ -974,7 +1015,16 @@ def fit_with_stratified_least_squares(
     _lam_layer_outcome: dict[str, Any] | None = None
     if ad_controller is not None and ad_controller.is_enabled and ad_controller.execute_layers:
         _keep_tol = 1e-3
-        ssr_baseline = float(np.sum(np.asarray(_solver_residual_fn(popt), dtype=np.float64) ** 2))
+        # The configured loss's cost over the data rows (plain SSR under ``linear``).
+        # An unusable solve (never under ``linear``) ranks last: any eligible candidate replaces it.
+        # Under a robust loss the incumbent follows data_cost's rules, like the challenger below.
+        ssr_baseline = (
+            np.inf
+            if not _solve_usable
+            else host_cost(_solver_residual_fn(popt), loss)
+            if loss == "linear"
+            else data_cost(popt, None, lambda p: np.asarray(_solver_residual_fn(p)), loss)
+        )
         _reg_mode = str(getattr(ad_controller.config, "regularization_mode", "none"))
         _l3_active = (_reg_mode != "none") and (ad_controller.regularizer is not None)
         _l2_applicable = (
@@ -998,7 +1048,7 @@ def fit_with_stratified_least_squares(
 
                 def _lam_loss_jax(p: jnp.ndarray) -> jnp.ndarray:
                     r = jnp.asarray(_solver_residual_fn(p))
-                    ssr = jnp.sum(r**2)
+                    ssr = jnp.sum(r**2) if loss == "linear" else robust_cost(r, loss)
                     if _reg is not None:
                         nd = r.shape[0]
                         ssr = ssr + _reg.compute_regularization_jax(p, ssr / nd, nd)
@@ -1035,10 +1085,17 @@ def fit_with_stratified_least_squares(
                 _cand = np.asarray(_hres.x, dtype=np.float64)
                 if bounds is not None:
                     _cand = np.clip(_cand, bounds[0], bounds[1])
-                _cand_ssr = float(
-                    np.sum(np.asarray(_solver_residual_fn(_cand), dtype=np.float64) ** 2)
+                _cand_ssr = layer_candidate_cost(
+                    host_cost(_solver_residual_fn(_cand), loss)
+                    if loss == "linear"
+                    else data_cost(  # chi^2 overflow: inf
+                        _cand, None, lambda p: np.asarray(_solver_residual_fn(p)), loss
+                    ),
+                    _hres.x,
+                    getattr(_hres, "fun", None),
+                    loss,
                 )
-                if _cand_ssr <= ssr_baseline * (1.0 + _keep_tol):
+                if keeps_candidate(_cand_ssr, ssr_baseline, _keep_tol, loss):
                     popt = _cand
                     _lam_hier_active = True
                     _lam_reg_active = bool(_l3_active)
@@ -1129,6 +1186,15 @@ def fit_with_stratified_least_squares(
             "No covariance on the accepted execute_layers L2 branch; reporting "
             "NaN uncertainties (covariance_is_placeholder=True)."
         )
+    elif not _solve_usable:
+        # The solve is a failed result (non-finite native cost): no estimator applies to it.
+        pcov = np.full((len(popt), len(popt)), np.nan)
+        _cov_is_placeholder = True
+        log.warning(
+            "Non-finite native solve under loss=%r; reporting NaN uncertainties "
+            "(covariance_is_placeholder=True).",
+            loss,
+        )
     elif n_observed <= n_params_effective:
         pcov = np.full((len(popt), len(popt)), np.nan)
         _cov_is_placeholder = True
@@ -1163,15 +1229,15 @@ def fit_with_stratified_least_squares(
 
             J = _chunked_jacfwd_dense(_solver_residual_fn, popt)
             try:
-                # Plain SSR / linear loss: this solver runs the unweighted
-                # least-squares objective (no robust loss is passed), so the
-                # matching estimator is ``SSR/(n_real - p_eff) · (JᵀJ)⁻¹``.
+                # The solver minimized ``loss``, so the matching estimator is
+                # ``cost/(n_real - p_eff) · (J_sᵀJ_s)⁻¹`` on the robust-scaled
+                # residual/Jacobian (plain SSR/(n - p) · (JᵀJ)⁻¹ for ``linear``).
                 pcov = gauss_newton_covariance(
                     np.asarray(final_residuals),
                     J,
                     n_valid=n_observed,
                     n_params=int(n_params_effective),
-                    loss="linear",
+                    loss=loss,
                 )
             except (np.linalg.LinAlgError, ValueError) as _exc:
                 log.warning(
@@ -1219,12 +1285,21 @@ def fit_with_stratified_least_squares(
     # Extract convergence information
     success = result.get("success", False)
     message = result.get("message", "Optimization completed")
+    if not _solve_usable:
+        # Validated where the solve was produced: nlsq can flag success on a solve whose cost
+        # overflowed. Only an accepted execute_layers candidate (below) can supersede it.
+        success = False
+        message = (
+            f"Non-finite native solve under loss={loss!r} (cost={result.get('cost')}); "
+            "the result is not usable"
+        )
     nfev = result.get("nfev", 0)
     nit = result.get("nit", 0)
     # R2a (status-grading parity): expose the SciPy/NLSQ termination code + reason
     # so the wrapper can grade a max_nfev-limited good-chi^2 solve as ``max_iter``
     # rather than a blanket ``failed`` (the heterodyne path already threads this).
-    status = result.get("status")
+    # An unusable native solve keeps no status, so it cannot be graded ``max_iter``.
+    status = result.get("status") if (_solve_usable or _lam_layer_outcome is not None) else None
     # When an execute_layers candidate replaced popt, the reported outcome must
     # describe the LAYER that produced it, not the stale baseline solve.
     if _lam_layer_outcome is not None:
@@ -1242,7 +1317,20 @@ def fit_with_stratified_least_squares(
     # would be a shape mismatch.
     initial_residuals = residual_fn(_initial_params_full)
     initial_cost = float(np.sum(initial_residuals**2))
-    cost_reduction = (initial_cost - final_cost) / initial_cost if initial_cost > 0 else 0
+    # ``initial_cost`` / ``final_cost`` stay plain SSR; the progress check compares the
+    # solved objective on both sides (the same numbers under ``linear``).
+    if loss == "linear":
+        _progress_initial, _progress_final = initial_cost, final_cost
+    else:
+        _progress_initial = host_cost(initial_residuals, loss)
+        _progress_final = host_cost(final_residuals, loss)
+        # data_cost's rules: finite parameters, residual, cost and chi^2 (no overflow)
+        if not np.isfinite(data_cost(popt, None, lambda _p: np.asarray(final_residuals), loss)):
+            success = False
+            message = f"Non-finite parameters or cost at the solution under loss={loss!r}"
+    cost_reduction = (
+        (_progress_initial - _progress_final) / _progress_initial if _progress_initial > 0 else 0
+    )
     params_changed = not np.allclose(popt, _initial_params_full, rtol=1e-8)
 
     # Log results
@@ -1388,6 +1476,9 @@ def fit_with_stratified_least_squares(
         # The covariance's parameter count; the wrapper's reduced chi-squared uses it.
         "n_params_effective": int(n_params_effective),
         "n_observed": n_observed,
+        # Whether the RETURNED vector came from a usable solve: an accepted execute_layers
+        # candidate supersedes an unusable baseline.
+        "native_solve_usable": bool(_solve_usable or _lam_layer_outcome is not None),
     }
     if anti_degeneracy_info:
         info["anti_degeneracy"] = anti_degeneracy_info

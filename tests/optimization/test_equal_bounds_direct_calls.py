@@ -47,16 +47,21 @@ _ROUTES = {
 }
 
 
-def _direct_fit(route, monkeypatch, *, held, omit_bounds=False, dense_seed=False, free=False):
+def _direct_fit(
+    route, monkeypatch, *, held, omit_bounds=False, dense_seed=False, free=False, loss=None
+):
     """One direct solver call; ``held`` holds alpha by equal bounds, else ``fixed_parameters``.
 
     ``free`` holds nothing at all. ``dense_seed`` starts from
-    ``[contrast x 2 | offset x 2 | physics]`` on two angles.
+    ``[contrast x 2 | offset x 2 | physics]`` on two angles. ``loss`` pins
+    ``optimization.nlsq.loss`` (the default is ``soft_l1``).
     """
     n_phi, extra = _ROUTES[route]
     if dense_seed:
         n_phi = 2
     optimization = {"max_iterations": 3, **(extra or {})}
+    if loss is not None:
+        optimization["nlsq"] = {"loss": loss}
     config = ConfigManager(
         config_override=base._config(
             _MODE,
@@ -106,7 +111,13 @@ def test_direct_call_with_a_dense_seed_and_no_bounds_holds_a_configured_fixed_pa
 ):
     # Sequential only: a dense seed on the standard path does not converge even with explicit
     # bounds (rank-deficient Jacobian), so it says nothing about the omitted bounds.
-    result = _direct_fit("sequential", monkeypatch, held=False, omit_bounds=True, dense_seed=True)
+    # Pinned to ``linear``: under the default ``soft_l1`` the per-angle sub-fits need ~2300-2500
+    # evaluations (they converge within the robust default budget of 10000, not within linear's
+    # 1000). A convergence-budget matter, not the held-parameter rule under test (the
+    # omitted-bounds soft_l1 case is covered above).
+    result = _direct_fit(
+        "sequential", monkeypatch, held=False, omit_bounds=True, dense_seed=True, loss="linear"
+    )
 
     index = len(result.parameters) - _N_PHYSICAL + 1  # alpha
     assert len(result.parameters) == 2 * 2 + _N_PHYSICAL

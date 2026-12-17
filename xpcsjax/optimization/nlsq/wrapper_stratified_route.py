@@ -41,6 +41,7 @@ from xpcsjax.optimization.nlsq.memory import NLSQStrategy, config_memory_fractio
 from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
 from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
+from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -573,6 +574,8 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
+                # No cost is attached: the hybrid solve does not minimize the configured loss
+                # yet, so a multistart ranks this start as unscored (ruling R6).
                 return result
 
             except AntiDegeneracyConfigError:
@@ -607,6 +610,11 @@ def run_stratified_ls_route(
                 f"Anti-Degeneracy config loaded: per_angle_mode="
                 f"{anti_degeneracy_config.get('per_angle_mode', 'auto')}"
             )
+    elif isinstance(config, dict):
+        # Only the loss is forwarded: a plain dict's other settings were never read here, so
+        # honouring them would move results off main. Without the loss ``linear`` would resolve
+        # to the ``soft_l1`` default.
+        nlsq_config_dict = {"loss": extract_nlsq_settings(config).get("loss")}
 
     # Call stratified least_squares optimization
     try:
@@ -737,6 +745,15 @@ def run_stratified_ls_route(
         )
         logger.info("=" * 80)
 
+        rank_loss = getattr(wrapper, "_rank_loss", None)
+        if rank_loss is not None:
+            stamp_cost(
+                result,
+                final_residuals,
+                str(rank_loss),
+                loss_aware=True,  # LS uses the loss
+                native_cost=None if info.get("native_solve_usable", True) else float("inf"),
+            )
         return result
 
     except MemoryError:

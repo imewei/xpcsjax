@@ -196,6 +196,24 @@ def safe_positive_int(value: Any, default: int) -> int:
 VALID_LOSS_FUNCTIONS = {"linear", "soft_l1", "huber", "cauchy", "arctan"}
 
 
+def resolve_loss_name(value: Any) -> str:
+    """Return the loss name to use: ``None`` (absent or YAML null) means ``"soft_l1"``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not one of :data:`VALID_LOSS_FUNCTIONS` (names are case-sensitive).
+    """
+    if value is None:
+        return "soft_l1"
+    if not isinstance(value, str) or value not in VALID_LOSS_FUNCTIONS:
+        raise ValueError(
+            f"Invalid NLSQ loss {value!r}; valid loss names (case-sensitive): "
+            f"{sorted(VALID_LOSS_FUNCTIONS)}"
+        )
+    return value
+
+
 @dataclass
 class HybridRecoveryConfig:
     """Configuration for hybrid streaming optimizer recovery strategy.
@@ -533,7 +551,7 @@ class NLSQConfig:
             workflow=safe_str(config_dict.get("workflow"), "auto"),
             goal=safe_str(config_dict.get("goal"), "quality"),
             # Loss function
-            loss=safe_str(config_dict.get("loss"), "soft_l1"),
+            loss=resolve_loss_name(config_dict.get("loss")),
             trust_region_scale=safe_float(config_dict.get("trust_region_scale"), 1.0),
             # Convergence
             max_iterations=safe_int(config_dict.get("max_iterations"), 1000),

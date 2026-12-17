@@ -11,11 +11,103 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Changed
+
+- **The configured `optimization.nlsq.loss` is now minimized on every Stage-1 route, not only
+  named in the config.** Under a non-linear loss (`soft_l1`, `huber`, `cauchy`, `arctan`; the
+  default is `soft_l1`) fitted values and uncertainties change, first of all for homodyne
+  multi-angle fits of 1M points and up (the stratified least-squares route), and also for the
+  sequential per-angle route, the stratified least-squares route of `two_component`, and the
+  `two_component` fallback tiers. `loss: linear` keeps the previous fits.
+  - Under a non-linear loss, candidates and keep-better gates (layer 2/3 candidates, multistart
+    starts, multistart escapes against the plain fit, fallback tiers) are ranked by the
+    configured-loss cost over the data rows. A non-finite or incomplete candidate is ineligible
+    and ranks last. `chi_squared` stays the plain sum of squares. CMA-ES escapes still compare
+    the plain sum of squares (see below).
+  - Direct callers of the stratified least-squares solvers that pass no `loss` now get `soft_l1`.
+  - A plain-dict config's `loss` is now honoured by the stratified least-squares route (it was
+    resolved to `soft_l1`, so `loss: linear` no longer matched the previous fits for dict callers).
+  - An unknown loss name is rejected when a fit starts (`fit_nlsq` / `fit_nlsq_jax`), before any
+    route or solver runs; the configuration itself loads without validating it. The
+    `two_component` direct entries (`fit_nlsq_jax` with an `NLSQConfig`, `fit_nlsq_multi_phi`)
+    reject an unknown loss name the same way, before any solve.
+  - On `two_component` fits (the primary `NLSQAdapter` solve and the `NLSQWrapper` fallback
+    tiers), `lm` is coerced to `trf` under a non-linear loss, because nlsq's `lm` supports only
+    `linear`; `lm` with `linear` is unchanged.
+  - The chunked-GLS approximation marker (`chunked_gls_approximation`) now also appears, only
+    when the LARGE tier fitted in chunks, on the public result of `two_component` joint fits
+    (linear loss included), also when a global escape keeps that fit. Multistart results carry the combined-fit markers
+    (`chunked_gls_approximation`, `sequential_combination_approximation`) found in the selected
+    start's `nlsq_diagnostics` or `recovery_actions`. A single homodyne fit lists the chunked-GLS
+    note in `recovery_actions`, not in `nlsq_diagnostics`; a multistart result carries the
+    selected start's marker in both (`nlsq_diagnostics` and its `recovery_actions` note), also
+    when a `two_component` multistart escape adopts that start. Metadata
+    only: no fitted number moves, and under `loss: linear` results change only by the marker and
+    note appearing.
+  - A fit whose chi-squared overflows (a robust cost can stay finite where the plain sum of
+    squares does not) is ineligible: it ranks last in a multistart and the sequential per-angle
+    route and the stratified least-squares routes report it as `failed`, not `converged`, and
+    their layer-2 gates do not adopt such a candidate and replace such a baseline with an eligible
+    one. A stratified least-squares fit whose native
+    solve was rejected ranks last too, unless an accepted layer 2/3 candidate replaced it. In the
+    `two_component` single-angle comparison and the multistart best-versus-default pick, a valid
+    fit that carries no configured-loss cost now beats an ineligible one; the single-angle result
+    is `failed` only when both fits are ineligible. With
+    the `two_component` STREAMING tier requested but the streaming backend unavailable, the fit
+    ran with the configured loss and is now ranked by it.
+  - Still plain least squares, whatever the configured loss (loss-aware in a follow-up):
+    the `two_component` STREAMING tier (which now logs a warning), out-of-core,
+    hybrid streaming and CMA-ES. In a multistart, a start fitted by one of the first three
+    carries no configured-loss cost: it ranks below every start that does, and when no start
+    has one the winner is chosen by chi-squared with a warning. The keep-better of a
+    `two_component` multistart escape against its warm start or default fit also compares
+    chi-squared when either side carries no cost. When every start fails under a non-linear
+    loss, a start that dropped chunks never displaces a complete start with a finite
+    configured-loss cost (a complete start with an infinite cost, e.g. one that raised, can
+    still rank behind it), and `raise_on_total_failure=True` now also raises for a failed fit at
+    zero-volume bounds.
+  - The robust joint keep-better floor of a heterodyne fit now also weighs the Stage 1
+    fallback: under a non-linear loss a solve that is worse than the cheaper of the seed and
+    the Stage 1 fallback reverts to that one. `linear` is unchanged.
+  - Under a non-linear loss the sequential per-angle sub-fits stop at `xtol=1e-12` (was the
+    default `1e-8`, which ended them after 2-3 steps, up to 3% above their minimum). Their
+    evaluation budget, when `optimization.nlsq.max_iterations` is unset, is now 10000 (the
+    templates' value; was 1000), since an ill-conditioned sub-fit can need ~1600 evaluations
+    to reach it. A configured budget is used as given; an explicit `max_iterations: null` counts
+    as unset. `linear` sub-fits are unchanged. A polish restart whose squared residuals overflow
+    is no longer kept over a usable solve.
+  - Under a non-linear loss, of two `two_component` fallback attempts in the same tier the one
+    with the lower configured-loss cost is kept (a tie keeps the later one); `linear` still keeps
+    the last attempt.
+  - Under a non-linear loss, a `two_component` fallback fit from the STREAMING tier (plain least
+    squares) ranks below every fallback fit that minimized the configured loss, across tiers and
+    among retries (STREAMING fits order among themselves by reduced chi-squared); `linear` keeps
+    the reduced chi-squared order.
+  - Under a non-linear loss, when a `two_component` fallback tier stops on its evaluation budget,
+    a strictly better poor fit from an earlier tier is returned instead (with its own status); the
+    cascade still stops there. `linear` returns the budget stop as before.
+  - A homodyne stratified least-squares fit whose native solve was rejected is reported `failed`,
+    never `max_iter`.
+  - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
+    (`tests/optimization/test_unified_loss_reference.py`), including each sequential per-angle
+    sub-fit on its own problem.
+  - A robust-loss covariance rejects a residual vector whose length differs from the Jacobian's
+    row count with an explicit `ValueError` (mapped to the NaN placeholder by its callers). The
+    blocked robust computation would otherwise have used different row sets for cost and
+    curvature; the previous full-matrix product failed on the mismatch with a numpy error.
+    `linear` is unchanged.
+
 ### Fixed
 
 - `two_component` fits with a fixed or tied physics parameter failed to evaluate the
   fitted surface (`ValueError: Expected N varying values, got 14`), so no `c2_fitted`,
   plots or fit-quality metrics were produced.
+- `optimize_per_angle_sequential` / `optimize_single_angle` called directly with a robust
+  `loss` and an `f_scale` other than 1 scaled the per-angle covariance at unit scale; it now
+  uses the `f_scale` the solver used. Fits through `fit_nlsq` are unchanged (`f_scale` 1).
+- Direct callers of `optimize_per_angle_sequential` / `optimize_single_angle` that pass
+  `f_scale=None` (scipy's default sentinel) work again under every loss; `None` means 1.0.
+  Under `linear` an array `f_scale` is ignored again, as before, instead of raising TypeError.
 - The APS-U reader mislabelled (q, phi) when the dynamic partition is sparse: it read each
   `processed_bins` entry as a position on the full q x phi grid. It now maps the dynamic bin
   through `xpcs/qmap/dynamic_index_mapping` and raises on an unusable mapping. Files without

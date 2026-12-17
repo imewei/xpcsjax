@@ -87,6 +87,16 @@ def test_gauss_newton_covariance_is_strict():
         gauss_newton_covariance(f, J, n_valid=5, n_params=2)
 
 
+def test_gauss_newton_covariance_rejects_row_mismatch_under_robust_loss():
+    rng = np.random.default_rng(0)
+    J = rng.normal(size=(5, 2))
+    f = rng.normal(size=6)  # one more residual than Jacobian rows
+    with pytest.raises(ValueError, match="Jacobian row count"):
+        gauss_newton_covariance(f, J, n_valid=5, n_params=2, loss="soft_l1")
+    # linear is untouched by the guard
+    assert gauss_newton_covariance(f, J, n_valid=5, n_params=2).shape == (2, 2)
+
+
 def test_rescale_covariance_dof():
     pcov = np.eye(2)
     np.testing.assert_allclose(

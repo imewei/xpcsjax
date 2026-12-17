@@ -154,7 +154,11 @@ from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
 )
 
-from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls
+from xpcsjax.optimization.nlsq.chunked_gls import (
+    SEQUENTIAL_COMBINATION_KEY,
+    SEQUENTIAL_COMBINATION_NOTE,
+    surface_chunked_gls,
+)
 
 # Fallback chain logic (extracted to fallback_chain.py)
 from xpcsjax.optimization.nlsq.fallback_chain import (
@@ -231,7 +235,13 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
-from xpcsjax.optimization.nlsq.config import safe_float, safe_int, safe_positive_int
+from xpcsjax.optimization.nlsq.config import (
+    resolve_loss_name,
+    safe_float,
+    safe_int,
+    safe_positive_int,
+)
+from xpcsjax.optimization.nlsq.robust_loss import data_cost, stamp_cost
 from xpcsjax.optimization.nlsq.heterodyne_config import safe_bool
 
 # Module-level logger
@@ -888,8 +898,13 @@ class NLSQWrapper(NLSQAdapterBase):
         *,
         on_iteration: "Callable[[int, float], None] | None" = None,
         resolved_physical: ResolvedPhysicalParameters | None = None,
+        rank_cost: bool = False,
     ) -> OptimizationResult:
         """Execute NLSQ optimization with automatic strategy selection.
+
+        ``rank_cost`` (internal; multistart workers): under a non-linear loss, attach the
+        configured-loss cost of the data-only residual to the result privately
+        (``robust_loss.take_cost``); routes without a data residual attach none.
 
         Primary public entry point of :class:`NLSQWrapper`. Selects a
         memory-aware strategy, prepares bounds and transforms, runs the NLSQ
@@ -991,6 +1006,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         nlsq_settings = self._extract_nlsq_settings(config)
         loss_name = nlsq_settings.get("loss") or "soft_l1"
+        self._rank_loss = loss_name if rank_cost and loss_name != "linear" else None
         # Resolve recovery-path solver tolerances from the config so the
         # error-recovery executor honors user ftol/gtol/xtol/max_iterations instead
         # of its hard-coded 1e-6 / 5000 defaults. Keys left unset fall back inside
@@ -2407,6 +2423,11 @@ class NLSQWrapper(NLSQAdapterBase):
             n_data_observed=n_data_observed,
             dropped_chunks=info.get("dropped_chunks"),
         )
+        if getattr(self, "_rank_loss", None) is not None:
+            # The fallback chain's STREAMING tier ignores the loss: that fit stays unscored.
+            stamp_cost(
+                result, final_residuals, self._rank_loss, loss_aware=bool(info["loss_aware"])
+            )
 
         # A fixed physical parameter's true covariance diagonal is exactly 0 --
         # `result.covariance` already reflects that (the restore block above never
@@ -3499,14 +3520,25 @@ class NLSQWrapper(NLSQAdapterBase):
         # Run sequential optimization
         logger.info(f"Starting per-angle optimization with {len(np.unique(phi_flat))} angles...")
 
+        # Every angle minimizes the configured loss; f_scale is fixed at 1.0, so it is not forwarded.
+        loss = resolve_loss_name(nlsq_config.get("loss"))
+        # An unset budget is 10000 (the templates' nlsq.max_iterations) for a robust loss: at
+        # xtol=1e-12 an ill-conditioned sub-fit can need ~1600 evaluations. Linear keeps main's 1000.
+        max_nfev = nlsq_config.get("max_iterations", 1000 if loss == "linear" else 10000)
+        if max_nfev is None and loss != "linear":
+            # A bare YAML ``max_iterations:`` is unset; linear passes None through as on main.
+            max_nfev = 10000
         least_squares_kwargs: dict[str, Any] = {
-            "max_nfev": nlsq_config.get("max_iterations", 1000),
+            "max_nfev": max_nfev,
             "ftol": nlsq_config.get("tolerance", 1e-8),
+            "loss": loss,
         }
+        if loss != "linear":
+            # The default xtol=1e-8 with unit x_scale stops a robust sub-fit after 2-3 steps,
+            # above its minimum (D0 ~ 1e4); linear keeps main's stopping rule.
+            least_squares_kwargs["xtol"] = 1e-12
         if "diff_step" in nlsq_config:
             least_squares_kwargs["diff_step"] = nlsq_config["diff_step"]
-        if "f_scale" in nlsq_config:
-            least_squares_kwargs["f_scale"] = nlsq_config["f_scale"]
         if x_scale_value is not None:
             least_squares_kwargs["x_scale"] = x_scale_value
 
@@ -3557,6 +3589,15 @@ class NLSQWrapper(NLSQAdapterBase):
             combined_solver, phi_flat, t1_flat, t2_flat, g2_flat, sigma_rows
         )
         chi_squared = float(np.sum(final_residuals**2))
+        # Under a robust loss the combined vector must itself be a valid fit before success is
+        # published: complete, finite parameters, a finite full-data residual, objective and
+        # chi-squared (data_cost's rules: a robust cost can stay finite where chi^2 overflows).
+        combined_is_valid = loss == "linear" or bool(
+            np.all(np.isfinite(combined_physical))
+            and np.isfinite(
+                data_cost(combined_solver, None, lambda _p: np.asarray(final_residuals), loss)
+            )
+        )
         n_data = len(phi_flat)
         # A fixed slot (lower == upper) is restored into the vector but was never
         # estimated, so it must not consume a degree of freedom.
@@ -3633,7 +3674,7 @@ class NLSQWrapper(NLSQAdapterBase):
 
         diagnostics_payload = {
             "solver_settings": {
-                "loss": nlsq_config.get("loss", "linear"),
+                "loss": loss,
                 "x_scale": nlsq_config.get("x_scale", "jac"),
                 "strategy": "sequential_per_angle",
                 "jac_sample_size": JAC_SAMPLE_SIZE,
@@ -3666,8 +3707,25 @@ class NLSQWrapper(NLSQAdapterBase):
         # reports inactive markers (None -> markers). Strictly diagnostic.
         diagnostics_payload.update(_laminar_anti_degeneracy_block(None))
 
+        # Per-angle optima are combined, so a non-linear loss is not minimized over all angles.
+        recovery_actions = [
+            f"Sequential per-angle optimization: {sequential_result.n_angles_optimized} angles converged"
+        ]
+        if loss != "linear":
+            diagnostics_payload[SEQUENTIAL_COMBINATION_KEY] = True
+            logger.warning(SEQUENTIAL_COMBINATION_NOTE)
+            recovery_actions.append(SEQUENTIAL_COMBINATION_NOTE)
+
         # Determine convergence status
-        if sequential_result.success_rate >= min_success_rate:
+        if not combined_is_valid:
+            logger.warning(
+                "Sequential combined result is not finite under loss %r (parameters, residual "
+                "or objective); reporting the fit as failed.",
+                loss,
+            )
+            convergence_status = "failed"
+            quality_flag = "poor"
+        elif sequential_result.success_rate >= min_success_rate:
             convergence_status = "converged"
             quality_flag = "good" if sequential_result.success_rate > 0.8 else "marginal"
             if quality_flag == "good" and not np.isfinite(reduced_chi_squared):
@@ -3730,7 +3788,7 @@ class NLSQWrapper(NLSQAdapterBase):
         logger.info(f"  Weighting: {weighting}")
         logger.info("=" * 80)
 
-        return OptimizationResult(
+        seq_out = OptimizationResult(
             parameters=combined_physical,
             uncertainties=uncertainties,
             covariance=combined_covariance,
@@ -3740,12 +3798,14 @@ class NLSQWrapper(NLSQAdapterBase):
             iterations=sum(r["n_iterations"] for r in sequential_result.per_angle_results),
             execution_time=execution_time,
             device_info=device_info,
-            recovery_actions=[
-                f"Sequential per-angle optimization: {sequential_result.n_angles_optimized} angles converged"
-            ],
+            recovery_actions=recovery_actions,
             quality_flag=quality_flag,
             nlsq_diagnostics=diagnostics_payload,
         )
+        if getattr(self, "_rank_loss", None) is not None:
+            # every per-angle solve minimizes the loss; the combined vector is validated above
+            stamp_cost(seq_out, final_residuals, self._rank_loss, loss_aware=True)
+        return seq_out
 
     def _validate_initial_params(
         self,

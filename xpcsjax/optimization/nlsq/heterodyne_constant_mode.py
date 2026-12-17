@@ -37,6 +37,7 @@ from xpcsjax.core.heterodyne_scaling_utils import (
 from xpcsjax.optimization.nlsq.anti_degeneracy_diagnostics import (
     assemble_anti_degeneracy_diagnostics,
 )
+from xpcsjax.optimization.nlsq.chunked_gls import surface_chunked_gls_diagnostics
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, joint_x_scale
 from xpcsjax.optimization.nlsq.heterodyne_results import is_budget_stop
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
@@ -44,6 +45,11 @@ from xpcsjax.optimization.nlsq.results import (
     ConvergenceStatus,
     OptimizationResult,
     QualityFlag,
+)
+from xpcsjax.optimization.nlsq.robust_loss import (
+    retained_solve_metadata,
+    solve_applies_loss,
+    stamp_fit,
 )
 from xpcsjax.utils.logging import get_logger
 
@@ -311,10 +317,16 @@ def _fit_joint_constant_multi_phi(
     # revert to the pre-solve physics warm-start when the plain solve
     # regressed past its own start, BEFORE this (possibly degraded) vector is
     # used as the escape warm-start.
+    from xpcsjax.optimization.nlsq.heterodyne_adapter import flagged_ineligible
     from xpcsjax.optimization.nlsq.heterodyne_core import _apply_joint_keep_better_floor
 
     fitted_physics, floor_reverted = _apply_joint_keep_better_floor(
-        joint_residual_fn, physics_initial, fitted_physics, mode_label="constant mode"
+        joint_residual_fn,
+        physics_initial,
+        fitted_physics,
+        mode_label="constant mode",
+        loss=config.loss,
+        solved_eligible=not flagged_ineligible(nlsq_result),
     )
 
     # Global escape (CMA-ES / multistart): warm-started at the plain solve,
@@ -328,6 +340,7 @@ def _fit_joint_constant_multi_phi(
 
     # Zero-weight pixels keep a (always-zero) residual row but are not observations.
     n_valid = n_contributing_rows(weights_batch)
+    escape_markers: dict[str, Any] = {}  # an adopted escape candidate's combined-fit markers
     if global_escape_kind is not None:
         from xpcsjax.optimization.nlsq.heterodyne_core import _apply_global_escape
 
@@ -342,6 +355,8 @@ def _fit_joint_constant_multi_phi(
             config,
             {"c2": c2_data, "phi": phi_angles_np, "n_contributing_rows": n_valid},
             warm_success=bool(nlsq_result.success) and not floor_reverted,
+            warm_loss_aware=floor_reverted or solve_applies_loss(nlsq_result.metadata),
+            candidate_markers=escape_markers,
         )
     else:
         global_escape_tag = None
@@ -527,22 +542,36 @@ def _fit_joint_constant_multi_phi(
         fitted_physics, covariance, uncertainties, n_scaling=0, scaling_first=False
     )
 
-    return OptimizationResult(
-        parameters=parameters_full,
-        uncertainties=uncertainties_full,
-        covariance=covariance_full,
-        chi_squared=ssr,
-        reduced_chi_squared=reduced_chi2,
-        convergence_status=convergence_status,
-        iterations=(0 if is_escape else int(nlsq_result.n_iterations or 0)),
-        execution_time=wall_time,
-        device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
-        recovery_actions=[],
-        quality_flag=quality_flag,
-        streaming_diagnostics=None,
-        stratification_diagnostics=None,
-        nlsq_diagnostics=diagnostics,
-        n_physics=None,
+    # The marker of a chunked LARGE-tier fit reaches the public result only when that fit
+    # supplied the returned parameters (also when an escape kept it; not after a floor revert or
+    # an adopted escape candidate).
+    solve_metadata = retained_solve_metadata(
+        nlsq_result.metadata, global_escape_tag, floor_reverted, escape_markers
+    )
+    recovery_actions = surface_chunked_gls_diagnostics(solve_metadata, diagnostics)
+
+    return stamp_fit(
+        OptimizationResult(
+            parameters=parameters_full,
+            uncertainties=uncertainties_full,
+            covariance=covariance_full,
+            chi_squared=ssr,
+            reduced_chi_squared=reduced_chi2,
+            convergence_status=convergence_status,
+            iterations=(0 if is_escape else int(nlsq_result.n_iterations or 0)),
+            execution_time=wall_time,
+            device_info={"backend": "cpu", "adapter": "nlsq.CurveFit"},
+            recovery_actions=recovery_actions,
+            quality_flag=quality_flag,
+            streaming_diagnostics=None,
+            stratification_diagnostics=None,
+            nlsq_diagnostics=diagnostics,
+            n_physics=None,
+        ),
+        fitted_physics,
+        joint_residual_fn,
+        config.loss,
+        loss_aware=solve_applies_loss(solve_metadata),
     )
 
 

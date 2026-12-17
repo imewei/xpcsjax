@@ -7,6 +7,7 @@ JAX x64 mode before JAX is initialised.
 from __future__ import annotations
 
 import contextlib
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -42,6 +43,8 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_result_from_nlsq,
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
+from xpcsjax.optimization.nlsq.robust_loss import cost_tier, solve_applies_loss
+from xpcsjax.optimization.nlsq.robust_loss import data_cost as _data_cost
 from xpcsjax.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -254,6 +257,113 @@ def _with_backend_outcome(
     return False, backend_message, "max_iter" if meta.get("status") == 0 else "failed"
 
 
+def _resolve_method(config: NLSQConfig) -> str:
+    """Return the solver method nlsq can run for ``config``; both adapters resolve it here.
+
+    ``dogbox`` is not supported by nlsq, and ``lm`` supports only the ``linear`` loss
+    (``nlsq/core/least_squares.py`` raises for any other), so both become ``trf``. ``lm`` with
+    ``linear`` is passed through unchanged.
+    """
+    method = config.method
+    if method == "dogbox":
+        logger.warning("Method 'dogbox' not supported by nlsq; using 'trf'")
+        return "trf"
+    if method == "lm" and config.loss != "linear":
+        logger.warning(
+            "Method 'lm' supports only the 'linear' loss (loss=%r); using 'trf'", config.loss
+        )
+        return "trf"
+    return method
+
+
+# Under a non-linear loss each candidate carries its configured cost over the data-only
+# residual here (``inf`` = ineligible); it is private to the tier cascade and removed before
+# a result leaves the wrapper.
+_RANK_KEY = "_candidate_cost"
+
+
+def _candidate_cost(result: NLSQResult) -> float:
+    """Return the ranking cost a candidate was given (``inf`` when ineligible or unscored)."""
+    return float((result.metadata or {}).get(_RANK_KEY, np.inf))
+
+
+def _published(result: NLSQResult) -> NLSQResult:
+    """Return ``result`` without the cascade-private ranking cost."""
+    result.metadata.pop(_RANK_KEY, None)
+    return result
+
+
+def _chi2_rank(result: NLSQResult) -> float:
+    """Reduced chi^2 of ``result``; ``None`` or non-finite ranks worst."""
+    chi2 = result.reduced_chi_squared
+    return chi2 if chi2 is not None and np.isfinite(chi2) else np.inf
+
+
+def _cascade_key(result: NLSQResult) -> tuple[int, float]:
+    """Rank key of a poor attempt under a non-linear loss (lower is better).
+
+    Scored eligible fits first, by data-only cost; then unscored ones (a STREAMING solve, which
+    minimized plain least squares), by reduced chi^2; then ineligible ones (cost ``inf``).
+    """
+    cost = _candidate_cost(result)
+    if math.isfinite(cost) and not solve_applies_loss(result.metadata):
+        return cost_tier(None), _chi2_rank(result)
+    return cost_tier(cost), cost
+
+
+def _supersedes(new: NLSQResult, kept: NLSQResult | None) -> bool:
+    """Whether a later attempt of one tier replaces the poor result kept so far.
+
+    The last attempt wins (always under ``linear``, which carries no rank cost). Under a
+    non-linear loss the attempt with the better :func:`_cascade_key` is kept (a tie keeps the
+    last): an ineligible attempt never displaces an eligible one.
+    """
+    if kept is None or _RANK_KEY not in new.metadata or _RANK_KEY not in kept.metadata:
+        return True
+    return _cascade_key(new) <= _cascade_key(kept)
+
+
+def _native_cost(raw: Any) -> float | None:
+    """Return the cost the solver itself reported for ``raw``, or ``None`` if it reported none."""
+    if isinstance(raw, tuple):  # hardening: no backend returns (popt, pcov, info) today
+        raw = raw[2] if len(raw) == 3 and isinstance(raw[2], dict) else {}
+    read = raw.get if isinstance(raw, dict) else lambda key: getattr(raw, key, None)
+    cost = read("cost")
+    return None if cost is None else float(cost)
+
+
+_INELIGIBLE_MESSAGE = (
+    "the fit has non-finite parameters, data residual or solver objective under a robust loss"
+)
+
+
+#: The one structured marker, in ``NLSQResult.metadata``, that NLSQAdapter and NLSQWrapper both set
+#: wherever they reject a result as an ineligible candidate (non-finite parameters, data residual
+#: or native objective under a robust loss). Callers read it with :func:`flagged_ineligible`.
+INELIGIBLE_KEY = "candidate_ineligible"
+
+
+def flagged_ineligible(result: Any) -> bool:
+    """Whether the adapter or the wrapper rejected ``result`` as an ineligible candidate."""
+    return bool((getattr(result, "metadata", None) or {}).get(INELIGIBLE_KEY))
+
+
+def _ineligible(
+    parameters: np.ndarray,
+    native_cost: float | None,
+    residual_fn: Callable[[np.ndarray], np.ndarray] | None,
+    loss: str,
+) -> bool:
+    """Whether a fit is ineligible under a non-linear ``loss`` (``linear`` keeps every fit).
+
+    Checked on the raw solver result, before it is normalized: ``build_result_from_nlsq``
+    keeps only half the raw sum of squares as ``final_cost`` and drops the native objective.
+    """
+    return loss != "linear" and not math.isfinite(
+        _data_cost(parameters, native_cost, residual_fn, loss)
+    )
+
+
 def _run_curve_fit(
     *,
     f: Callable[..., Any],
@@ -294,11 +404,7 @@ def _run_curve_fit(
     if cache_hit:
         logger.debug("CurveFit cache hit for shape (%d, %d)", n_data, n_params)
 
-    # Resolve method — dogbox is not supported by CurveFit
-    method = config.method
-    if method == "dogbox":
-        logger.warning("Method 'dogbox' not supported by CurveFit; using 'trf'")
-        method = "trf"
+    method = _resolve_method(config)
 
     logger.info(
         "%s settings: method=%s loss=%s gtol=%.2e max_nfev=%s x_scale=%s",
@@ -588,6 +694,9 @@ class NLSQAdapter(NLSQAdapterBase):
                 reduced_chi2=result.reduced_chi_squared,
             )
             success, message, reason = _with_backend_outcome(result, success, message, reason)
+            if _ineligible(result.parameters, _native_cost(nlsq_result), residual_fn, config.loss):
+                success, message, reason = False, _INELIGIBLE_MESSAGE, "failed"
+                result.metadata[INELIGIBLE_KEY] = True
             if not success:
                 logger.warning("NLSQAdapter convergence check failed: %s", message)
                 # Return a corrected result with success=False
@@ -718,6 +827,11 @@ class NLSQAdapter(NLSQAdapterBase):
                 reduced_chi2=reduced_chi2,
             )
             success, message, reason = _with_backend_outcome(base, success, message, reason)
+            if _ineligible(
+                base.parameters, _native_cost(nlsq_result), lambda _p: final_residuals, config.loss
+            ):
+                success, message, reason = False, _INELIGIBLE_MESSAGE, "failed"
+                base.metadata[INELIGIBLE_KEY] = True
             if not success:
                 logger.warning("fit_jax convergence check failed: %s", message)
 
@@ -799,6 +913,7 @@ class NLSQWrapper(NLSQAdapterBase):
         initial_params: np.ndarray,
         bounds: tuple[np.ndarray, np.ndarray],
         config: NLSQConfig,
+        base_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     ) -> NLSQResult:
         """Run NLSQ optimisation; slots with equal bounds are held at that value.
 
@@ -806,13 +921,20 @@ class NLSQWrapper(NLSQAdapterBase):
         """
         free = _held_slots(bounds)
         if free is None:
-            return self._fit_free(residual_fn, initial_params, bounds, config)
+            return self._fit_free(residual_fn, initial_params, bounds, config, base_residual_fn)
         full = np.clip(np.asarray(initial_params, dtype=float), bounds[0], bounds[1])
         full[~free] = np.asarray(bounds[0], dtype=float)[~free]
         idx = np.flatnonzero(free)
 
         def _restored(p: Any) -> Any:
             return residual_fn(jnp.asarray(full).at[idx].set(p))  # type: ignore[arg-type]
+
+        # The ranking callback sees free-only vectors, like the solve callback.
+        _restored_base = (
+            None
+            if base_residual_fn is None
+            else lambda p: base_residual_fn(jnp.asarray(full).at[idx].set(p))  # type: ignore[arg-type]
+        )
 
         sub = NLSQWrapper(
             [n for n, f in zip(self._parameter_names, free, strict=True) if f],
@@ -826,6 +948,7 @@ class NLSQWrapper(NLSQAdapterBase):
             full[free],
             (np.asarray(bounds[0])[free], np.asarray(bounds[1])[free]),
             config,
+            _restored_base,
         )
         return _expand_held(result, self._parameter_names, free, full)
 
@@ -835,6 +958,7 @@ class NLSQWrapper(NLSQAdapterBase):
         initial_params: np.ndarray,
         bounds: tuple[np.ndarray, np.ndarray],
         config: NLSQConfig,
+        base_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     ) -> NLSQResult:
         """Run NLSQ optimisation with automatic memory-based strategy routing.
 
@@ -848,6 +972,10 @@ class NLSQWrapper(NLSQAdapterBase):
             ``(lower, upper)`` bound arrays.
         config : NLSQConfig
             Optimisation configuration.
+        base_residual_fn : callable, optional
+            The data-only residual (no penalty rows), same parameter layout as
+            ``residual_fn``. Under a non-linear loss it ranks and validates the
+            candidates of the tier cascade; ``None`` ranks by ``residual_fn``.
 
         Returns
         -------
@@ -894,15 +1022,11 @@ class NLSQWrapper(NLSQAdapterBase):
             full = residual_fn(jnp.array(params, dtype=jnp.float64))  # type: ignore[arg-type]
             return jnp.asarray(full)[jnp.asarray(x).astype(jnp.result_type(int))]
 
-        method = config.method
-        if method == "dogbox":
-            logger.warning("Method 'dogbox' unsupported by nlsq; using 'trf'")
-            method = "trf"
+        method = _resolve_method(config)
         loss = config.loss
         logger.info(
             "NLSQWrapper settings: method=%s ftol=%.2e xtol=%.2e gtol=%.2e "
-            "max_nfev=%s x_scale=%r (loss=%r not applied; "
-            "STREAMING tier ignores tolerances)",
+            "max_nfev=%s x_scale=%r loss=%r (the STREAMING tier ignores tolerances and loss)",
             method,
             config.ftol,
             config.xtol,
@@ -914,6 +1038,9 @@ class NLSQWrapper(NLSQAdapterBase):
 
         # --- Tier ordering: initial strategy → fallback cascade ---
         tiers = self._build_tier_list(decision.strategy)
+        # Candidates are ranked by the data-only residual: penalty rows steer a solve, but
+        # they are not part of what a candidate fits.
+        rank_residual_fn = base_residual_fn if base_residual_fn is not None else residual_fn
 
         last_exc: Exception | None = None
         # Best (most recent) real-but-poor fit across every tier, so the final
@@ -935,6 +1062,7 @@ class NLSQWrapper(NLSQAdapterBase):
                     loss=loss,
                     config=config,
                     start_time=start_time,
+                    rank_residual_fn=rank_residual_fn,
                 )
             except Exception as exc:
                 if not is_allocation_failure(exc):
@@ -945,30 +1073,38 @@ class NLSQWrapper(NLSQAdapterBase):
                 break
             if result is not None:
                 if result.success:
-                    return result
+                    return _published(result)
                 if is_budget_stop(result):
                     # Finite evaluation-budget stop: another tier would get the same budget.
-                    return result
+                    # Under a non-linear loss it does not displace a strictly better earlier tier.
+                    if (
+                        loss != "linear"
+                        and last_poor_result is not None
+                        and _cascade_key(last_poor_result) < _cascade_key(result)
+                    ):
+                        return _published(last_poor_result)
+                    return _published(result)
                 if last_poor_result is None:
                     last_poor_result = result
-                else:
-                    # Keep whichever poor result has the lower reduced chi^2,
-                    # not merely the most recent tier's — None/non-finite
-                    # ranks worst so a real (if bad) fit is never displaced
-                    # by an unscored one.
-                    def _rank(r: NLSQResult) -> float:
-                        chi2 = r.reduced_chi_squared
-                        return chi2 if chi2 is not None and np.isfinite(chi2) else np.inf
-
-                    if _rank(result) < _rank(last_poor_result):
+                elif loss != "linear":
+                    # The lower configured cost of the data-only residual; a STREAMING fit
+                    # (plain least squares) is unscored and ranks below every scored one, and
+                    # an ineligible candidate (cost inf) never displaces an eligible one.
+                    if _cascade_key(result) < _cascade_key(last_poor_result):
                         last_poor_result = result
+                # Keep whichever poor result has the lower reduced chi^2,
+                # not merely the most recent tier's — None/non-finite
+                # ranks worst so a real (if bad) fit is never displaced
+                # by an unscored one.
+                elif _chi2_rank(result) < _chi2_rank(last_poor_result):
+                    last_poor_result = result
             # This tier exhausted all retries; try next
             last_exc = RuntimeError(f"Tier {tier.value} failed after {self._max_retries} retries")
             if not self._enable_recovery:
                 break
 
         if last_poor_result is not None:
-            return last_poor_result
+            return _published(last_poor_result)
 
         # All tiers failed
         wall_time = time.perf_counter() - start_time
@@ -1013,8 +1149,15 @@ class NLSQWrapper(NLSQAdapterBase):
         loss: str,
         start_time: float,
         config: NLSQConfig | None = None,
+        rank_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     ) -> NLSQResult | None:
         """Attempt a single tier up to ``max_retries`` times.
+
+        Under a non-linear ``loss`` every attempt is first checked for eligibility, before
+        any early return: complete (no dropped chunk), finite parameters, a finite solver
+        cost when it reports one, and a finite configured cost of ``rank_residual_fn`` at
+        the returned parameters. An ineligible attempt is never a success or a budget stop.
+        Its cost is ``inf`` and it never displaces an eligible attempt kept earlier.
 
         Returns
         -------
@@ -1022,7 +1165,8 @@ class NLSQWrapper(NLSQAdapterBase):
             The result on success (``.success is True``), the last poor-but-
             real fitted result (``.success is False``) if every attempt ran
             but none passed the convergence heuristic, or ``None`` if every
-            attempt raised an exception (nothing was ever fitted).
+            attempt raised an exception (nothing was ever fitted). Under a non-linear
+            ``loss`` each carries its ranking cost privately (see ``_published``).
         """
         last_poor_result: NLSQResult | None = None
         lower_bounds, upper_bounds = bounds
@@ -1064,6 +1208,23 @@ class NLSQWrapper(NLSQAdapterBase):
                     wall_time=wall_time,
                     metadata=metadata,
                 )
+                cost: float | None = None
+                if loss != "linear":
+                    cost = (
+                        math.inf
+                        if dropped_chunks
+                        else _data_cost(
+                            result.parameters,
+                            _native_cost(raw_result),
+                            rank_residual_fn,
+                            loss,
+                        )
+                    )
+                    result.metadata[_RANK_KEY] = cost
+                    if not math.isfinite(cost):
+                        # Flagged before any branch: the partial and poor results below copy
+                        # this metadata, so the joint floor never adopts them.
+                        result.metadata[INELIGIBLE_KEY] = True
 
                 if dropped_chunks:
                     # A fit over the chunks that worked is not this problem's solution:
@@ -1081,7 +1242,7 @@ class NLSQWrapper(NLSQAdapterBase):
                         self._max_retries,
                         message,
                     )
-                    last_poor_result = NLSQResult(
+                    partial = NLSQResult(
                         parameters=result.parameters,
                         parameter_names=self._parameter_names,
                         success=False,
@@ -1094,6 +1255,8 @@ class NLSQWrapper(NLSQAdapterBase):
                             "covariance_is_placeholder": True,  # absent on purpose
                         },
                     )
+                    if _supersedes(partial, last_poor_result):
+                        last_poor_result = partial
                     break  # the same chunks fail again; the cascade takes the full-data tier
 
                 # Apply convergence heuristics (same as NLSQAdapter)
@@ -1103,6 +1266,15 @@ class NLSQWrapper(NLSQAdapterBase):
                     reduced_chi2=result.reduced_chi_squared,
                 )
                 success, message, reason = _with_backend_outcome(result, success, message, reason)
+                if (
+                    cost is not None
+                    and not math.isfinite(cost)
+                    and (success or reason == "max_iter")
+                ):
+                    # Finite parameters are not enough under a non-linear loss: the data
+                    # residual or the solver's own objective is not finite there.
+                    success, reason = False, "failed"
+                    message = f"Non-finite objective for loss {loss!r} at the returned parameters"
                 if reason == "max_iter":
                     # A finite candidate from an exhausted evaluation budget: retrying the same
                     # budget on another tier cannot help, so keep it, labelled as not converged.
@@ -1139,7 +1311,7 @@ class NLSQWrapper(NLSQAdapterBase):
                         self._max_retries,
                         message,
                     )
-                    last_poor_result = NLSQResult(
+                    poor = NLSQResult(
                         parameters=result.parameters,
                         parameter_names=self._parameter_names,
                         success=False,
@@ -1156,6 +1328,8 @@ class NLSQWrapper(NLSQAdapterBase):
                         wall_time_seconds=wall_time,
                         metadata=result.metadata,
                     )
+                    if _supersedes(poor, last_poor_result):
+                        last_poor_result = poor
                     continue
 
                 logger.info(
@@ -1195,9 +1369,16 @@ class NLSQWrapper(NLSQAdapterBase):
                 solver_kwargs["max_nfev"] = config.max_nfev
         return solver_kwargs
 
-    def _large_strategy(self, config: NLSQConfig | None) -> Auto:
-        """Explicit ``curve_fit_large`` strategy; chunked GLS at >= 1M points."""
-        return chunked_gls_strategy(**self._solver_kwargs(config))
+    def _large_strategy(self, config: NLSQConfig | None, loss: str = "linear") -> Auto:
+        """Explicit ``curve_fit_large`` strategy; chunked GLS at >= 1M points.
+
+        A non-linear ``loss`` rides in the strategy's solver options: ``curve_fit_large``
+        raises ``TypeError`` for ``loss=`` beside ``strategy=`` (nlsq 0.8.2).
+        """
+        solver_options: dict[str, Any] = self._solver_kwargs(config)
+        if loss != "linear":
+            solver_options["loss"] = loss
+        return chunked_gls_strategy(**solver_options)
 
     def _call_tier(
         self,
@@ -1219,18 +1400,25 @@ class NLSQWrapper(NLSQAdapterBase):
         ``ftol``/``xtol``/``gtol``/``x_scale``/``max_nfev`` are propagated to
         STANDARD and LARGE tiers via ``**kwargs`` (both ``nlsq.curve_fit`` and
         ``curve_fit_large`` forward unknown kwargs to scipy ``least_squares``).
-        ``loss`` is intentionally omitted on all tiers: the NLSQWrapper path
-        wraps residuals as a plain numpy function, so robust-loss kernels would
-        re-enter JAX tracing and raise ``TracerArrayConversionError``.
-        STREAMING tier ignores tolerances (fixed ``AdaptiveHybridStreamingOptimizer``
+        A non-linear ``loss`` goes to STANDARD as a keyword and to LARGE through the
+        strategy (``curve_fit_large`` rejects ``loss=`` beside ``strategy=``).
+        STREAMING tier ignores tolerances and loss (fixed ``AdaptiveHybridStreamingOptimizer``
         signature).
         """
-        solver_kwargs = self._solver_kwargs(config)
+        solver_kwargs: dict[str, Any] = self._solver_kwargs(config)
+        if loss != "linear":
+            solver_kwargs["loss"] = loss
 
         if tier == NLSQStrategy.STREAMING:
             if not STREAMING_AVAILABLE or AdaptiveHybridStreamingOptimizer is None:
                 raise RuntimeError(
                     "AdaptiveHybridStreamingOptimizer not available in this nlsq build"
+                )
+            if loss != "linear":
+                logger.warning(
+                    "STREAMING tier minimizes plain least squares, not the configured loss "
+                    "%r (streaming does not support robust losses yet)",
+                    loss,
                 )
             optimizer = AdaptiveHybridStreamingOptimizer()
             return optimizer.fit(
@@ -1247,11 +1435,9 @@ class NLSQWrapper(NLSQAdapterBase):
                 ydata=ydata,
                 p0=p0,
                 bounds=(lower_bounds, upper_bounds),
-                strategy=self._large_strategy(config),
+                strategy=self._large_strategy(config, loss),
             )
 
-        # STANDARD tier.  loss intentionally omitted — see docstring.
-        _ = loss
         return curve_fit(  # type: ignore[call-arg, arg-type]
             f=wrapped_fn,
             xdata=xdata,

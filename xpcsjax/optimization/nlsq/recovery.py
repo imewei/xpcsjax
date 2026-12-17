@@ -25,10 +25,12 @@ from xpcsjax.optimization.nlsq.covariance import _rho
 from xpcsjax.optimization.nlsq.fallback_chain import (
     OptimizationStrategy,
     apply_backend_outcome,
+    data_residuals_at,
     is_allocation_failure,
     is_backend_budget_stop,
     solver_progress_options,
 )
+from xpcsjax.optimization.nlsq.robust_loss import data_cost, host_cost
 from xpcsjax.utils.logging import get_logger, log_exception
 
 logger = get_logger(__name__)
@@ -268,18 +270,33 @@ def execute_with_recovery(
     # failure in this function, instead of crashing before the loop even starts.
     initial_cost: float | None = None
     # Lowest-cost usable solve whose covariance came back NaN/Inf.
-    best_unknown: tuple[float, np.ndarray, np.ndarray, dict] | None = None
+    # Keyed by ``(dropped_chunks_flag, cost)``; the flag is always 0 under the linear loss.
+    best_unknown: tuple[tuple[int, float], np.ndarray, np.ndarray, dict] | None = None
+
+    def _residuals_at(params: np.ndarray) -> np.ndarray:
+        """Return the data-only residual vector at ``params`` from the residual callable."""
+        return data_residuals_at(residual_fn, xdata, ydata, sigma, params)
 
     def _cost_at(params: np.ndarray) -> float:
         """Return the solver cost ``0.5 · Σρ`` at ``params`` from the residual callable."""
-        probe = getattr(residual_fn, "fn", residual_fn)
-        if hasattr(probe, "n_total_points"):
-            residuals = np.asarray(residual_fn(params))
-        else:
-            residuals = np.asarray(residual_fn(xdata, *params)) - np.asarray(ydata)
-            if sigma is not None:
-                residuals = residuals / np.asarray(sigma)
+        residuals = _residuals_at(params)
+        if loss_name != "linear":
+            return 0.5 * host_cost(residuals, loss_name)
         return float(0.5 * np.sum(_rho(loss_name, residuals**2)[0]))
+
+    def _ineligible(params: np.ndarray, result: Any) -> bool:
+        """Return True when a non-linear-loss candidate has no finite configured cost.
+
+        Parameters, the native cost the backend reported and the data-only residual (and its sum
+        of squares, the published ``chi_squared``) must all be finite. The linear loss keeps the
+        legacy checks and evaluates nothing extra.
+        """
+        if loss_name == "linear":
+            return False
+        native = getattr(result, "cost", None)
+        return not np.isfinite(
+            data_cost(params, None if native is None else float(native), _residuals_at, loss_name)
+        )
 
     def _objective(params: np.ndarray, result: Any) -> float:
         """Return the solver cost ``0.5 · Σρ``, computing it when none is reported."""
@@ -296,6 +313,19 @@ def execute_with_recovery(
         info["covariance_is_placeholder"] = True
         unknown = np.full_like(np.asarray(pcov, dtype=float), np.nan)
         return popt, unknown, info, recovery_actions, "converged"
+
+    def _complete_fit_outranks(info: dict) -> bool:
+        """Whether a kept complete attempt must be returned instead of this dropped-chunk one.
+
+        Under a non-linear loss a partial fit never displaces an earlier complete one. The
+        linear loss keeps the legacy order.
+        """
+        return (
+            loss_name != "linear"
+            and bool(info.get("dropped_chunks"))
+            and best_unknown is not None
+            and best_unknown[0][0] == 0
+        )
 
     # The solvers reject ``bounds=None``; "unbounded" is spelled (-inf, inf).
     _solver_bounds = bounds if bounds is not None else (-np.inf, np.inf)
@@ -434,8 +464,16 @@ def execute_with_recovery(
             # A backend that stopped on its evaluation budget with a finite candidate and cost is
             # reported as such (max_iter, never success) even if it stopped before moving: the
             # stagnation/covariance retries below are for unexplained results, not a budget stop.
-            if is_backend_budget_stop(result) and np.all(np.isfinite(popt)):
+            candidate_ineligible = _ineligible(popt, result)
+            if (
+                is_backend_budget_stop(result)
+                and np.all(np.isfinite(popt))
+                and not candidate_ineligible
+            ):
                 budget_cost = _objective(popt, result)
+                if np.isfinite(budget_cost) and _complete_fit_outranks(info):
+                    recovery_actions.append("dropped_chunks_after_complete_fit")
+                    return _accept_unknown()
                 if np.isfinite(budget_cost):
                     info["initial_cost"] = info.get("initial_cost", initial_cost)
                     status = apply_backend_outcome(result, info, "converged")
@@ -462,28 +500,42 @@ def execute_with_recovery(
                 not solver_success and not np.all(np.diag(pcov) > 0.0)
             )
             stagnated = params_unchanged or identity_covariance
-            if pcov_unusable and not stagnated and solver_success and np.all(np.isfinite(popt)):
+            if (
+                pcov_unusable
+                and not stagnated
+                and solver_success
+                and np.all(np.isfinite(popt))
+                and not candidate_ineligible
+            ):
                 cost = _objective(popt, result)
-                if np.isfinite(cost) and (best_unknown is None or cost < best_unknown[0]):
-                    best_unknown = (cost, popt, pcov, info)
+                # Under a non-linear loss a complete attempt outranks one with dropped chunks.
+                rank = (
+                    1 if loss_name != "linear" and info.get("dropped_chunks") else 0,
+                    cost,
+                )
+                if np.isfinite(cost) and (best_unknown is None or rank < best_unknown[0]):
+                    best_unknown = (rank, popt, pcov, info)
             if (
                 attempt >= max_retries - 1
                 and best_unknown is not None
-                and (pcov_unusable or stagnated)
+                and (pcov_unusable or stagnated or candidate_ineligible)
             ):
                 return _accept_unknown()
 
-            if params_unchanged or identity_covariance or pcov_unusable:
+            if params_unchanged or identity_covariance or pcov_unusable or candidate_ineligible:
                 log.warning(
                     f"Potential optimization failure detected:\n"
                     f"  Parameters unchanged: {params_unchanged}\n"
                     f"  Identity covariance: {identity_covariance}\n"
                     f"  Unusable covariance: {pcov_unusable}\n"
+                    f"  Ineligible (no finite configured cost): {candidate_ineligible}\n"
                     f"  This may indicate NLSQ streaming bug or failed optimization"
                 )
 
                 if attempt < max_retries - 1:
-                    if params_unchanged or identity_covariance:
+                    if candidate_ineligible:
+                        recovery_actions.append("retry_non_finite_residual")
+                    elif params_unchanged or identity_covariance:
                         recovery_actions.append("detected_parameter_stagnation")
                     elif not np.all(np.isfinite(pcov)):
                         recovery_actions.append("retry_non_finite_covariance")
@@ -512,12 +564,17 @@ def execute_with_recovery(
                 # a failure, not a convergence. Returning "converged" here would
                 # silently mislabel an unoptimized fit as successful.
                 recovery_actions.append(
-                    "stagnation_after_all_retries"
+                    "non_finite_residual_after_all_retries"
+                    if candidate_ineligible
+                    else "stagnation_after_all_retries"
                     if stagnated
                     else "unusable_covariance_after_all_retries"
                 )
                 return popt, pcov, info, recovery_actions, "failed"
 
+            if _complete_fit_outranks(info):
+                recovery_actions.append("dropped_chunks_after_complete_fit")
+                return _accept_unknown()
             # Success!
             # Always "converged": the retry history lives in recovery_actions, and
             # any other string is read as a failure by OptimizationResult.success.
