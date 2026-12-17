@@ -3049,6 +3049,8 @@ def _apply_joint_keep_better_floor(
     residual, cost ``inf``) never displaces an eligible one, and ``linear`` is unchanged.
     ``solved_eligible=False`` (the backend flagged the solve itself ineligible, e.g. a
     non-finite native objective) ranks ``solved_params`` as ``inf`` whatever its recomputed cost.
+    Under a non-linear ``loss`` the solve is kept only if it also beats ``floor_fallback_x0``
+    (the floor is the cheaper of ``x0`` and the fallback); ``linear`` compares with ``x0`` only.
 
     A trust-region solve must never return worse than its own start. Compares
     the DATA-ONLY SSR (``base_residual_fn`` — excludes any L3 penalty rows) at
@@ -3075,14 +3077,21 @@ def _apply_joint_keep_better_floor(
 
     ssr_solved = _data_ssr(solved_params) if solved_eligible else np.inf
     ssr_x0 = _data_ssr(x0)
-    if _escape_keeps_candidate(ssr_warm=ssr_x0, ssr_cand=ssr_solved):
+    ssr_fallback: float | None = None
+    floor_ssr = ssr_x0
+    if loss != "linear" and floor_fallback_x0 is not None:
+        # Robust loss: the solve must also beat the Stage-1 fallback (cost is never NaN: inf).
+        ssr_fallback = _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
+        floor_ssr = min(ssr_x0, ssr_fallback)
+    if _escape_keeps_candidate(ssr_warm=floor_ssr, ssr_cand=ssr_solved):
         return np.asarray(solved_params, dtype=np.float64), False
 
-    ssr_fallback = (
-        _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
-        if floor_fallback_x0 is not None
-        else np.inf
-    )
+    if ssr_fallback is None:
+        ssr_fallback = (
+            _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
+            if floor_fallback_x0 is not None
+            else np.inf
+        )
     if np.isfinite(ssr_fallback) and ssr_fallback < ssr_x0:
         final_params = np.asarray(floor_fallback_x0, dtype=np.float64)
         revert_ssr = ssr_fallback
@@ -3094,12 +3103,13 @@ def _apply_joint_keep_better_floor(
 
     logger.log(
         logging.DEBUG if warm_start_probe else logging.WARNING,
-        "L2 joint solve degraded data-only SSR vs warm-start x0%s "
+        "L2 joint solve degraded data-only SSR vs the floor point "
+        "(warm-start x0 or Stage-1 fallback, whichever is cheaper)%s "
         "(%.6e > %.6e); reverting to %s (SSR %.6e) to preserve "
         "the keep-better floor",
         f" ({mode_label})" if mode_label else "",
         ssr_solved,
-        ssr_x0,
+        floor_ssr,
         revert_label,
         revert_ssr,
     )

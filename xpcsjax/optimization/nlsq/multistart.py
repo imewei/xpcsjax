@@ -1228,7 +1228,9 @@ def run_multistart_nlsq(
 
         # A start that only dropped chunks is reported, not raised. Under ``linear`` it is
         # returned ahead of a failed one so the result carries the flag; under another loss
-        # every start is ranked, so a complete failed start outranks a dropped-chunk one.
+        # every start is ranked, so a dropped-chunk start never displaces a complete one with a
+        # FINITE configured-loss cost (a complete start with an infinite cost, e.g. one that
+        # raised, can still rank behind it).
         dropped = [
             r for r in results if any(a.startswith(DROPPED_CHUNKS_NOTE) for a in r.recovery_actions)
         ]

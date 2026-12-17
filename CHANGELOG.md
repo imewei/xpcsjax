@@ -60,8 +60,13 @@ the rendered documentation.
     has one the winner is chosen by chi-squared with a warning. The keep-better of a
     `two_component` multistart escape against its warm start or default fit also compares
     chi-squared when either side carries no cost. When every start fails under a non-linear
-    loss, a complete start is returned ahead of one that dropped chunks, and
-    `raise_on_total_failure=True` now also raises for a failed fit at zero-volume bounds.
+    loss, a start that dropped chunks never displaces a complete start with a finite
+    configured-loss cost (a complete start with an infinite cost, e.g. one that raised, can
+    still rank behind it), and `raise_on_total_failure=True` now also raises for a failed fit at
+    zero-volume bounds.
+  - The robust joint keep-better floor of a heterodyne fit now also weighs the Stage 1
+    fallback: under a non-linear loss a solve that is worse than the cheaper of the seed and
+    the Stage 1 fallback reverts to that one. `linear` is unchanged.
   - Under a non-linear loss the sequential per-angle sub-fits stop at `xtol=1e-12` (was the
     default `1e-8`, which ended them after 2-3 steps, up to 3% above their minimum). Their
     evaluation budget, when `optimization.nlsq.max_iterations` is unset, is now 10000 (the

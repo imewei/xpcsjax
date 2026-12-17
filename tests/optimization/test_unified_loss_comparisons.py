@@ -660,6 +660,36 @@ def test_joint_floor_finite_solve_beats_a_non_finite_seed_and_fallback_never_win
     assert (final[0], reverted) == (0.0, True)
 
 
+def _head(first: float) -> np.ndarray:
+    """Ten residuals: ``first`` followed by zeros."""
+    return np.array([first] + [0.0] * 9)
+
+
+@pytest.mark.parametrize(
+    ("loss", "seed", "solve", "kept", "reverted"),
+    [
+        # soft_l1 costs: seed 16.06, solve 10.17, fallback 0.83 -> the fallback is kept
+        ("soft_l1", np.full(10, 1.5), _head(6.0), 2.0, True),
+        # the solve beats both the seed and the fallback
+        ("soft_l1", np.full(10, 1.5), _head(0.5), 1.0, False),
+        # the seed is the cheapest of the three
+        ("soft_l1", np.zeros(10), _head(6.0), 0.0, True),
+        # linear compares with the seed only: SSR 22.5 / 16 / 1 keeps the solve, as before
+        ("linear", np.full(10, 1.5), _head(4.0), 1.0, False),
+    ],
+)
+def test_joint_floor_weighs_the_stage1_fallback_under_a_robust_loss_only(
+    loss: str, seed: np.ndarray, solve: np.ndarray, kept: float, reverted: bool
+) -> None:
+    from xpcsjax.optimization.nlsq import heterodyne_core as hc
+
+    fn = _table_fn({0.0: seed, 1.0: solve, 2.0: _head(1.0)})
+    final, was_reverted = hc._apply_joint_keep_better_floor(
+        fn, np.array([0.0]), np.array([1.0]), floor_fallback_x0=np.array([2.0]), loss=loss
+    )
+    assert (final[0], was_reverted) == (kept, reverted)
+
+
 def _escape_cfg(loss: str):
     from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
 
@@ -1065,6 +1095,36 @@ def test_all_failed_ranking_never_lets_a_dropped_chunk_start_displace_a_complete
     # linear keeps the legacy order: the dropped start is returned so the flag is carried
     assert bool(best.recovery_actions) is dropped_wins
     assert not best.success
+
+
+def test_all_failed_ranking_lets_a_dropped_chunk_start_beat_a_complete_start_of_infinite_cost() -> (
+    None
+):
+    from xpcsjax.optimization.nlsq.multistart import DROPPED_CHUNKS_NOTE
+
+    calls: list[int] = []
+
+    def fit(_d, x):
+        partial = bool(calls)  # start 1 is complete with an infinite cost, start 2 dropped chunks
+        calls.append(1)
+        return SingleStartResult(
+            start_idx=0,
+            initial_params=np.asarray(x),
+            final_params=np.asarray(x),
+            chi_squared=5.0 if partial else 1.0,
+            success=False,
+            recovery_actions=[f"{DROPPED_CHUNKS_NOTE}: chunk 3"] if partial else [],
+            data_cost=2.0 if partial else float("inf"),
+        )
+
+    best = run_multistart_nlsq(
+        data={"c2_exp": np.zeros((1, 4))},
+        bounds=np.array([[0.0, 1.0], [0.0, 1.0]]),
+        config=_ms_cfg("soft_l1"),
+        single_fit_func=fit,
+    ).best
+    assert best.recovery_actions
+    assert best.data_cost == 2.0
 
 
 @pytest.mark.parametrize(
