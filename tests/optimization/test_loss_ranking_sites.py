@@ -138,6 +138,10 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_HC, "_fit_joint_cmaes_multi_phi._ranked", "data_cost"): "CMA-ES candidates and the warm "
     "start score on the configured cost; a warm start whose solve ignored the loss puts both on "
     "chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi", "take_cost"): "warm fit's provenance: no stamped cost "
+    "(STREAMING tier) puts warm vs CMA-ES on chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi", "cost_tier"): "a warm start the backend rejected ranks "
+    "below any valid CMA-ES draw",
     (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "best CMA-ES draw vs warm "
     "start on the configured cost (chi^2 under linear)",
     (_HC, "_apply_global_escape", "data_cost"): "CMA-ES or multistart candidate vs warm start; "

@@ -27,7 +27,7 @@ from xpcsjax.optimization.nlsq.cmaes_wrapper import (
 )
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult
-from xpcsjax.optimization.nlsq.robust_loss import host_cost
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, stamp_cost, take_cost
 
 from ._heterodyne_fixtures import make_synthetic_two_component
 from .test_unified_loss_cmaes import _BOUNDS, _P0, _TRUTH, _cfg, _model, _outlier_data
@@ -524,10 +524,19 @@ def test_off_diag_cost_reports_the_plain_sum_of_squares_by_default(
 
 
 @pytest.mark.parametrize(
-    ("loss", "tag"), [("soft_l1", "cmaes"), ("linear", "cmaes_warmstart_kept")]
+    ("loss", "stamped", "tag"),
+    [
+        ("soft_l1", True, "cmaes"),  # a scored warm start: ranked by cost
+        ("soft_l1", False, "cmaes_warmstart_kept"),  # no stamped cost (R6): both sides on the SSR
+        ("linear", False, "cmaes_warmstart_kept"),
+    ],
 )
 def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, loss: str, tag: str
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    loss: str,
+    stamped: bool,
+    tag: str,
 ) -> None:
     model, c2, phi = make_synthetic_two_component(n_phi=2, n_t=10)
     config = _hetero_config(loss, per_angle_mode="individual")
@@ -557,13 +566,16 @@ def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
         seen["x0"] = x0
         out = x0.copy()
         out[1] += _MANY[1] * _U
-        return SimpleNamespace(
+        warm = SimpleNamespace(
             parameters=out,
             chi_squared=float(np.sum(np.asarray(_two_scale(*_MANY, seen["n"])) ** 2)),
             success=True,
             convergence_status="converged",
             nlsq_diagnostics={},
         )
+        if stamped:  # what ``stamp_fit`` does for a solve that minimized the loss
+            stamp_cost(warm, np.asarray(_two_scale(*_MANY, seen["n"])), loss, loss_aware=True)
+        return warm
 
     monkeypatch.setattr(heterodyne_core, "_build_joint_problem", build)
     monkeypatch.setattr(heterodyne_core, "_fit_joint_multi_phi", fake_warm)
@@ -582,3 +594,69 @@ def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
         heterodyne_core._fit_joint_cmaes_multi_phi(model, c2, phi, config, None)
     kept = [r.getMessage() for r in caplog.records if "Joint CMA-ES escape: warm" in r.getMessage()]
     assert len(kept) == 1 and f"kept {tag} " in kept[0]
+
+
+def test_joint_escape_does_not_publish_the_carried_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The warm fit is returned verbatim on auto-skip: its private cost must already be taken."""
+    model, c2, phi = make_synthetic_two_component(n_phi=2, n_t=10)
+    config = _hetero_config("soft_l1", per_angle_mode="individual", cmaes_warmstart_auto_skip=True)
+    config.cmaes_warmstart_skip_threshold = 1e9
+    real_fit = heterodyne_core._fit_joint_multi_phi
+
+    def stamping(*args: Any, **kwargs: Any) -> Any:
+        res = real_fit(*args, **kwargs)
+        stamp_cost(res, np.zeros(3), "soft_l1", loss_aware=True)
+        return res
+
+    monkeypatch.setattr(heterodyne_core, "_fit_joint_multi_phi", stamping)
+    out = heterodyne_core._fit_joint_cmaes_multi_phi(model, c2, phi, config, None)
+    assert take_cost(out) is None
+
+
+# --- a bounded loss must not make a point with an overflowing sum of squares eligible ----------
+
+
+def test_configured_cost_is_inf_when_the_sum_of_squares_overflows_under_a_bounded_loss() -> None:
+    from xpcsjax.optimization.nlsq.cmaes_wrapper import _configured_cost
+
+    r = np.array([1e200, 0.5])
+    ssr = float(np.sum(r**2))
+    assert not np.isfinite(ssr) and np.isfinite(host_cost(r, "arctan"))  # the premise
+    assert _configured_cost(r, ssr, "arctan") == float("inf")
+    assert _configured_cost(r, ssr, "linear") == ssr
+
+
+def test_off_diag_cost_is_inf_when_the_sum_of_squares_overflows_under_a_bounded_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model, c2, _ = make_synthetic_two_component(n_phi=1, n_t=10)
+    big = jnp.asarray([1e200, 0.5])
+    monkeypatch.setattr(heterodyne_core, "compute_residuals", lambda full, *a: big)
+    pm = model.param_manager
+    args = (pm, model.t, model.q, model.dt, 0.0, jnp.asarray(c2[0]), None, 1.0, 1.0)
+    init = pm.get_initial_values()
+    assert np.isfinite(host_cost(np.asarray(big), "arctan"))
+    assert heterodyne_core._off_diag_cost(init, *args, loss="arctan") == float("inf")
+
+
+def test_per_angle_phase3_never_keeps_a_candidate_whose_sum_of_squares_overflows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SSR inf, arctan cost about 1.6 (bounded): still ineligible against a finite warm start."""
+    result, _ = _per_angle_fixture(
+        monkeypatch, "arctan", start=(30.0, 30.0), warm=_MANY, cand=(1e200, 0.0)
+    )
+    assert result.metadata["cmaes_winner"] == "nlsq"
+
+
+def test_core_phase3_never_keeps_a_search_whose_sum_of_squares_overflows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _core_fit(monkeypatch, "arctan", search=(float("inf"), 0.0), warm=(10.0, 5.0))
+    assert result.chi_squared == 10.0
+
+
+def test_polish_with_an_overflowing_sum_of_squares_is_not_adopted_under_a_bounded_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _fit_with_polish("arctan", monkeypatch, float("inf"), 0.0).nlsq_refined is False

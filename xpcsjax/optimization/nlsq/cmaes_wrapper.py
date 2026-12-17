@@ -317,12 +317,15 @@ def _robust_search_problem(
 def _configured_cost(residuals: Any, chi_squared: float, loss: str) -> float:
     """Cost of the configured ``loss`` of a (sigma-weighted) raw residual.
 
-    ``linear`` is the sum of squares ``chi_squared`` itself (never recomputed). A non-linear
-    cost that is not finite is ``inf``: an ineligible point, the same marker
-    ``robust_loss.data_cost`` uses.
+    ``linear`` is the sum of squares ``chi_squared`` itself (never recomputed). Under a
+    non-linear loss a point is ineligible, cost ``inf`` (the marker ``robust_loss.data_cost``
+    uses), when its cost is not finite or its sum of squares (the published ``chi_squared``)
+    is not, even if a bounded loss gives it a finite cost.
     """
     if loss == "linear":
         return chi_squared
+    if not np.isfinite(chi_squared):
+        return float("inf")
     from xpcsjax.optimization.nlsq.robust_loss import host_cost
 
     cost = host_cost(residuals, loss)

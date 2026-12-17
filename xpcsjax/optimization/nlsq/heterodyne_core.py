@@ -2270,7 +2270,7 @@ def _fit_joint_cmaes_multi_phi(
             "it reverts to x0 and the Phase 2 global search refines from there. "
             "Sub-solver failure diagnostics for this probe are demoted to DEBUG."
         )
-        with _quiet_warm_start_probe_logging():
+        with _quiet_warm_start_probe_logging(), ranking_costs():
             warm = _fit_joint_multi_phi(
                 model=model,
                 c2_data=c2_data,
@@ -2280,6 +2280,9 @@ def _fit_joint_cmaes_multi_phi(
                 prob=prob,
                 warm_start_probe=True,
             )
+        # Provenance only (taken before the result can be returned or published): a warm
+        # start whose solve stamped no cost minimized no loss (R6) and is not scored.
+        _warm_cost = take_cost(warm)
         x_warm = _public_to_optimizer_coords(model, prob, warm.parameters)
         ssr_warm = float(warm.chi_squared)
 
@@ -2293,14 +2296,14 @@ def _fit_joint_cmaes_multi_phi(
         # The keep-better unit: SSR under ``linear`` (unchanged), else the configured-loss cost
         # of the same data-only residual (``inf`` = ineligible, never a winner). The reported
         # ``warm.chi_squared`` and the auto-skip below stay on the sum of squares. A warm start
-        # whose solve ignored the loss (R6) is not scored: both sides stay on the SSR. The
-        # search always minimized the loss, so the candidate side is scored whenever the warm
-        # start is.
+        # whose solve stamped no cost (it ignored the loss, R6) is not scored: both sides stay on
+        # the SSR. The search always minimized the loss, so the candidate side is scored whenever
+        # the warm start is; a warm start the backend rejected ranks last (``cost_tier`` 2).
         _loss = config.loss
-        _warm_loss_aware = solve_applies_loss(getattr(warm, "metadata", None))
+        _scored = _loss != "linear" and _warm_cost is not None
 
         def _ranked(x: np.ndarray) -> float:
-            if _loss == "linear" or not _warm_loss_aware:
+            if not _scored:
                 return _data_ssr(x)
             return _loss_data_cost(x, None, base_residual_fn, _loss)
 
@@ -2428,7 +2431,9 @@ def _fit_joint_cmaes_multi_phi(
             seeds=seeds,
             data_ssr=_ranked,
         )
-        ssr_warm_ranked = ssr_warm if _loss == "linear" else _ranked(x_warm)
+        ssr_warm_ranked = _ranked(x_warm) if _scored else ssr_warm
+        if _scored and cost_tier(_warm_cost) == 2:
+            ssr_warm_ranked = float("inf")
         if n_seeds > 1:
             logger.info(
                 "Joint CMA-ES escape: kept seed=%d (data-only SSR=%.6e) as the best of %d draws.",
@@ -2483,9 +2488,9 @@ def _fit_joint_cmaes_multi_phi(
 
         logger.info(
             "Joint CMA-ES escape: warm %s=%.6e, cmaes %s=%.6e → kept %s (%.1fs total)",
-            "SSR" if _loss == "linear" or not _warm_loss_aware else "cost",
+            "cost" if _scored else "SSR",
             ssr_warm_ranked,
-            "SSR" if _loss == "linear" or not _warm_loss_aware else "cost",
+            "cost" if _scored else "SSR",
             cmaes_ssr,
             escape,
             time.perf_counter() - _t_escape_start,
@@ -4663,7 +4668,12 @@ def _off_diag_cost(
         offset_val,
     )
     if loss != "linear":
-        cost = 0.5 * host_cost(np.asarray(off_diag_res, dtype=np.float64), loss)
+        # A point whose sum of squares (the published chi-squared) overflows is ineligible
+        # even when a bounded loss gives it a finite cost (``data_cost``'s rule).
+        r = np.asarray(off_diag_res, dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            ssr_finite = bool(np.isfinite(np.sum(r**2)))
+        cost = 0.5 * host_cost(r, loss) if ssr_finite else float("inf")
         return cost if np.isfinite(cost) else float("inf")
     return 0.5 * float(jnp.sum(off_diag_res**2))
 
