@@ -354,8 +354,10 @@ class CMAESWrapperConfig:
         Gradient tolerance for NLSQ refinement.
     refinement_max_nfev : int
         Maximum function evaluations for NLSQ refinement.
-    refinement_loss : str
-        Loss function for NLSQ refinement: "linear", "soft_l1", "huber", etc.
+    refinement_loss : str | None
+        Loss of the final NLSQ polish: "linear", "soft_l1", "huber", etc. ``None`` (default)
+        follows ``loss``. It never touches the warm start, which always follows ``loss``; an
+        explicit value that differs from ``loss`` logs one warning per wrapper.
     loss : str
         Loss the global search minimizes (``sum(rho(r**2))``, ``f_scale = 1``). nlsq's CMA-ES
         fitness is a plain sum of squares, so for a non-``linear`` loss the search is run on
@@ -386,7 +388,7 @@ class CMAESWrapperConfig:
     refinement_xtol: float = 1e-10
     refinement_gtol: float = 1e-10
     refinement_max_nfev: int = 500  # Refinement shouldn't need many iterations
-    refinement_loss: str = "linear"  # Linear loss for final refinement
+    refinement_loss: str | None = None  # None follows `loss`; applies to the polish only
 
     # Loss the global search itself minimizes ("linear" = plain sum of squares)
     loss: str = "linear"
@@ -437,7 +439,7 @@ class CMAESWrapperConfig:
             refinement_xtol=getattr(config, "cmaes_refinement_xtol", 1e-10),
             refinement_gtol=getattr(config, "cmaes_refinement_gtol", 1e-10),
             refinement_max_nfev=getattr(config, "cmaes_refinement_max_nfev", 500),
-            refinement_loss=getattr(config, "cmaes_refinement_loss", "linear"),
+            refinement_loss=getattr(config, "cmaes_refinement_loss", None),
             loss=getattr(config, "loss", "linear"),
             # Parameter normalization
             normalize=getattr(config, "cmaes_normalize", True),
@@ -592,6 +594,7 @@ class CMAESWrapper:
         self.config = config or CMAESWrapperConfig()
         self._optimizer = None
         self._restarter = None
+        self._refinement_loss_warned = False
 
     @property
     def is_available(self) -> bool:
@@ -701,6 +704,7 @@ class CMAESWrapper:
         p0: np.ndarray,
         bounds: tuple[np.ndarray, np.ndarray],
         sigma: np.ndarray | None = None,
+        loss: str | None = None,
     ) -> dict[str, Any]:
         """Run NLSQ TRF refinement on CMA-ES solution.
 
@@ -722,6 +726,10 @@ class CMAESWrapper:
             Parameter bounds as (lower, upper).
         sigma : np.ndarray | None
             Data uncertainties (optional).
+        loss : str | None
+            Loss of this solve. The warm start passes ``config.loss`` here. ``None`` marks
+            the polish: ``config.refinement_loss`` if set, else ``config.loss``; an explicit
+            ``refinement_loss`` that differs from ``config.loss`` logs one warning per wrapper.
 
         Returns
         -------
@@ -756,6 +764,17 @@ class CMAESWrapper:
                 "success": False,
                 "adoptable": False,
             }
+        if loss is None:
+            loss = self.config.refinement_loss or self.config.loss
+            if loss != self.config.loss and not self._refinement_loss_warned:
+                self._refinement_loss_warned = True
+                logger.warning(
+                    "[CMA-ES] refinement_loss=%r differs from loss=%r: the polish minimizes a "
+                    "different objective than the search; the warm start and search still use %r.",
+                    loss,
+                    self.config.loss,
+                    self.config.loss,
+                )
         logger.info(
             f"[CMA-ES] Refinement starting: workflow={self.config.refinement_workflow}, "
             f"n_data={n_data:,}, ftol={self.config.refinement_ftol:.1e}, "
@@ -770,7 +789,7 @@ class CMAESWrapper:
                     "xtol": self.config.refinement_xtol,
                     "gtol": self.config.refinement_gtol,
                     "max_nfev": self.config.refinement_max_nfev,
-                    "loss": self.config.refinement_loss,
+                    "loss": loss,
                 }
 
                 # NLSQ's curve_fit has no "workflow"/"tr_solver" kwargs — the real

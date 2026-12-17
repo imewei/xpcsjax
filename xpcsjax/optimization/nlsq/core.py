@@ -2904,6 +2904,7 @@ def fit_nlsq_cmaes(
                     p0=x0,
                     bounds=bounds,
                     sigma=sigma_flat,
+                    loss=wrapper.config.loss,  # the warm start always follows `loss`
                 )
                 if warmstart_result["adoptable"] and warmstart_result["chi_squared"] is not None:
                     nlsq_warmstart_chi2 = warmstart_result["chi_squared"]

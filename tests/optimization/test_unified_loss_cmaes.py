@@ -295,3 +295,158 @@ def test_per_angle_escape_hands_its_loss_to_the_search(
     with pytest.raises(_StopError):
         heterodyne_core._fit_cmaes(model, c2[0], float(phi[0]), config, weights=None, angle_idx=0)
     assert seen["loss"] == loss
+
+
+# --- refinement_loss: None follows `loss`; explicit applies to the polish only (Task 13) -----
+
+
+class _CurveFitSpy:
+    """Record the ``loss`` handed to nlsq's ``curve_fit`` by every refinement solve."""
+
+    def __init__(self) -> None:
+        self.losses: list[Any] = []
+
+
+@pytest.fixture
+def curve_fit_spy(monkeypatch: pytest.MonkeyPatch) -> _CurveFitSpy:
+    import nlsq
+
+    spy = _CurveFitSpy()
+    original = nlsq.curve_fit
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        spy.losses.append(kwargs.get("loss"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nlsq, "curve_fit", recording)
+    return spy
+
+
+def _refine(config: CMAESWrapperConfig, **kwargs: Any) -> dict[str, Any]:
+    from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESWrapper
+
+    x, y = _outlier_data()
+    return CMAESWrapper(config)._run_nlsq_refinement(_model, x, y, _P0, _BOUNDS, **kwargs)
+
+
+def _refinement_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "refinement_loss" in r.getMessage()
+    ]
+
+
+def test_default_refinement_loss_is_none() -> None:
+    assert CMAESWrapperConfig().refinement_loss is None
+
+
+def test_unset_refinement_loss_makes_the_polish_follow_the_loss(
+    curve_fit_spy: _CurveFitSpy, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING"):
+        _refine(_cfg("soft_l1", refinement_workflow="standard", refinement_max_nfev=5))
+    assert curve_fit_spy.losses == ["soft_l1"]
+    assert not _refinement_warnings(caplog)
+
+
+def test_unset_refinement_loss_makes_the_warm_start_follow_the_loss(
+    curve_fit_spy: _CurveFitSpy,
+) -> None:
+    _refine(
+        _cfg("huber", refinement_workflow="standard", refinement_max_nfev=5),
+        loss="huber",
+    )
+    assert curve_fit_spy.losses == ["huber"]
+
+
+def test_explicit_refinement_loss_applies_to_the_polish_not_the_warm_start(
+    curve_fit_spy: _CurveFitSpy, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = _cfg(
+        "soft_l1",
+        refinement_loss="linear",
+        refinement_workflow="standard",
+        refinement_max_nfev=5,
+    )
+    with caplog.at_level("WARNING"):
+        _refine(cfg, loss="soft_l1")  # the warm start: always the configured loss
+        assert not _refinement_warnings(caplog)
+        _refine(cfg)  # the polish: the explicit refinement_loss
+    assert curve_fit_spy.losses == ["soft_l1", "linear"]
+    assert len(_refinement_warnings(caplog)) == 1
+
+
+def test_differing_refinement_loss_warns_once_per_wrapper(
+    curve_fit_spy: _CurveFitSpy, caplog: pytest.LogCaptureFixture
+) -> None:
+    from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESWrapper
+
+    x, y = _outlier_data()
+    wrapper = CMAESWrapper(
+        _cfg(
+            "soft_l1",
+            refinement_loss="linear",
+            refinement_workflow="standard",
+            refinement_max_nfev=5,
+        )
+    )
+    with caplog.at_level("WARNING"):
+        wrapper._run_nlsq_refinement(_model, x, y, _P0, _BOUNDS)
+        wrapper._run_nlsq_refinement(_model, x, y, _P0, _BOUNDS)
+    (message,) = _refinement_warnings(caplog)
+    assert "linear" in message and "soft_l1" in message
+
+
+def test_refinement_loss_equal_to_the_loss_does_not_warn(
+    curve_fit_spy: _CurveFitSpy, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING"):
+        _refine(
+            _cfg(
+                "soft_l1",
+                refinement_loss="soft_l1",
+                refinement_workflow="standard",
+                refinement_max_nfev=5,
+            )
+        )
+    assert curve_fit_spy.losses == ["soft_l1"]
+    assert not _refinement_warnings(caplog)
+
+
+def test_from_nlsq_config_carries_refinement_loss() -> None:
+    assert CMAESWrapperConfig.from_nlsq_config(HomodyneNLSQConfig()).refinement_loss is None
+    explicit = HomodyneNLSQConfig(cmaes_refinement_loss="linear")
+    assert CMAESWrapperConfig.from_nlsq_config(explicit).refinement_loss == "linear"
+
+
+@pytest.mark.skipif(not heterodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+def test_core_warm_start_follows_the_loss_even_with_an_explicit_refinement_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESWrapper
+
+    from .test_ftol_and_equal_bounds import _held_alpha_fit, _search_result
+
+    seen: list[dict[str, Any]] = []
+
+    def record(self: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.append(kwargs)
+        return {"adoptable": False, "success": False, "chi_squared": None}
+
+    def worse(self: Any, model_func: Any, xdata: Any, ydata: Any, p0: Any, bounds: Any, **kw: Any):
+        return _search_result(bounds[1], 1e30, converged=True)
+
+    monkeypatch.setattr(CMAESWrapper, "_run_nlsq_refinement", record)
+    monkeypatch.setattr(CMAESWrapper, "fit", worse)
+    nlsq = {
+        "loss": "huber",
+        "cmaes": {
+            "enable": True,
+            "auto_select": False,
+            "nlsq_warmstart": True,
+            "refinement_loss": "linear",
+        },
+    }
+    _held_alpha_fit(nlsq, use_adapter=False)
+    assert [k.get("loss") for k in seen] == ["huber"]
