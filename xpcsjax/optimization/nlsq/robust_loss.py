@@ -60,6 +60,64 @@ def robust_cost(r: jnp.ndarray, loss: str) -> jnp.ndarray:
     return jnp.where(jnp.all(jnp.isfinite(r)), total, jnp.nan)
 
 
+# Below this |r| the transform is the identity (its error is O(r**2)); keeps the gradient finite.
+_TINY = 1e-100
+_EPS = float(np.finfo(np.float64).eps)
+
+
+def robust_residual(r: jnp.ndarray, loss: str) -> jnp.ndarray:
+    """Transform ``g`` with ``g(r)**2 == rho(r**2)``, ``g'(0) == 1`` and a finite gradient everywhere.
+
+    ``linear`` returns ``r`` unchanged. A non-finite entry stays non-finite (``rho`` of ``inf``
+    is finite for ``cauchy`` and ``arctan``). Traceable under ``jit`` and ``grad``.
+    """
+    if loss not in _LOSSES:
+        raise ValueError(f"unknown robust loss {loss!r}")
+    r = jnp.asarray(r, dtype=jnp.float64)
+    if loss == "linear":
+        return r
+    finite = jnp.isfinite(r)
+    a = jnp.where(finite, jnp.abs(r), 1.0)
+    tiny = a < _TINY
+    safe = jnp.where(tiny, 1.0, a)  # sqrt has no finite slope at 0
+    g = jnp.where(tiny, r, jnp.sign(r) * jnp.sqrt(rho(loss, safe)))
+    return jnp.where(finite, g, r)
+
+
+def _rho_derivatives(loss: str, z: jnp.ndarray) -> tuple[Any, Any]:
+    """``(rho', rho'')`` at ``z = r**2``: the JAX mirror of ``covariance._rho`` (first two orders)."""
+    if loss == "huber":
+        big = z > 1.0
+        tail = jnp.where(big, z, 1.0)
+        return tail**-0.5, jnp.where(big, -0.5 * tail**-1.5, 0.0)
+    if loss == "soft_l1":
+        t = 1.0 + z
+        return t**-0.5, -0.5 * t**-1.5
+    if loss == "cauchy":
+        return 1.0 / (1.0 + z), -1.0 / (1.0 + z) ** 2
+    return 1.0 / (1.0 + z**2), -2.0 * z / (1.0 + z**2) ** 2  # arctan
+
+
+def robust_scale(
+    f: jnp.ndarray, J: jnp.ndarray, loss: str
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """``(f_scaled, J_scaled, cost)``: JAX mirror of ``covariance.robust_scale_residual_jacobian``.
+
+    ``cost = sum(rho(f**2))`` is nlsq's ``2 * res.cost``; ``linear`` returns the inputs and the
+    plain sum of squares. A zero residual keeps its row (scale 1). Traceable under ``jit``.
+    """
+    if loss not in _LOSSES:
+        raise ValueError(f"unknown robust loss {loss!r}")
+    f = jnp.asarray(f, dtype=jnp.float64)
+    if loss == "linear":
+        return f, J, jnp.sum(f * f)
+    z = f * f
+    rho1, rho2 = _rho_derivatives(loss, z)
+    j_scale = rho1 + 2.0 * rho2 * z
+    j_scale = jnp.sqrt(jnp.where(j_scale < _EPS, _EPS, j_scale))
+    return f * rho1 / j_scale, J * j_scale[:, None], jnp.sum(rho(loss, f))
+
+
 def host_cost(r: Any, loss: str) -> float:
     """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
     r = np.asarray(r, dtype=np.float64)

@@ -13,7 +13,12 @@ from xpcsjax.optimization.nlsq.covariance import (
     gauss_newton_covariance,
     robust_scale_residual_jacobian,
 )
-from xpcsjax.optimization.nlsq.robust_loss import rho, robust_cost
+from xpcsjax.optimization.nlsq.robust_loss import (
+    rho,
+    robust_cost,
+    robust_residual,
+    robust_scale,
+)
 
 LOSSES = ["soft_l1", "huber", "cauchy", "arctan"]
 
@@ -125,3 +130,80 @@ def test_value_and_grad_finite_with_exact_zeros(loss):
 def test_unknown_loss_raises():
     with pytest.raises(ValueError, match="unknown robust loss"):
         robust_cost(jnp.ones(3), "bogus")
+
+
+# --- the transform g and the row scaling (Stage 2) ---------------------------------------
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_robust_residual_squares_to_rho(loss):
+    r = np.concatenate([np.linspace(-50, 50, 2001), [-1.0, 1.0, 1e-8, -3e-5]])
+    g = np.asarray(robust_residual(jnp.asarray(r), loss))
+    np.testing.assert_allclose(g**2, np.asarray(rho(loss, jnp.asarray(r))), rtol=1e-12, atol=0.0)
+    assert np.all(np.sign(g) == np.sign(r))
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+@pytest.mark.parametrize("x", [0.0, 1e-300, 1e-9, -1e-9])
+def test_robust_residual_has_unit_slope_and_finite_gradient_at_zero(loss, x):
+    slope = jax.grad(lambda r: robust_residual(r, loss))(jnp.asarray(x))
+    assert np.isfinite(float(slope))
+    np.testing.assert_allclose(float(slope), 1.0, rtol=1e-12)
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_robust_residual_gradient_matches_central_difference(loss):
+    r = np.array([-7.3, -1.4, -0.6, 0.3, 0.9, 1.2, 4.0, 25.0])
+    got = np.asarray(jax.vmap(jax.grad(lambda x: robust_residual(x, loss)))(jnp.asarray(r)))
+    h = 1e-6
+    fn = lambda x: np.asarray(robust_residual(jnp.asarray(x), loss))  # noqa: E731
+    ref = (fn(r + h) - fn(r - h)) / (2 * h)
+    np.testing.assert_allclose(got, ref, rtol=1e-6)
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_robust_residual_nonfinite_stays_nonfinite(loss, bad):
+    g = np.asarray(robust_residual(jnp.asarray([0.5, bad, 2.0]), loss))
+    assert np.isfinite(g[0]) and np.isfinite(g[2])
+    assert not np.isfinite(g[1])
+
+
+def test_robust_residual_linear_is_identity():
+    r = jnp.asarray([-3.0, 0.0, 1e-300, 7.0])
+    assert robust_residual(r, "linear") is r or np.array_equal(
+        np.asarray(robust_residual(r, "linear")), np.asarray(r)
+    )
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_robust_scale_equals_the_host_rule(loss):
+    rng = np.random.default_rng(3)
+    f = rng.normal(scale=3.0, size=300)
+    f[7] = 0.0  # an exactly-zero row (a masked pixel)
+    f[11] = 1e-12
+    J = rng.normal(size=(300, 4))
+    f_s, J_s, cost = robust_scale(jnp.asarray(f), jnp.asarray(J), loss)
+    f_h, J_h, cost_h = robust_scale_residual_jacobian(f, J, loss=loss)
+    np.testing.assert_allclose(np.asarray(f_s), f_h, rtol=1e-12, atol=1e-300)
+    np.testing.assert_allclose(np.asarray(J_s), J_h, rtol=1e-12, atol=1e-300)
+    np.testing.assert_allclose(float(cost), cost_h, rtol=1e-12)
+    assert float(np.abs(np.asarray(J_s)[7]).sum()) > 0.0  # the zero row keeps scale 1
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_robust_scale_works_under_jit(loss):
+    rng = np.random.default_rng(4)
+    f, J = rng.normal(size=50), rng.normal(size=(50, 3))
+    jitted = jax.jit(lambda a, b: robust_scale(a, b, loss))
+    eager = robust_scale(jnp.asarray(f), jnp.asarray(J), loss)
+    for got, ref in zip(jitted(jnp.asarray(f), jnp.asarray(J)), eager, strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=1e-14)
+
+
+def test_robust_scale_linear_returns_the_inputs_and_plain_ssr():
+    f = jnp.asarray([1.0, -2.0, 3.0])
+    J = jnp.ones((3, 2))
+    f_s, J_s, cost = robust_scale(f, J, "linear")
+    assert f_s is f and J_s is J
+    assert float(cost) == 14.0
