@@ -475,6 +475,12 @@ def _aps_u_grid_cells(f: h5py.File, processed_bins: NDArray, n_cells: int) -> ND
     key = "xpcs/qmap/dynamic_index_mapping"
     bins = np.asarray(processed_bins).astype(np.int64) - 1
     if key not in f:
+        if bins.size < n_cells:
+            logger.warning(
+                f"APS-U file has {bins.size} dynamic bins for a {n_cells}-cell (q, phi) grid "
+                f"but no {key}; reading bin b as grid cell b - 1, which mislabels (q, phi) "
+                "if the partition is sparse."
+            )
         return bins
     mapping = np.asarray(f[key][()])
     if mapping.ndim != 1 or not (
@@ -486,16 +492,22 @@ def _aps_u_grid_cells(f: h5py.File, processed_bins: NDArray, n_cells: int) -> ND
             f"(got shape {mapping.shape}, dtype {mapping.dtype})."
         )
     mapping = mapping.astype(np.int64)
-    if bins.size and (bins.min() < 0 or bins.max() >= mapping.size):
+    if bins.size and bins.min() < 0:
+        raise XPCSDataFormatError(
+            f"processed_bins holds dynamic bin {int(bins.min()) + 1}; bins are 1-based, so "
+            f"{key} cannot resolve its (q, phi) label."
+        )
+    if bins.size and bins.max() >= mapping.size:
         raise XPCSDataFormatError(
             f"processed_bins reaches dynamic bin {int(bins.max()) + 1} but {key} has only "
             f"{mapping.size} entries; the (q, phi) labels cannot be resolved."
         )
     cells = mapping[bins]
-    if cells.size and (cells.min() < 0 or cells.max() >= n_cells):
+    bad = cells[(cells < 0) | (cells >= n_cells)]
+    if bad.size:
         raise XPCSDataFormatError(
-            f"{key} maps a dynamic bin to grid cell {int(cells.min() if cells.min() < 0 else cells.max())}"
-            f", outside the {n_cells}-cell (q, phi) grid."
+            f"{key} maps a dynamic bin to grid cell {int(bad[0])}, "
+            f"outside the {n_cells}-cell (q, phi) grid."
         )
     return cells
 
@@ -526,7 +538,8 @@ def load_aps_u_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]:
         rdcc_nslots=_HDF5_RDCC_NSLOTS,
         rdcc_w0=_HDF5_RDCC_W0,
     ) as f:
-        # Load the processed_bins mapping - this tells us which (q,phi) pairs have correlation data
+        # processed_bins lists the dynamic bins that have a correlation matrix (1-based, one per
+        # matrix); the (q, phi) of each comes from dynamic_index_mapping below.
         processed_bins = f["xpcs/twotime/processed_bins"][()]
 
         # Load the q and phi lists
@@ -548,15 +561,17 @@ def load_aps_u_format(loader: XPCSDataLoader, hdf_path: str) -> dict[str, Any]:
         # processed_bins are 1-based DYNAMIC bin numbers (one per correlation matrix, in order).
         # When the (q, phi) partition is sparse (empty grid cells are not binned), a dynamic bin
         # number is not a position on the full q x phi grid: xpcs/qmap/dynamic_index_mapping
-        # gives each dynamic bin's 0-based flat grid cell (C order, n_phi fastest), as
-        # pyXpcsViewer reads it (dynamic_index_mapping[qbin - 1]). A file without that dataset is
-        # read as a dense partition: bin b sits on grid cell b - 1.
+        # gives each dynamic bin's 0-based flat grid cell (C order, n_phi fastest) at index
+        # bin - 1 (the file layout as described; not checked against a real APS-U file here).
+        # A file without that dataset is read as a dense partition: bin b sits on grid cell
+        # b - 1, and a warning is logged when there are fewer bins than grid cells.
         grid_cells = _aps_u_grid_cells(f, processed_bins, n_q * n_phi)
         qphi_pairs = []
         valid_bin_indices = []
 
-        for i, grid_cell in enumerate(grid_cells):
-            processed_bin = processed_bins[i]
+        for i, (processed_bin, grid_cell) in enumerate(
+            zip(processed_bins, grid_cells, strict=True)
+        ):
             q_idx = grid_cell // n_phi
             phi_idx = grid_cell % n_phi
 

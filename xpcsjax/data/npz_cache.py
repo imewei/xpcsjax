@@ -45,7 +45,7 @@ _OLD_FORMAT_RE = re.compile(r"(?<!\$)\{(\w+)(?::[^}]*)?\}")
 # APS-old keeps only rows inside the q band (no nearest-ten widening); an older cache built
 # from an inconsistent file or a widened band carries mislabelled rows and bypasses those checks.
 # 2.2: APS-U (q, phi) labels follow xpcs/qmap/dynamic_index_mapping; an older cache built from a
-# sparse partition carries the wrong (q, phi) on every row.
+# sparse partition carries the wrong (q, phi) on every row whose mapping differs from bin - 1.
 CACHE_VERSION = "2.2"
 
 

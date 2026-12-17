@@ -4,7 +4,8 @@
 the full (q, phi) grid. The grid cell of dynamic bin ``b`` is
 ``dynamic_index_mapping[b - 1]`` (a 0-based flat index, C order, ``n_phi`` fastest),
 so a sparse partition (some grid cells empty) puts the matrices on other cells than
-``b - 1`` would. pyXpcsViewer reads it the same way (``dynamic_index_mapping[qbin - 1]``).
+``b - 1`` would. The layout is taken from the file-format description; no real APS-U file
+was available to check it against.
 """
 
 from __future__ import annotations
@@ -77,17 +78,51 @@ def test_identity_mapping_matches_a_file_without_one(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "mapping",
+    ("mapping", "message"),
     [
-        [2, 4, 6],  # grid cell 6 does not exist (2 x 3 grid)
-        [2, -1, 5],  # negative cell
-        [2, 4],  # no entry for dynamic bin 3
-        [[2, 4, 5]],  # not one-dimensional
-        [2.0, 4.5, 5.0],  # not integer valued
+        ([2, 4, 6], "grid cell 6, outside the 6-cell"),  # cell 6 does not exist (2 x 3 grid)
+        ([2, -1, 5], "grid cell -1, outside the 6-cell"),  # negative cell
+        ([2, 4], "reaches dynamic bin 3 but .* has only 2 entries"),  # no entry for bin 3
+        ([[2, 4, 5]], "one-dimensional array of integer"),  # not one-dimensional
+        ([2.0, 4.5, 5.0], "one-dimensional array of integer"),  # not integer valued
     ],
 )
-def test_inconsistent_mapping_raises_instead_of_mislabelling(tmp_path, mapping):
+def test_inconsistent_mapping_raises_instead_of_mislabelling(tmp_path, mapping, message):
     path = tmp_path / "bad.h5"
     _write(path, processed_bins=[1, 2, 3], mapping=mapping)
-    with pytest.raises(XPCSDataFormatError, match="dynamic_index_mapping"):
+    with pytest.raises(XPCSDataFormatError, match=message):
         _load(path, q=0.02)
+
+
+def test_dynamic_bin_zero_is_reported_as_one_based_error(tmp_path):
+    """Bins are 1-based: a 0 is named as such, not reported as a too-short mapping."""
+    path = tmp_path / "bin0.h5"
+    _write(path, processed_bins=[0, 1, 2], mapping=[2, 4, 5], n_matrices=3)
+    with pytest.raises(XPCSDataFormatError, match="dynamic bin 0; bins are 1-based"):
+        _load(path, q=0.02)
+
+
+def test_a_mapping_longer_than_the_bins_is_indexed_by_bin_number(tmp_path):
+    """Entries beyond the highest processed bin are unused, not an error."""
+    path = tmp_path / "long.h5"
+    _write(path, processed_bins=[2, 3], mapping=[0, 4, 5, 1], n_matrices=2)
+    result = _load(path, q=0.02)
+    np.testing.assert_allclose(result["wavevector_q_list"], [0.02, 0.02])
+    np.testing.assert_allclose(result["phi_angles_list"], [60.0, 120.0])
+
+
+def test_sparse_partition_without_a_mapping_warns(tmp_path, caplog):
+    """No mapping and fewer bins than grid cells: dense reading may mislabel, so say so."""
+    path = tmp_path / "sparse_unmapped.h5"
+    _write(path, processed_bins=[1, 2, 3], mapping=None)
+    with caplog.at_level("WARNING"):
+        _load(path, q=0.02)
+    assert "mislabels (q, phi)" in caplog.text
+
+
+def test_dense_partition_without_a_mapping_does_not_warn(tmp_path, caplog):
+    path = tmp_path / "dense_unmapped.h5"
+    _write(path, processed_bins=[1, 2, 3, 4, 5, 6], mapping=None)
+    with caplog.at_level("WARNING"):
+        _load(path, q=0.02)
+    assert "mislabels (q, phi)" not in caplog.text
