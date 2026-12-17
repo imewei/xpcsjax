@@ -25,6 +25,8 @@ the rendered documentation.
     and ranks last. `chi_squared` stays the plain sum of squares. CMA-ES escapes still compare
     the plain sum of squares (see below).
   - Direct callers of the stratified least-squares solvers that pass no `loss` now get `soft_l1`.
+  - A plain-dict config's `loss` is now honoured by the stratified least-squares route (it was
+    resolved to `soft_l1`, so `loss: linear` no longer matched the previous fits for dict callers).
   - An unknown loss name is rejected when a fit starts (`fit_nlsq` / `fit_nlsq_jax`), before any
     route or solver runs; the configuration itself loads without validating it.
   - On `two_component` fits (the primary `NLSQAdapter` solve and the `NLSQWrapper` fallback

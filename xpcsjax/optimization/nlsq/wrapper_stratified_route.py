@@ -610,6 +610,11 @@ def run_stratified_ls_route(
                 f"Anti-Degeneracy config loaded: per_angle_mode="
                 f"{anti_degeneracy_config.get('per_angle_mode', 'auto')}"
             )
+    elif isinstance(config, dict):
+        # Only the loss is forwarded: a plain dict's other settings were never read here, so
+        # honouring them would move results off main. Without the loss ``linear`` would resolve
+        # to the ``soft_l1`` default.
+        nlsq_config_dict = {"loss": extract_nlsq_settings(config).get("loss")}
 
     # Call stratified least_squares optimization
     try:

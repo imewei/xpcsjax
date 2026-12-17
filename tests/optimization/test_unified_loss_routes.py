@@ -98,6 +98,20 @@ def test_homodyne_stratified_default_loss_is_soft_l1(monkeypatch, mode):
     assert set(losses) == {"soft_l1"}
 
 
+@pytest.mark.parametrize("loss", ["linear", "huber", "soft_l1", None])
+def test_homodyne_stratified_route_honours_a_plain_dict_configs_loss(monkeypatch, loss):
+    """A plain-dict config reaches the route without ``.config``; its loss must still arrive."""
+    monkeypatch.setattr(wrapper_module, "STRATIFIED_LS_MIN_POINTS", 1)
+    # A dict has no ``.config``, so the stratification verdict falls back to ``auto``: force it.
+    monkeypatch.setattr(wrapper_module, "should_use_stratification", lambda **kw: (True, "forced"))
+    config = _homodyne_config("laminar_flow", loss).config
+    assert isinstance(config, dict)
+    with record_nlsq_loss() as losses:
+        result = fit_nlsq_jax(_outlier_data("laminar_flow"), config, use_adapter=False)
+    assert result.recovery_actions == ["stratified_least_squares_method"]
+    assert set(losses) == {loss or "soft_l1"}
+
+
 # Parameters of the ``linear`` fit, captured once on 8a6536e (the solver ignored the loss there).
 _LINEAR_PARAMETERS = {
     "static_isotropic": [
