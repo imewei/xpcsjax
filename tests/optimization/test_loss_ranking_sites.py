@@ -62,8 +62,9 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "stamp_cost"): "per-angle "
     "solves minimize the loss; combined vector validated (combined_is_valid)",
     (_N + "wrapper_stratified_route.py", "run_stratified_ls_route", "stamp_cost"): "stratified "
-    "LS minimizes the loss (hybrid streaming is deliberately not stamped, R6); an unusable "
-    "native solve of the returned vector -> inf",
+    "LS minimizes the loss, and so does the plain hybrid streaming solve (loss_aware only when "
+    "info says the wrapped solve ran: layer 2 still ranks as unscored, R6); an unusable native "
+    "solve of the returned vector -> inf",
     (_N + "wrapper_out_of_core_route.py", "run_out_of_core_route", "stamp_accumulated_cost"): (
         "the out-of-core accumulator minimizes the loss; its unstrided final refresh gives the "
         "cost, and a non-finite cost or chi^2 overflow -> inf"
@@ -111,8 +112,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "eligible one; of two eligible ones the better cascade key is kept",
     (_HA, "_supersedes", "_cascade_key"): "same order as the tier cascade; a tie keeps the last",
     (_HA, "_cascade_key", "_candidate_cost"): "the ranked data-only cost (inf = ineligible)",
-    (_HA, "_cascade_key", "cost_tier"): "a STREAMING solve (solve_applies_loss False) ranks as "
-    "unscored, between scored and ineligible",
+    (_HA, "_cascade_key", "cost_tier"): "a solve that does not apply the loss "
+    "(solve_applies_loss False) ranks as unscored, between scored and ineligible",
     # --- two_component joint fits, floor and escapes ---
     (_HC, "_fit_joint_averaged_multi_phi", "flagged_ineligible"): "floor: a rejected solve "
     "reverts to x0",

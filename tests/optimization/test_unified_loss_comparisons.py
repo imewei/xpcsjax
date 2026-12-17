@@ -471,7 +471,10 @@ def test_fallback_chain_streaming_label_follows_the_backend_that_ran(available: 
     def recovery(**_k):  # the chunked/large backend: it minimizes the loss
         return p0 + 0.5, np.eye(2), {}, [], "converged"
 
-    def hybrid(**_k):  # the hybrid streaming backend: plain least squares
+    hybrid_kwargs: dict = {}
+
+    def hybrid(**k):  # the hybrid streaming backend: minimizes the loss through the wrapped model
+        hybrid_kwargs.update(k)
         return p0 + 0.5, np.eye(2), {"success": True}
 
     _, _, info, _, _ = execute_optimization_with_fallback(
@@ -493,7 +496,12 @@ def test_fallback_chain_streaming_label_follows_the_backend_that_ran(available: 
         curve_fit_fn=None,
         curve_fit_large_fn=None,
     )
-    assert info["loss_aware"] is (not available)
+    # Every backend minimizes the configured loss now (the hybrid streaming one through the
+    # wrapped model), so the label no longer depends on which backend ran; the hybrid backend
+    # is handed the loss.
+    assert info["loss_aware"] is True
+    if available:
+        assert hybrid_kwargs["loss"] == "soft_l1"
 
 
 def test_public_homodyne_multistart_on_an_unscored_route_keeps_the_chi2_winner(

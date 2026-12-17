@@ -456,6 +456,7 @@ def execute_optimization_with_fallback(
                     bounds=nlsq_bounds,
                     logger=log,
                     nlsq_config=config,
+                    loss=loss_name,
                 )
                 recovery_actions = info.get("recovery_actions", [])
                 convergence_status = "converged" if info.get("success", False) else "partial"
@@ -619,11 +620,9 @@ def execute_optimization_with_fallback(
                         "escalating"
                     )
 
-            # Only the hybrid streaming backend ignores loss_name; its fit then ranks as unscored.
-            # STREAMING without it ran curve_fit_large with the loss (the backend decides).
-            info["loss_aware"] = not (
-                current_strategy == OptimizationStrategy.STREAMING and streaming_available
-            )
+            # Every tier minimizes the configured loss: the hybrid streaming backend through the
+            # wrapped model (``robust_streaming_model``), the others natively.
+            info["loss_aware"] = True
             if strategy_attempts:
                 recovery_actions.append(f"strategy_fallback_to_{current_strategy.value}")
                 log.info(

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import types
+from typing import Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -17,12 +18,35 @@ import pytest
 from scipy.optimize import least_squares
 
 from tests.optimization import test_fixed_parameters_integration as helpers
+from tests.optimization.test_heterodyne_hybrid_streaming import _make_synthetic_heterodyne
+from tests.optimization.test_laminar_streaming_route import _echo, _fake_optimizer
+from tests.optimization.test_laminar_streaming_route import _fit as _laminar_fit
 from tests.optimization.test_parallel_accumulator import shm_required
 from xpcsjax.config import ConfigManager
 from xpcsjax.core.jax_backend import compute_g2_scaled
+from xpcsjax.optimization.nlsq import heterodyne_adapter
 from xpcsjax.optimization.nlsq import parallel_accumulator as pa
-from xpcsjax.optimization.nlsq.covariance import _rho, robust_scale_residual_jacobian
+from xpcsjax.optimization.nlsq.covariance import (
+    _rho,
+    gauss_newton_covariance,
+    robust_scale_residual_jacobian,
+)
+from xpcsjax.optimization.nlsq.heterodyne_memory import NLSQStrategy
+from xpcsjax.optimization.nlsq.heterodyne_stratified_data import build_heterodyne_stratified_data
+from xpcsjax.optimization.nlsq.robust_loss import (
+    robust_cost,
+    robust_residual,
+    robust_streaming_model,
+    solve_applies_loss,
+)
+from xpcsjax.optimization.nlsq.strategies import executors as executors_module
+from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as heterodyne_streaming
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies import out_of_core
+from xpcsjax.optimization.nlsq.strategies.executors import StreamingExecutor
+from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
+    fit_with_hybrid_streaming_optimizer,
+)
 
 LOSSES = ["soft_l1", "huber", "cauchy", "arctan"]
 _NAMES = ["D0", "alpha", "D_offset"]
@@ -498,3 +522,316 @@ def test_both_out_of_core_call_sites_pass_the_loss_and_the_ranking_loss():
         ]
         assert len(calls) == 1, name
         assert {"loss_name", "rank_loss"} <= {k.arg for k in calls[0].keywords}, name
+
+
+# --- Task 10: streaming routes ---------------------------------------------------------------
+# Real solves: the basic fallback (4 losses x 3 starts against SciPy), StreamingExecutor, the
+# adapter's STREAMING tier. Spied (the optimizer is replaced by a recorder, then the captured
+# model is probed row by row): the laminar stratified route and the two_component route, whose
+# real fits take minutes. Every spy compares a non-linear capture with a ``linear`` capture.
+
+_STREAM_N = 600
+_STREAM_X = np.linspace(0.0, 3.0, _STREAM_N)
+_STREAM_Y = 2.0 * np.exp(-1.3 * _STREAM_X) + 0.01 * np.random.default_rng(3).standard_normal(
+    _STREAM_N
+)
+_STREAM_Y[::37] += 2.5  # outliers beyond f_scale = 1, so huber differs from linear too
+_STREAM_START = {"optimum": [2.0, 1.3], "offset": [2.2, 1.4], "far": [1.0, 0.5]}
+
+
+def _stream_raw_residual(p: np.ndarray) -> np.ndarray:
+    return _STREAM_Y - p[0] * np.exp(-p[1] * _STREAM_X)
+
+
+def _stream_cost(p: np.ndarray, loss: str) -> float:
+    return float(robust_cost(jnp.asarray(_stream_raw_residual(np.asarray(p))), loss))
+
+
+class _StreamResidual:
+    """A stratified-style residual: the full residual vector from the parameters alone."""
+
+    def jax_residual(self, p: Any) -> Any:
+        return jnp.asarray(_STREAM_Y) - p[0] * jnp.exp(-p[1] * jnp.asarray(_STREAM_X))
+
+
+def _scipy_cost(loss: str) -> float:
+    ref = least_squares(_stream_raw_residual, [2.0, 1.3], loss=loss, x_scale="jac")
+    return _stream_cost(ref.x, loss)
+
+
+class _Recorder:
+    """An optimizer that records its ``fit`` call and answers with the start point."""
+
+    calls: ClassVar[list[dict[str, Any]]] = []
+
+    def __init__(self, config: Any = None) -> None:
+        self.config = config
+
+    def fit(self, **kwargs: Any) -> dict[str, Any]:
+        type(self).calls.append({**kwargs, "config": self.config})
+        return {"x": np.asarray(kwargs["p0"], dtype=float), "success": True}
+
+
+def _g(r: np.ndarray, loss: str) -> np.ndarray:
+    return np.asarray(robust_residual(jnp.asarray(r), loss))
+
+
+def test_streaming_model_is_the_data_minus_g_of_the_residual_by_row_id() -> None:
+    y = np.array([5.0, 1.0, 3.0, 9.0, 2.0])
+    model = lambda x, a: a * jnp.asarray(x)[..., 0] if np.ndim(x) == 2 else a * jnp.asarray(x)  # noqa: E731
+    wrapped = robust_streaming_model(model, y, "soft_l1")
+    ids = np.array([4, 0, 3])  # shuffled, with an interior gap
+    x_flat = ids.astype(float)
+    expect = y[ids] - _g(y[ids] - model(x_flat, 2.0), "soft_l1")
+    np.testing.assert_allclose(wrapped(x_flat, 2.0), expect, rtol=1e-13)
+    x_cols = np.column_stack([x_flat, np.zeros(3), ids.astype(float)])  # ids in the last column
+    np.testing.assert_allclose(wrapped(x_cols, 2.0), expect, rtol=1e-13)
+    assert robust_streaming_model(model, y, "linear") is model
+
+
+@pytest.mark.parametrize("start", list(_STREAM_START))
+@pytest.mark.parametrize("loss", LOSSES)
+def test_basic_streaming_reaches_the_scipy_cost(loss: str, start: str) -> None:
+    p, pcov, info = fit_with_hybrid_streaming_optimizer(
+        _StreamResidual(),
+        _STREAM_X,
+        _STREAM_Y,
+        np.array(_STREAM_START[start]),
+        None,
+        logging.getLogger("t10"),
+        loss=loss,
+    )
+    reference = _scipy_cost(loss)
+    assert _stream_cost(p, loss) <= reference * (1 + 1e-3)
+    assert _stream_cost(p, loss) >= reference * (1 - 1e-9)  # it is a minimum of that very cost
+    # The loss is not a no-op here: the linear optimum costs more under it.
+    linear_p = least_squares(_stream_raw_residual, [2.0, 1.3]).x
+    assert _stream_cost(linear_p, loss) > reference * (1 + 1e-3)
+    # The covariance is nlsq's estimator for this loss, from the raw residual (not the wrapped one).
+    jac = np.column_stack(
+        [-np.exp(-p[1] * _STREAM_X), p[0] * _STREAM_X * np.exp(-p[1] * _STREAM_X)]
+    )
+    expect = gauss_newton_covariance(
+        _stream_raw_residual(p), -jac, n_valid=_STREAM_N, n_params=2, loss=loss
+    )
+    np.testing.assert_allclose(pcov, expect, rtol=1e-6)
+    assert not info["covariance_is_placeholder"]
+
+
+def _record(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[dict[str, Any]]:
+    _Recorder.calls = []
+    monkeypatch.setattr(module, "AdaptiveHybridStreamingOptimizer", _Recorder)
+    return _Recorder.calls
+
+
+@pytest.mark.parametrize("loss", ["linear", "huber"])
+def test_basic_streaming_hands_nlsq_the_data_as_target(
+    monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    calls = _record(monkeypatch, hs)
+    p0 = np.array([2.0, 1.3])
+    fit_with_hybrid_streaming_optimizer(
+        _StreamResidual(), _STREAM_X, _STREAM_Y, p0, None, logging.getLogger("t10"), loss=loss
+    )
+    (call,) = calls
+    ids, target = call["data_source"]
+    np.testing.assert_array_equal(ids, np.arange(_STREAM_N))  # same ids as today, 1-D
+    np.testing.assert_array_equal(target, _STREAM_Y)  # the data, never a zero target
+    raw = _STREAM_Y - _stream_raw_residual(p0)  # y - r: the model
+    expect = raw if loss == "linear" else _STREAM_Y - _g(_stream_raw_residual(p0), loss)
+    np.testing.assert_allclose(call["func"](ids, *p0), expect, rtol=1e-12)
+
+
+def test_streaming_executor_minimizes_the_loss_and_keeps_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = StreamingExecutor({"chunk_size": 5000}).execute(
+        _StreamResidual(),
+        _STREAM_X,
+        _STREAM_Y,
+        np.array([1.0, 0.5]),
+        (np.array([-10.0, -10.0]), np.array([10.0, 10.0])),
+        "cauchy",
+        1.0,
+        logging.getLogger("t10"),
+    )
+    assert _stream_cost(result.popt, "cauchy") <= _scipy_cost("cauchy") * (1 + 1e-3)
+    assert not result.info.get("covariance_is_placeholder")
+    assert np.isfinite(result.pcov).all()
+    calls = _record(monkeypatch, executors_module)
+    StreamingExecutor().execute(
+        _StreamResidual(), _STREAM_X, _STREAM_Y, np.array([2.0, 1.3]), None, "arctan", 1.0,
+        logging.getLogger("t10"),
+    )  # fmt: skip
+    ids, target = calls[0]["data_source"]
+    np.testing.assert_array_equal(target, _STREAM_Y)
+    np.testing.assert_allclose(
+        calls[0]["func"](ids, 2.0, 1.3),
+        _STREAM_Y - _g(_stream_raw_residual(np.array([2.0, 1.3])), "arctan"),
+        rtol=1e-12,
+    )
+
+
+@pytest.fixture
+def adapter_streaming() -> Any:
+    wrapper = heterodyne_adapter.NLSQWrapper(["a", "b"])
+    xdata = np.arange(_STREAM_N, dtype=np.float64)
+    residual = jnp.asarray
+
+    def wrapped(x: Any, *params: Any) -> Any:
+        full = jnp.asarray(_STREAM_Y) - params[0] * jnp.exp(-params[1] * jnp.asarray(_STREAM_X))
+        return residual(full)[jnp.asarray(x).astype(jnp.result_type(int))]
+
+    def call(loss: str, p0: list[float]) -> Any:
+        return wrapper._call_tier(
+            tier=NLSQStrategy.STREAMING,
+            wrapped_fn=wrapped,
+            xdata=xdata,
+            ydata=np.zeros(_STREAM_N),
+            p0=np.array(p0),
+            lower_bounds=np.array([-np.inf, -np.inf]),
+            upper_bounds=np.array([np.inf, np.inf]),
+            n_data=_STREAM_N,
+            n_params=2,
+            method="trf",
+            loss=loss,
+        )
+
+    return call, wrapped
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "arctan"])
+def test_adapter_streaming_tier_minimizes_the_loss_and_reports_the_raw_residual(
+    adapter_streaming: Any, loss: str
+) -> None:
+    call, wrapped = adapter_streaming
+    raw = call(loss, [1.0, 0.5])
+    popt = np.asarray(raw["x"])
+    assert _stream_cost(popt, loss) <= _scipy_cost(loss) * (1 + 1e-3)
+    # ``fun`` is the raw residual, so chi-squared and the convergence heuristics read the SSR.
+    np.testing.assert_allclose(raw["fun"], _stream_raw_residual(popt), rtol=1e-12)
+    jac = np.column_stack(
+        [-np.exp(-popt[1] * _STREAM_X), popt[0] * _STREAM_X * np.exp(-popt[1] * _STREAM_X)]
+    )
+    expect = gauss_newton_covariance(
+        _stream_raw_residual(popt), -jac, n_valid=_STREAM_N, n_params=2, loss=loss
+    )
+    np.testing.assert_allclose(raw["pcov"], expect, rtol=1e-6)
+
+
+def test_adapter_streaming_tier_target_and_linear_call_arguments(
+    monkeypatch: pytest.MonkeyPatch, adapter_streaming: Any
+) -> None:
+    call, wrapped = adapter_streaming
+    calls = _record(monkeypatch, heterodyne_adapter)
+    call("linear", [2.0, 1.3])
+    call("cauchy", [2.0, 1.3])
+    lin, rob = calls
+    assert lin["func"] is wrapped  # linear: the optimizer is called exactly as before
+    for c in (lin, rob):
+        np.testing.assert_array_equal(c["data_source"][0], np.arange(_STREAM_N))
+        np.testing.assert_array_equal(c["data_source"][1], np.zeros(_STREAM_N))
+    ids = np.arange(_STREAM_N, dtype=float)
+    expect = _g(_stream_raw_residual(np.array([2.0, 1.3])), "cauchy")  # y = 0: f = g(r)
+    np.testing.assert_allclose(rob["func"](ids, 2.0, 1.3), expect, rtol=1e-12)
+
+
+_STRATIFY_AND_CONFIG = helpers._hybrid_streaming_fake_stratify_and_config
+
+
+def _capture_laminar(monkeypatch: pytest.MonkeyPatch, loss: str) -> dict[str, Any]:
+    seen = _fake_optimizer(monkeypatch, _echo())
+    original = _STRATIFY_AND_CONFIG  # not the patched one: a second capture would chain onto it
+
+    def with_loss(*args: Any, **kwargs: Any) -> Any:
+        kwargs["extra_nlsq"] = {**kwargs["extra_nlsq"], "loss": loss}
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(helpers, "_hybrid_streaming_fake_stratify_and_config", with_loss)
+    _laminar_fit(monkeypatch, np.full((3, 10, 10), 0.01), n_phi=3)
+    return dict(seen)
+
+
+def test_laminar_streaming_wraps_the_whitened_model_and_keeps_the_grid_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lin = _capture_laminar(monkeypatch, "linear")
+    rob = _capture_laminar(monkeypatch, "soft_l1")
+    x_lin, y_lin = lin["data_source"]
+    x_rob, y_rob = rob["data_source"]
+    np.testing.assert_array_equal(y_rob, y_lin)  # the (whitened) data stays the target
+    assert x_rob.shape == (len(y_lin), x_lin.shape[1] + 1)
+    np.testing.assert_array_equal(
+        x_rob[:, :-1], x_lin
+    )  # column 0 (phi group) and any id: unchanged
+    np.testing.assert_array_equal(x_rob[:, -1], np.arange(len(y_lin)))
+    # nlsq's own residual weighting is left as it is (warm-up only).
+    assert rob["config"].enable_residual_weighting == lin["config"].enable_residual_weighting
+    rows = np.arange(0, len(y_lin), len(y_lin) // 50)
+    p0 = np.asarray(lin["p0"], dtype=float)
+    model = np.asarray(lin["func"](x_lin[rows], *p0))
+    expect = y_lin[rows] - _g(y_lin[rows] - model, "soft_l1")
+    np.testing.assert_allclose(np.asarray(rob["func"](x_rob[rows], *p0)), expect, rtol=1e-10)
+
+
+def _capture_heterodyne(
+    monkeypatch: pytest.MonkeyPatch, loss: str, weights: np.ndarray | None = None
+) -> dict[str, Any]:
+    calls = _record(monkeypatch, heterodyne_streaming)
+    model, c2, phi = _make_synthetic_heterodyne()
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=weights)
+    lower, upper = model.param_manager.get_bounds()
+    heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne(
+        stratified_data=strat,
+        model=model,
+        physical_param_names=list(model.param_manager.varying_names),
+        initial_params=np.asarray(model.param_manager.get_initial_values()),
+        bounds=(np.asarray(lower), np.asarray(upper)),
+        hybrid_config={"enable": True, "warmup_iterations": 30, "chunk_size": 4000},
+        anti_degeneracy_config={"per_angle_mode": "constant"},
+        loss=loss,
+    )
+    return calls[-1]
+
+
+def test_two_component_streaming_wraps_the_model_and_leaves_linear_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lin = _capture_heterodyne(monkeypatch, "linear")
+    rob = _capture_heterodyne(monkeypatch, "cauchy")
+    x_lin, y_lin = lin["data_source"]
+    x_rob, y_rob = rob["data_source"]
+    np.testing.assert_array_equal(y_rob, y_lin)
+    np.testing.assert_array_equal(x_rob[:, :-1], x_lin)
+    np.testing.assert_array_equal(x_rob[:, -1], np.arange(len(y_lin)))
+    rows = np.arange(0, len(y_lin), max(1, len(y_lin) // 40))
+    p0 = np.asarray(lin["p0"], dtype=float)
+    model = np.asarray(lin["func"](x_lin[rows], *p0))
+    # a perturbed target makes the residual large enough for g to differ from the identity
+    expect = y_lin[rows] - _g(y_lin[rows] - model, "cauchy")
+    np.testing.assert_allclose(np.asarray(rob["func"](x_rob[rows], *p0)), expect, rtol=1e-10)
+
+
+def test_two_component_uniform_sigma_is_divided_out_before_the_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weights = np.full((2, 8, 8), 0.25)  # sigma = 2 wherever it is observed
+    weights[:, 3, :] = 0.0  # interior rows without an observation
+    lin = _capture_heterodyne(monkeypatch, "linear", weights)
+    rob = _capture_heterodyne(monkeypatch, "soft_l1", weights)
+    x_lin, y_lin = lin["data_source"]
+    x_rob, y_rob = rob["data_source"]
+    assert len(y_rob) == len(y_lin) < 2 * 8 * 8  # the masked rows are not fitted
+    ratio = y_lin / y_rob
+    assert not np.isclose(ratio[0], 1.0)  # a uniform non-unit sigma
+    np.testing.assert_allclose(ratio, ratio[0])  # linear: unwhitened; robust: whitened by it
+    rows = np.arange(0, len(y_rob), max(1, len(y_rob) // 40))
+    p0 = np.asarray(lin["p0"], dtype=float)
+    model = np.asarray(lin["func"](x_lin[rows], *p0)) / ratio[0]
+    expect = y_rob[rows] - _g(y_rob[rows] - model, "soft_l1")
+    np.testing.assert_allclose(np.asarray(rob["func"](x_rob[rows], *p0)), expect, rtol=1e-10)
+
+
+def test_provenance_a_streaming_fit_ranks_as_scored() -> None:
+    assert solve_applies_loss({"strategy": "streaming"})
+    assert solve_applies_loss(None)

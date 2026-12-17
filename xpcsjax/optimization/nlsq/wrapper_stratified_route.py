@@ -433,6 +433,8 @@ def run_stratified_ls_route(
             logger.info("=" * 80)
             # Extract anti-degeneracy config for defense system
             anti_degeneracy_config = nlsq_config.get("anti_degeneracy", {})
+            # The same default as NLSQWrapper.fit's loss_name.
+            hybrid_loss = wrapper._extract_nlsq_settings(config).get("loss") or "soft_l1"
             try:
                 popt, pcov, info = wrapper._fit_with_stratified_hybrid_streaming(
                     stratified_data=stratified_data,
@@ -444,6 +446,7 @@ def run_stratified_ls_route(
                     hybrid_config=hybrid_streaming_config,
                     anti_degeneracy_config=anti_degeneracy_config,
                     resolved_physical=resolved_physical,
+                    loss=hybrid_loss,
                 )
 
                 # Compute final residuals for result creation
@@ -577,8 +580,17 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
-                # No cost is attached: the hybrid solve does not minimize the configured loss
-                # yet, so a multistart ranks this start as unscored (ruling R6).
+                # Only the plain (non-layer-2) solve minimizes the loss; layer 2 still minimizes
+                # a weighted sum of squares, so its start ranks as unscored (ruling R6).
+                rank_loss = getattr(wrapper, "_rank_loss", None)
+                if rank_loss is not None:
+                    stamp_cost(
+                        result,
+                        final_residuals,
+                        str(rank_loss),
+                        loss_aware=bool(info.get("solve_applied_loss"))
+                        and str(rank_loss) == hybrid_loss,
+                    )
                 return result
 
             except AntiDegeneracyConfigError:
