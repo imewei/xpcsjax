@@ -1,0 +1,297 @@
+"""CMA-ES search minimizes the configured loss (unified NLSQ loss, Stage 2, Task 12).
+
+nlsq's CMA-ES fitness is a plain sum of squares with no loss hook, so the wrapper hands it
+a model whose residual is ``g(r)`` with ``g(r)**2 == rho(r**2)``. These tests pin that the
+residual nlsq sees is the transformed one, that the reported ``chi_squared`` stays the plain
+sum of squares of the RAW residual, that a real search under ``soft_l1`` lands on a point with
+a lower robust cost than the ``linear`` search, and that ``linear`` is left untouched.
+"""
+
+from __future__ import annotations
+
+import ast
+import inspect
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+pytest.importorskip("evosax")
+
+import nlsq.global_optimization as nlsq_go
+
+from xpcsjax.optimization.nlsq import heterodyne_core
+from xpcsjax.optimization.nlsq.cmaes_wrapper import (
+    CMAESWrapperConfig,
+    fit_with_cmaes,
+)
+from xpcsjax.optimization.nlsq.config import NLSQConfig as HomodyneNLSQConfig
+from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+from xpcsjax.optimization.nlsq.robust_loss import robust_cost, robust_residual
+
+from ._heterodyne_fixtures import make_synthetic_two_component
+
+_TRUTH = np.array([2.0, 1.3])
+_BOUNDS = (np.array([0.1, 0.1]), np.array([6.0, 6.0]))
+_P0 = np.array([1.0, 0.5])
+
+
+def _model(x: Any, a: Any, b: Any) -> Any:
+    return a * jnp.exp(-b * x)
+
+
+def _outlier_data(seed: int = 3, n: int = 120) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    x = np.linspace(0.0, 3.0, n)
+    y = _model(x, *_TRUTH) + 0.01 * rng.standard_normal(n)
+    y = np.array(y)
+    y[rng.choice(n, size=n // 6, replace=False)] += 4.0  # one-sided outliers pull a plain SSR fit
+    return x, y
+
+
+def _cfg(loss: str, **kw: Any) -> CMAESWrapperConfig:
+    base: dict[str, Any] = {
+        "loss": loss,
+        "seed": 11,
+        "popsize": 24,
+        "max_generations": 80,
+        "restart_strategy": "none",
+        "max_restarts": 0,
+        "refine_with_nlsq": False,
+        "auto_memory": False,
+        "sigma": 0.3,
+    }
+    base.update(kw)
+    return CMAESWrapperConfig(**base)
+
+
+class _SearchSpy:
+    """Record the arguments of every ``CMAESOptimizer.fit`` call, then run the real search."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+
+@pytest.fixture
+def search_spy(monkeypatch: pytest.MonkeyPatch) -> _SearchSpy:
+    spy = _SearchSpy()
+    original = nlsq_go.CMAESOptimizer.fit
+
+    def recording(self: Any, f: Any, xdata: Any, ydata: Any, *args: Any, **kwargs: Any) -> Any:
+        spy.calls.append(
+            {
+                "f": f,
+                "xdata": xdata,
+                "ydata": ydata,
+                "kwargs": kwargs,
+                "args": args,
+                "chunk": self.config.data_chunk_size,
+            }
+        )
+        return original(self, f, xdata, ydata, *args, **kwargs)
+
+    monkeypatch.setattr(nlsq_go.CMAESOptimizer, "fit", recording)
+    return spy
+
+
+def _seen_residual(call: dict[str, Any], params: tuple[float, ...]) -> np.ndarray:
+    """The residual vector nlsq's fitness squares and sums, for one parameter point."""
+    kwargs = call["kwargs"]
+    sigma = kwargs.get("sigma")
+    pred = np.asarray(call["f"](call["xdata"], *params))
+    resid = np.asarray(call["ydata"]) - pred
+    return resid if sigma is None else resid / np.asarray(sigma)
+
+
+# --- the residual nlsq receives ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "huber", "cauchy", "arctan"])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_fitness_receives_transformed_residual(
+    search_spy: _SearchSpy, loss: str, weighted: bool
+) -> None:
+    x, y = _outlier_data()
+    sigma = np.linspace(0.5, 2.0, len(y)) if weighted else None
+    fit_with_cmaes(
+        _model,
+        x,
+        y,
+        _P0,
+        _BOUNDS,
+        sigma=sigma,
+        config=_cfg(loss, normalize=False, max_generations=3),
+    )
+    (call,) = search_spy.calls
+    for p in [(1.0, 0.5), (2.0, 1.3), (5.5, 0.2)]:
+        raw = y - np.asarray(_model(x, *p))
+        if weighted:
+            raw = raw / sigma
+        expected = np.asarray(robust_residual(jnp.asarray(raw), loss))
+        np.testing.assert_allclose(_seen_residual(call, p), expected, rtol=1e-12, atol=1e-14)
+    # the target stays the data (nlsq scales its start loss by var(y)): never a zero vector
+    assert np.ptp(np.asarray(call["ydata"])) > 0.0
+
+
+def test_fitness_receives_transformed_residual_with_zero_target(search_spy: _SearchSpy) -> None:
+    """Heterodyne-style call: the model returns the residual rows, the target is zeros."""
+    x_true, y = _outlier_data()
+    n = len(y)
+
+    def residual_model(ids: Any, a: Any, b: Any) -> Any:
+        full = jnp.asarray(y) - a * jnp.exp(-b * jnp.asarray(x_true))
+        return full[jnp.asarray(ids).astype(jnp.result_type(int))]
+
+    fit_with_cmaes(
+        residual_model,
+        np.arange(n, dtype=np.float64),
+        np.zeros(n),
+        _P0,
+        _BOUNDS,
+        sigma=None,
+        config=_cfg("soft_l1", normalize=False, max_generations=3),
+    )
+    (call,) = search_spy.calls
+    for p in [(1.0, 0.5), (2.0, 1.3)]:
+        raw = np.asarray(residual_model(np.arange(n, dtype=np.float64), *p))
+        expected = np.asarray(robust_residual(jnp.asarray(raw), "soft_l1"))
+        np.testing.assert_allclose(
+            np.abs(_seen_residual(call, p)), np.abs(expected), rtol=1e-12, atol=1e-14
+        )
+        np.testing.assert_allclose(_seen_residual(call, p), -expected, rtol=1e-12, atol=1e-14)
+
+
+def test_linear_search_inputs_are_untouched(search_spy: _SearchSpy) -> None:
+    x, y = _outlier_data()
+    sigma = np.linspace(0.5, 2.0, len(y))
+    fit_with_cmaes(
+        _model,
+        x,
+        y,
+        _P0,
+        _BOUNDS,
+        sigma=sigma,
+        config=_cfg("linear", normalize=False, max_generations=3),
+    )
+    (call,) = search_spy.calls
+    np.testing.assert_array_equal(np.asarray(call["xdata"]), x)  # no row-id column
+    np.testing.assert_array_equal(np.asarray(call["ydata"]), y)
+    np.testing.assert_array_equal(np.asarray(call["kwargs"]["sigma"]), sigma)
+    np.testing.assert_array_equal(
+        np.asarray(call["f"](x, 2.0, 1.3)), np.asarray(_model(x, 2.0, 1.3))
+    )
+
+
+def test_default_config_loss_is_linear() -> None:
+    assert CMAESWrapperConfig().loss == "linear"
+
+
+# --- the reported chi-squared ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_reported_chi_squared_is_plain_ssr_of_the_raw_residual(weighted: bool) -> None:
+    x, y = _outlier_data()
+    sigma = np.linspace(0.5, 2.0, len(y)) if weighted else None
+    res = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, sigma=sigma, config=_cfg("soft_l1"))
+    raw = y - np.asarray(_model(x, *res.parameters))
+    if weighted:
+        raw = raw / sigma
+    assert res.chi_squared == pytest.approx(float(np.sum(raw**2)), rel=1e-12)
+    assert not res.nlsq_refined
+
+
+def test_unrefined_covariance_is_not_a_finite_estimate_from_the_transformed_model() -> None:
+    x, y = _outlier_data()
+    res = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=_cfg("soft_l1"))
+    assert res.covariance is None or not np.all(np.isfinite(np.diag(res.covariance)))
+
+
+# --- real searches --------------------------------------------------------------------------
+
+
+def _robust_cost_of(params: np.ndarray, x: np.ndarray, y: np.ndarray, loss: str) -> float:
+    return float(robust_cost(jnp.asarray(y - np.asarray(_model(x, *params))), loss))
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
+def test_search_under_robust_loss_beats_the_linear_search_on_the_robust_cost(loss: str) -> None:
+    x, y = _outlier_data()
+    robust = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=_cfg(loss))
+    plain = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=_cfg("linear"))
+    assert _robust_cost_of(robust.parameters, x, y, loss) < _robust_cost_of(
+        plain.parameters, x, y, loss
+    )
+    # and it is nearer the truth the outliers hide
+    assert np.linalg.norm(robust.parameters - _TRUTH) < np.linalg.norm(plain.parameters - _TRUTH)
+
+
+def test_chunked_search_matches_the_unchunked_robust_search(search_spy: _SearchSpy) -> None:
+    """``data_chunk_size`` streams the model over row blocks: the target lookup must follow."""
+    x, y = _outlier_data(n=2500)  # nlsq's smallest chunk is 1024 rows: three blocks here
+    whole = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=_cfg("soft_l1"))
+    chunked = fit_with_cmaes(
+        _model, x, y, _P0, _BOUNDS, config=_cfg("soft_l1", data_chunk_size=1024)
+    )
+    assert search_spy.calls[-1]["chunk"] == 1024
+    np.testing.assert_allclose(chunked.parameters, whole.parameters, rtol=1e-5, atol=1e-6)
+    assert _robust_cost_of(chunked.parameters, x, y, "soft_l1") < _robust_cost_of(
+        _P0, x, y, "soft_l1"
+    )
+
+
+def test_search_with_a_two_dimensional_covariance_sigma_is_rejected_under_a_robust_loss() -> None:
+    x, y = _outlier_data()
+    cov = np.eye(len(y))
+    with pytest.raises(ValueError, match="sigma"):
+        fit_with_cmaes(_model, x, y, _P0, _BOUNDS, sigma=cov, config=_cfg("soft_l1"))
+
+
+def test_unknown_loss_is_rejected() -> None:
+    x, y = _outlier_data()
+    with pytest.raises(ValueError, match="loss"):
+        fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=_cfg("l2"))
+
+
+# --- the loss reaches every CMAESWrapperConfig ----------------------------------------------
+
+
+def test_from_nlsq_config_carries_the_loss() -> None:
+    assert CMAESWrapperConfig.from_nlsq_config(HomodyneNLSQConfig(loss="huber")).loss == "huber"
+    assert CMAESWrapperConfig.from_nlsq_config(HomodyneNLSQConfig()).loss == "soft_l1"
+
+
+def test_every_hand_built_wrapper_config_passes_the_loss() -> None:
+    tree = ast.parse(inspect.getsource(heterodyne_core))
+    sites = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", getattr(node.func, "attr", None)) == "CMAESWrapperConfig"
+    ]
+    assert len(sites) >= 3
+    missing = [n.lineno for n in sites if "loss" not in {k.arg for k in n.keywords}]
+    assert not missing, f"CMAESWrapperConfig literals without loss= at lines {missing}"
+
+
+class _StopError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("loss", ["linear", "huber"])
+def test_per_angle_escape_hands_its_loss_to_the_search(
+    monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    model, c2, phi = make_synthetic_two_component(n_phi=1, n_t=8)
+    config = NLSQConfig(enable_cmaes=True, cmaes_warmstart_auto_skip=False, loss=loss)
+    seen: dict[str, Any] = {}
+
+    def spy(**kwargs: Any) -> Any:
+        seen["loss"] = kwargs["config"].loss
+        raise _StopError
+
+    monkeypatch.setattr(heterodyne_core, "fit_with_cmaes", spy)
+    with pytest.raises(_StopError):
+        heterodyne_core._fit_cmaes(model, c2[0], float(phi[0]), config, weights=None, angle_idx=0)
+    assert seen["loss"] == loss

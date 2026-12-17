@@ -255,6 +255,65 @@ CMAES_AVAILABLE = _is_cmaes_available()
 _REFINEMENT_SKIP_CHI2_RATIO = 10.0
 
 
+def _robust_search_problem(
+    model_func: Callable,
+    xdata: np.ndarray,
+    ydata: np.ndarray,
+    sigma: np.ndarray | None,
+    loss: str,
+) -> tuple[Callable, np.ndarray, np.ndarray]:
+    """Return ``(model, xdata, ydata)`` so nlsq's plain sum of squares equals ``sum(rho(r**2))``.
+
+    nlsq's CMA-ES fitness is ``sum(((y - f(x, *p)) / sigma)**2)`` with no loss hook. The
+    returned model gives ``y_w - g(y_w - f_w)`` with ``y_w = y / sigma``, ``f_w = f / sigma``
+    and ``g`` = :func:`robust_residual`, so the residual nlsq forms is ``g(r_w)`` and the
+    caller passes ``sigma=None``. The target stays the data (nlsq scales its start loss by
+    ``var(y)``).
+
+    nlsq streams ``xdata`` in row blocks (``data_chunk_size``), and the model only sees the
+    block, so each row carries its own index: ``xdata`` gets a trailing id column, the data
+    and sigma are looked up by it, and the wrapped model receives the original block back.
+    ``loss == "linear"`` never reaches here (the caller branches in Python).
+    """
+    from xpcsjax.optimization.nlsq.config import resolve_loss_name
+    from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model
+
+    loss = resolve_loss_name(loss)  # an unknown loss raises before the search starts
+    import jax.numpy as jnp
+
+    x = np.asarray(xdata)
+    y = np.asarray(ydata, dtype=np.float64)
+    n = y.shape[0]
+    if y.ndim != 1 or x.ndim == 0 or x.shape[0] != n:
+        raise ValueError(
+            f"a robust CMA-ES search needs xdata whose leading axis indexes the {n} rows of "
+            f"ydata; got xdata {x.shape} and ydata {y.shape}"
+        )
+    if sigma is None:
+        weights = None
+    else:
+        weights = np.asarray(sigma, dtype=np.float64)
+        if weights.ndim == 2:
+            raise ValueError(
+                "a robust CMA-ES search needs sigma as a scalar or one value per row of ydata; "
+                "a covariance-matrix sigma cannot be split across row blocks"
+            )
+        weights = np.broadcast_to(weights, y.shape)
+        y = y / weights
+    packed = np.column_stack([x.reshape(n, -1).astype(np.float64), np.arange(n, dtype=np.float64)])
+    block_shape = x.shape[1:]
+    weights_jax = None if weights is None else jnp.asarray(weights)
+
+    def weighted_block(packed_block: Any, *params: Any) -> Any:
+        block = packed_block[:, :-1].reshape((packed_block.shape[0], *block_shape))
+        out = jnp.ravel(model_func(block.astype(x.dtype), *params))
+        if weights_jax is None:
+            return out
+        return out / weights_jax[packed_block[:, -1].astype(jnp.result_type(int))]
+
+    return robust_streaming_model(weighted_block, y, loss), packed, y
+
+
 @dataclass
 class CMAESWrapperConfig:
     """Configuration for CMA-ES wrapper.
@@ -297,6 +356,11 @@ class CMAESWrapperConfig:
         Maximum function evaluations for NLSQ refinement.
     refinement_loss : str
         Loss function for NLSQ refinement: "linear", "soft_l1", "huber", etc.
+    loss : str
+        Loss the global search minimizes (``sum(rho(r**2))``, ``f_scale = 1``). nlsq's CMA-ES
+        fitness is a plain sum of squares, so for a non-``linear`` loss the search is run on
+        the transformed residual ``g(r)`` (see :func:`_robust_search_problem`). The reported
+        ``chi_squared`` stays the plain sum of squares of the raw residual.
     """
 
     # CMA-ES global search settings
@@ -323,6 +387,9 @@ class CMAESWrapperConfig:
     refinement_gtol: float = 1e-10
     refinement_max_nfev: int = 500  # Refinement shouldn't need many iterations
     refinement_loss: str = "linear"  # Linear loss for final refinement
+
+    # Loss the global search itself minimizes ("linear" = plain sum of squares)
+    loss: str = "linear"
 
     # Parameter normalization
     # Normalizes parameters to [0,1] based on bounds for better scale handling
@@ -371,6 +438,7 @@ class CMAESWrapperConfig:
             refinement_gtol=getattr(config, "cmaes_refinement_gtol", 1e-10),
             refinement_max_nfev=getattr(config, "cmaes_refinement_max_nfev", 500),
             refinement_loss=getattr(config, "cmaes_refinement_loss", "linear"),
+            loss=getattr(config, "loss", "linear"),
             # Parameter normalization
             normalize=getattr(config, "cmaes_normalize", True),
             normalization_epsilon=getattr(config, "cmaes_normalization_epsilon", 1e-12),
@@ -1110,6 +1178,17 @@ class CMAESWrapper:
             fit_bounds = bounds
             fit_model_func = model_func
 
+        # nlsq's fitness is a plain sum of squares: a robust loss is searched on the
+        # transformed residual g(r) (Python-level branch, so ``linear`` is untouched).
+        # Everything reported below (chi2, refinement, keep-better) uses the RAW model.
+        search_x, search_y, search_sigma = xdata, ydata, sigma
+        if self.config.loss != "linear":
+            fit_model_func, search_x, search_y = _robust_search_problem(
+                fit_model_func, xdata, ydata, sigma, self.config.loss
+            )
+            search_sigma = None
+            logger.info(f"[CMA-ES] Global search minimizes loss={self.config.loss}")
+
         # Run CMA-ES global search (NLSQ internal refinement is disabled)
         # - CMA-ES global search with covariance adaptation
         # - Optional BIPOP restarts (configured via cmaes_config.restart_strategy)
@@ -1118,11 +1197,11 @@ class CMAESWrapper:
         with log_phase("CMA-ES global search", logger, track_memory=True) as search_phase:
             result = optimizer.fit(
                 f=fit_model_func,
-                xdata=xdata,
-                ydata=ydata,
+                xdata=search_x,
+                ydata=search_y,
                 p0=fit_p0,
                 bounds=fit_bounds,
-                sigma=sigma,
+                sigma=search_sigma,
             )
 
         # Extract CMA-ES results
