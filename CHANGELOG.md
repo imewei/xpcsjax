@@ -28,7 +28,9 @@ the rendered documentation.
   - A plain-dict config's `loss` is now honoured by the stratified least-squares route (it was
     resolved to `soft_l1`, so `loss: linear` no longer matched the previous fits for dict callers).
   - An unknown loss name is rejected when a fit starts (`fit_nlsq` / `fit_nlsq_jax`), before any
-    route or solver runs; the configuration itself loads without validating it.
+    route or solver runs; the configuration itself loads without validating it. The
+    `two_component` direct entries (`fit_nlsq_jax` with an `NLSQConfig`, `fit_nlsq_multi_phi`)
+    reject an unknown loss name the same way, before any solve.
   - On `two_component` fits (the primary `NLSQAdapter` solve and the `NLSQWrapper` fallback
     tiers), `lm` is coerced to `trf` under a non-linear loss, because nlsq's `lm` supports only
     `linear`; `lm` with `linear` is unchanged.

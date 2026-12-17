@@ -33,6 +33,7 @@ from xpcsjax.optimization.nlsq.chunked_gls import (
     approximation_markers,
     surface_chunked_gls_diagnostics,
 )
+from xpcsjax.optimization.nlsq.config import resolve_loss_name
 from xpcsjax.optimization.nlsq.heterodyne_config import (
     NLSQConfig,
     ResolvedPerAngleMode,
@@ -634,6 +635,7 @@ def _fit_nlsq_jax_varying(
     """
     if config is None:
         config = NLSQConfig()
+    resolve_loss_name(config.loss)  # an unknown loss raises before any route or solver
 
     # A single-angle fit holds contrast and offset, so with every physics parameter fixed
     # or excluded there is nothing to optimize; say so before any global search or solve.
@@ -1132,6 +1134,8 @@ def fit_nlsq_multi_phi(
     >>> result.nlsq_diagnostics["per_angle_mode"]  # resolved dispatch token
     'averaged'
     """
+    if config is not None:
+        resolve_loss_name(config.loss)  # an unknown loss raises before any route or solver
     phi_angles = np.asarray(phi_angles)
 
     if c2_data.ndim == 2:
@@ -3083,6 +3087,7 @@ def _apply_joint_keep_better_floor(
         # Robust loss: the solve must also beat the Stage-1 fallback (cost is never NaN: inf).
         ssr_fallback = _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
         floor_ssr = min(ssr_x0, ssr_fallback)
+    # A tie within the helper's 1e-12 relative allowance keeps the solve (as on main under linear).
     if _escape_keeps_candidate(ssr_warm=floor_ssr, ssr_cand=ssr_solved):
         return np.asarray(solved_params, dtype=np.float64), False
 
