@@ -135,12 +135,15 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "best never displaces a converged default (R8)",
     (_HC, "_fit_joint_multistart", "cost_tier"): "best start vs default: an ineligible side ranks "
     "below a valid one, scored or not",
-    (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "CMA-ES stays on SSR by "
-    "design (design decision, not loss-aware yet)",
-    (_HC, "_apply_global_escape", "data_cost"): "multistart candidate vs warm start; flagged "
-    "best -> no candidate; an unscored side -> chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi._ranked", "data_cost"): "CMA-ES candidates and the warm "
+    "start score on the configured cost; a warm start whose solve ignored the loss puts both on "
+    "chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "best CMA-ES draw vs warm "
+    "start on the configured cost (chi^2 under linear)",
+    (_HC, "_apply_global_escape", "data_cost"): "CMA-ES or multistart candidate vs warm start; "
+    "flagged best -> no candidate; an unscored side -> chi^2 (R6)",
     (_HC, "_apply_global_escape", "_escape_keeps_candidate"): "keep-better on the configured "
-    "cost (multistart) or SSR (CMA-ES)",
+    "cost (CMA-ES and multistart)",
     (_N + "heterodyne_constant_mode.py", "_fit_joint_constant_multi_phi", "flagged_ineligible"): (
         "floor: a rejected solve reverts to x0"
     ),

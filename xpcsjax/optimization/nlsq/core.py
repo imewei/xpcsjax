@@ -56,7 +56,7 @@ from xpcsjax.optimization.nlsq.chunked_gls import approximation_markers
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
 from xpcsjax.optimization.nlsq.data_prep import require_single_time_axis, sigma_on_data_grid
 from xpcsjax.optimization.nlsq.nlsq_settings import diagnostics_flag, extract_nlsq_settings
-from xpcsjax.optimization.nlsq.robust_loss import take_cost
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, take_cost
 
 # JAX imports with fallback
 F = TypeVar("F", bound=Callable[..., Any])
@@ -180,6 +180,7 @@ try:
         CMAESWrapper,
         CMAESWrapperConfig,
         fit_with_cmaes,
+        ranked_pair,
     )
 
     HAS_CMAES = CMAES_AVAILABLE
@@ -187,6 +188,7 @@ except ImportError:
     HAS_CMAES = False
     CMAESWrapper = CMAESWrapperConfig = CMAESResult = None  # type: ignore[assignment,misc]
     fit_with_cmaes = None  # type: ignore[assignment]
+    ranked_pair = None  # type: ignore[assignment]
 
 # CPU threading configuration (FR-005, T026)
 try:
@@ -2888,6 +2890,7 @@ def fit_nlsq_cmaes(
         # in poor regions of parameter space.
         # ======================================================================
         nlsq_warmstart_chi2 = float("inf")
+        nlsq_warmstart_cost: float | None = None  # configured-loss cost; the SSR gates stay apart
         nlsq_warmstart_params = None
         nlsq_warmstart_cov = None
         nlsq_warmstart_converged = False
@@ -2908,6 +2911,7 @@ def fit_nlsq_cmaes(
                 )
                 if warmstart_result["adoptable"] and warmstart_result["chi_squared"] is not None:
                     nlsq_warmstart_chi2 = warmstart_result["chi_squared"]
+                    nlsq_warmstart_cost = warmstart_result.get("cost")
                     nlsq_warmstart_params = warmstart_result["popt"]
                     nlsq_warmstart_cov = warmstart_result["pcov"]
                     nlsq_warmstart_converged = bool(warmstart_result["success"])
@@ -2979,6 +2983,7 @@ def fit_nlsq_cmaes(
                 parameters=nlsq_warmstart_params,
                 covariance=nlsq_warmstart_cov,
                 chi_squared=nlsq_warmstart_chi2,
+                cost=nlsq_warmstart_cost,
                 success=True,
                 diagnostics={
                     "selected": "nlsq_warmstart_auto_skip",
@@ -3006,6 +3011,7 @@ def fit_nlsq_cmaes(
                 bounds=bounds,
                 sigma=sigma_flat,
                 warmstart_chi2=nlsq_warmstart_chi2,
+                warmstart_cost=nlsq_warmstart_cost,
             )
 
         # ======================================================================
@@ -3018,13 +3024,21 @@ def fit_nlsq_cmaes(
         # NaN-safe: a non-finite CMA-ES chi2 must never win, because
         # `finite < nan` is False under IEEE-754 and would silently ship the NaN
         # result tagged as converged. Mirrors heterodyne's `_escape_keeps_candidate`.
+        # Ranked by the configured loss: the cost of each side (the sum of squares under
+        # ``linear``, or when either side carries no cost). ``chi_squared`` stays the SSR.
+        _loss = wrapper.config.loss
         _cmaes_chi2 = float(cmaes_result.chi_squared)
-        _cmaes_wins = np.isfinite(_cmaes_chi2) and not (nlsq_warmstart_chi2 < _cmaes_chi2)
+        _rank_warm, _rank_cmaes = ranked_pair(
+            _loss, nlsq_warmstart_chi2, nlsq_warmstart_cost, _cmaes_chi2, cmaes_result.cost
+        )
+        _cmaes_wins = (
+            np.isfinite(_cmaes_chi2) and np.isfinite(_rank_cmaes) and not (_rank_warm < _rank_cmaes)
+        )
         if nlsq_warmstart_params is not None and not _cmaes_wins:
             logger.info(
                 f"[CMA-ES] NLSQ warm-start result is better: "
-                f"NLSQ chi2={nlsq_warmstart_chi2:.4e} < "
-                f"CMA-ES chi2={cmaes_result.chi_squared:.4e}. "
+                f"NLSQ {_loss} cost={_rank_warm:.4e} < "
+                f"CMA-ES {_loss} cost={_rank_cmaes:.4e}. "
                 f"Using NLSQ solution."
             )
             # Replace CMA-ES result with NLSQ warm-start result
@@ -3032,6 +3046,7 @@ def fit_nlsq_cmaes(
                 parameters=nlsq_warmstart_params,
                 covariance=nlsq_warmstart_cov,
                 chi_squared=nlsq_warmstart_chi2,
+                cost=nlsq_warmstart_cost,
                 success=True,
                 diagnostics={
                     **cmaes_result.diagnostics,
@@ -3057,8 +3072,8 @@ def fit_nlsq_cmaes(
                 else:
                     logger.info(
                         f"[CMA-ES] CMA-ES result is better: "
-                        f"CMA-ES chi2={cmaes_result.chi_squared:.4e} <= "
-                        f"NLSQ chi2={nlsq_warmstart_chi2:.4e}"
+                        f"CMA-ES {_loss} cost={_rank_cmaes:.4e} <= "
+                        f"NLSQ {_loss} cost={_rank_warm:.4e}"
                     )
 
         # A search that ends worse than the values it started from is no answer.
@@ -3070,16 +3085,27 @@ def fit_nlsq_cmaes(
             if sigma_flat is not None:
                 start_residuals = start_residuals / sigma_flat
             start_chi2 = float(np.sum(start_residuals**2))
-            if np.isfinite(start_chi2) and not (cmaes_result.chi_squared <= start_chi2):
+            start_cost = start_chi2 if _loss == "linear" else host_cost(start_residuals, _loss)
+            if not np.isfinite(start_cost):
+                start_cost = float("inf")  # an ineligible start: the guard does not apply
+            _rank_start, _rank_search = ranked_pair(
+                _loss, start_chi2, start_cost, cmaes_result.chi_squared, cmaes_result.cost
+            )
+            if (
+                np.isfinite(start_chi2)
+                and np.isfinite(_rank_start)
+                and not (_rank_search <= _rank_start)
+            ):
                 logger.warning(
                     f"[CMA-ES] Search ended worse than the starting values "
-                    f"(chi2={cmaes_result.chi_squared:.4e} against {start_chi2:.4e}); "
+                    f"({_loss} cost={_rank_search:.4e} against {_rank_start:.4e}); "
                     "returning the starting values, marked failed."
                 )
                 cmaes_result = CMAESResult(
                     parameters=x0_start,
                     covariance=None,
                     chi_squared=start_chi2,
+                    cost=start_cost,
                     success=False,
                     diagnostics={
                         **cmaes_result.diagnostics,

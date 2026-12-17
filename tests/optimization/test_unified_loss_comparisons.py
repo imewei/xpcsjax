@@ -727,17 +727,29 @@ def test_multistart_escape_keep_better_uses_the_configured_cost(
     assert got == tag
 
 
-def test_cmaes_escape_comparison_is_left_on_the_sum_of_squares(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("loss", "tag"),
+    [("soft_l1", "cmaes"), ("linear", "cmaes_warmstart_kept")],
+)
+def test_cmaes_escape_keep_better_uses_the_configured_cost(
+    monkeypatch, loss: str, tag: str
+) -> None:
+    """Stage 2 (Task 14): the CMA-ES search and polish minimize the loss, so the escape ranks by it.
+
+    Stage 1 left this comparison on the sum of squares ("both move together later"); the
+    candidate with the lower cost but the higher sum of squares now wins under ``soft_l1``,
+    and ``linear`` keeps the warm start exactly as before.
+    """
     from xpcsjax.optimization.nlsq import heterodyne_core as hc
 
     monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
     monkeypatch.setattr(hc, "_cmaes_joint_candidate", lambda *a, **k: (np.array([1.0]), True))
-    cfg = _escape_cfg("soft_l1")
+    cfg = _escape_cfg(loss)
     fn = _table_fn({0.0: R_A, 1.0: R_B})
     _, got, _ = hc._apply_global_escape(
         "cmaes", fn, np.array([0.0]), np.array([-1.0]), np.array([2.0]), cfg, ["p"], cfg, {}
     )
-    assert got == "cmaes_warmstart_kept"
+    assert got == tag
 
 
 def test_joint_floor_never_keeps_a_solve_the_backend_flagged_ineligible() -> None:
