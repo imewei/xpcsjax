@@ -1154,6 +1154,8 @@ class NLSQWrapper(NLSQAdapterBase):
                 strategy_reason=strategy_decision.reason,
                 recovery_tag="out_of_core_delegation",
                 fast_mode_override=self.fast_mode,
+                loss_name=loss_name,
+                rank_loss=self._rank_loss,
             )
 
         # STANDARD strategy falls through to existing optimization path

@@ -284,6 +284,20 @@ def stamp_cost(
         result.__dict__[COST_ATTR] = data_cost(np.zeros(0), native_cost, lambda _p: r, loss)
 
 
+def stamp_accumulated_cost(
+    result: Any, cost: float, ssr: float, loss: str, *, loss_aware: bool
+) -> None:
+    """Attach an already accumulated ``cost`` (the out-of-core route has no residual vector).
+
+    Same rules as :func:`stamp_cost`: ``inf`` marks a non-finite cost or a sum of squares
+    ``ssr`` (the published chi-squared) that overflowed; a no-op under ``linear``, outside
+    :func:`ranking_costs` or when the producing solve was not ``loss_aware``.
+    """
+    if loss_aware and loss != "linear" and _RANKING.get():
+        ok = math.isfinite(cost) and math.isfinite(ssr)
+        result.__dict__[COST_ATTR] = float(cost) if ok else math.inf
+
+
 def take_cost(result: Any) -> float | None:
     """Remove and return the carried cost; ``None`` when the producer supplied none."""
     carrier = getattr(result, "__dict__", None)  # a result without attributes carries nothing

@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE = _ROOT / "xpcsjax" / "optimization"
 
 # The stamp helpers, the cost helpers and the keep-better/ranking predicates.
-_STAMPS = {"stamp_fit", "stamp_cost"}
+_STAMPS = {"stamp_fit", "stamp_cost", "stamp_accumulated_cost"}
 _WATCHED = _STAMPS | {
     "take_cost",
     "data_cost",
@@ -64,6 +64,10 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_N + "wrapper_stratified_route.py", "run_stratified_ls_route", "stamp_cost"): "stratified "
     "LS minimizes the loss (hybrid streaming is deliberately not stamped, R6); an unusable "
     "native solve of the returned vector -> inf",
+    (_N + "wrapper_out_of_core_route.py", "run_out_of_core_route", "stamp_accumulated_cost"): (
+        "the out-of-core accumulator minimizes the loss; its unstrided final refresh gives the "
+        "cost, and a non-finite cost or chi^2 overflow -> inf"
+    ),
     (_N + "robust_loss.py", "stamp_fit", "data_cost"): "the stamp's own score: params, native "
     "objective, data residual",
     (_N + "robust_loss.py", "stamp_cost", "data_cost"): "the stamp's own score: native objective, "

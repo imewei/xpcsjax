@@ -345,6 +345,9 @@ def run_stratified_ls_route(
             strategy_reason=strategy_recheck.reason,
             recovery_tag="out_of_core_recheck_delegation",
             fast_mode_override=wrapper.fast_mode,
+            # The same default as NLSQWrapper.fit's loss_name.
+            loss_name=wrapper._extract_nlsq_settings(config).get("loss") or "soft_l1",
+            rank_loss=getattr(wrapper, "_rank_loss", None),
         )
 
     # Route to HYBRID_STREAMING if index array exceeds threshold (extreme scale)

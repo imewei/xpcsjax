@@ -93,6 +93,7 @@ def fit_with_out_of_core_accumulation(
     anti_degeneracy_config: dict | None = None,
     resolved_physical: ResolvedPhysicalParameters | None = None,
     analysis_mode: Any = None,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using Out-of-Core Global Accumulation for massive datasets.
 
@@ -134,6 +135,12 @@ def fit_with_out_of_core_accumulation(
         physical slot is pinned to its configured value and masked out of
         every Levenberg-Marquardt step and the covariance solve (Task 7c);
         ``None`` (or an all-free mask) is a complete no-op.
+    loss : str, optional
+        Robust loss (``f_scale`` 1). ``"linear"`` (default) is plain least squares, run
+        unchanged. Otherwise every chunk's residual and Jacobian are scaled as nlsq does, the
+        step is accepted and the fit stopped on the cost ``sum(rho)``, and the covariance uses
+        the scaled ``J^T J`` with the cost-based variance. ``chi_squared`` stays the plain sum
+        of squares.
 
     Returns
     -------
@@ -146,7 +153,7 @@ def fit_with_out_of_core_accumulation(
         Optimization information (``chi_squared``, ``iterations``,
         ``convergence_status``, ``message``, ``fast_chi2_mode``,
         ``n_observed``, and ``n_params_effective``: the parameter count the
-        covariance used).
+        covariance used; ``cost`` and ``loss`` under a non-linear loss).
 
     Notes
     -----
@@ -162,8 +169,9 @@ def fit_with_out_of_core_accumulation(
     chi2_stride = 10 if fast_chi2_mode else 1
     if fast_chi2_mode:
         log.warning(
-            "fast_chi2_mode enabled: line-search chi2 computed from every %dth chunk "
+            "fast_chi2_mode enabled: line-search %s computed from every %dth chunk "
             "(subsampled, rescaled); final chi2/pcov are NOT subsampled",
+            "chi2" if loss == "linear" else f"{loss} cost",
             chi2_stride,
         )
 
@@ -357,6 +365,7 @@ def fit_with_out_of_core_accumulation(
         q_val=q_val,
         L_val=L_val,
         dt_val=dt_val,
+        loss=loss,
     )
 
     # Pure setup (can raise) is computed BEFORE the pool / shared-memory segments
@@ -432,6 +441,7 @@ def fit_with_out_of_core_accumulation(
                 "q": q_val,
                 "L": L_val,
                 "dt": dt_val,
+                "loss": loss,
             }
 
             n_ooc_workers = max(1, min(4, os.cpu_count() or 1))
@@ -495,19 +505,24 @@ def fit_with_out_of_core_accumulation(
     if sigma_flat is None:
         log.info("No per-point sigma available - using unit weighting for OOC")
 
-    def _accumulate_at(params: Any) -> tuple[Any, Any, float, int]:
-        """Accumulate (J^T J, J^T r, chi2, count) at ``params``.
+    def _accumulate_at(params: Any) -> tuple[Any, Any, float, int, float, float]:
+        """Accumulate (J^T J, J^T r, cost, count, ssr, sum(f_scaled**2)) at ``params``.
 
         Single source of truth for the per-chunk accumulate+reduce step, used
         both inside the L-M loop and to refresh the accumulators at whatever
         point is actually being returned (post-step params), so the reported
         covariance never mixes a pre-step Hessian with a post-step point.
+
+        ``cost`` is ``sum(rho)`` under a robust ``loss`` (the plain sum of squares under
+        ``linear``, where all three scalars are one value). ``J^T J`` and ``J^T r`` are the
+        loss-scaled normal equations, whose stationarity norm is ``sqrt(sum(f_scaled**2))``;
+        ``ssr`` is the plain sum of squares that ``chi_squared`` reports.
         """
         if ooc_pool is not None:
             chunk_results = ooc_pool.compute_accumulators(np.asarray(params))
             acc_count = sum(end - start for start, end in chunk_boundaries)
         else:
-            chunk_results_local: list[tuple[np.ndarray, np.ndarray, float]] = []
+            chunk_results_local: list[tuple[np.ndarray, np.ndarray, float | np.ndarray]] = []
             acc_count = 0
             for indices_chunk in iterator:
                 phi_c = phi_flat[indices_chunk]
@@ -518,20 +533,42 @@ def fit_with_out_of_core_accumulation(
                 JtJ_c, Jtr_c, chi2_c = compute_chunk_accumulators(
                     params, phi_c, t1_c, t2_c, g2_c, sigma_c
                 )
-                chunk_results_local.append((np.asarray(JtJ_c), np.asarray(Jtr_c), float(chi2_c)))
+                chi2_np = np.asarray(chi2_c)
+                chunk_results_local.append(
+                    (
+                        np.asarray(JtJ_c),
+                        np.asarray(Jtr_c),
+                        chi2_np if chi2_np.ndim else float(chi2_np),
+                    )
+                )
                 acc_count += len(indices_chunk)
             chunk_results = chunk_results_local
 
         acc_n_chunks = len(chunk_results)
         if acc_n_chunks == 0:
-            return jnp.zeros((n_params, n_params)), jnp.zeros(n_params), 0.0, acc_count
+            return jnp.zeros((n_params, n_params)), jnp.zeros(n_params), 0.0, acc_count, 0.0, 0.0
         if should_use_parallel_accumulation(acc_n_chunks):
             jtj_np, jtr_np, chi2_total, _ = accumulate_chunks_parallel(
                 chunk_results, n_workers=max(1, min(4, acc_n_chunks // 4))
             )
         else:
             jtj_np, jtr_np, chi2_total, _ = accumulate_chunks_sequential(chunk_results)
-        return jnp.asarray(jtj_np), jnp.asarray(jtr_np), chi2_total, acc_count
+        if isinstance(chi2_total, np.ndarray):  # robust loss: [cost, sum(f_scaled**2), ssr]
+            cost_total, scaled_sq, ssr_total = (float(v) for v in chi2_total)
+        else:
+            cost_total = scaled_sq = ssr_total = float(chi2_total)
+        return (
+            jnp.asarray(jtj_np),
+            jnp.asarray(jtr_np),
+            cost_total,
+            acc_count,
+            ssr_total,
+            scaled_sq,
+        )
+
+    def _loss_info(cost: float) -> dict[str, Any]:
+        """``cost`` and ``loss`` for ``info`` under a robust loss (nothing under ``linear``)."""
+        return {} if loss == "linear" else {"cost": float(cost), "loss": loss}
 
     def _active_jtj_jtr(full_JtJ: Any, full_Jtr: Any) -> tuple[Any, Any]:
         """Slice (J^T J, J^T r) down to the free-parameter submatrix.
@@ -602,7 +639,7 @@ def fit_with_out_of_core_accumulation(
     # inside the try (before the finally's ooc_pool.shutdown()) so the
     # post-loop covariance build never calls back into an already-shut-down
     # pool.
-    _final_accum: tuple[Any, Any, float, int] | None = None
+    _final_accum: tuple[Any, Any, float, int, float, float] | None = None
 
     # Seed loop-carried accumulators so the post-loop summary stays well-defined
     # even when max_iter <= 0 (loop body never runs).
@@ -620,7 +657,10 @@ def fit_with_out_of_core_accumulation(
         for i in range(max_iter):
             _iter_start = time.perf_counter()
 
-            total_JtJ, total_Jtr, total_chi2, count = _accumulate_at(params_curr)
+            # total_chi2 is the cost the loss defines (the plain sum of squares under "linear"):
+            # it drives acceptance and the ftol ratio. scaled_sq is the norm of the residual the
+            # scaled J^T r belongs to, for the stationarity test.
+            total_JtJ, total_Jtr, total_chi2, count, _ssr, scaled_sq = _accumulate_at(params_curr)
 
             # Robust Levenberg-Marquardt Step Loop
             step_accepted = False
@@ -764,7 +804,9 @@ def fit_with_out_of_core_accumulation(
                         # top-of-loop accumulation, so pairing it with the
                         # post-step chi2_new/params_curr would report a
                         # covariance for a point it wasn't computed at.
-                        conv_JtJ, _conv_Jtr, conv_chi2, conv_count = _accumulate_at(params_curr)
+                        conv_JtJ, _conv_Jtr, conv_chi2, conv_count, conv_ssr, _ = _accumulate_at(
+                            params_curr
+                        )
                         conv_active_JtJ, _ = _active_jtj_jtr(conv_JtJ, _conv_Jtr)
                         pcov, _cov_ph = _pcov_from_active_jtj(
                             conv_active_JtJ, conv_chi2, conv_count
@@ -775,7 +817,8 @@ def fit_with_out_of_core_accumulation(
                             pcov,
                             {
                                 "covariance_is_placeholder": bool(_cov_ph),
-                                "chi_squared": float(conv_chi2),
+                                "chi_squared": float(conv_ssr),
+                                **_loss_info(conv_chi2),
                                 "n_observed": n_observed,
                                 "n_params_effective": n_params_estimated,
                                 "iterations": i + 1,
@@ -796,7 +839,7 @@ def fit_with_out_of_core_accumulation(
                 break
             if not step_accepted and float(
                 jnp.max(jnp.abs(unit_gradient))
-            ) <= _STATIONARY_COSINE * float(jnp.sqrt(total_chi2)):
+            ) <= _STATIONARY_COSINE * float(jnp.sqrt(scaled_sq)):
                 # No step lowers chi2 because there is nothing left to lower.
                 rel_change, cost_change = 0.0, 0.0
                 break
@@ -831,7 +874,7 @@ def fit_with_out_of_core_accumulation(
         return _early_result
 
     assert _final_accum is not None
-    total_JtJ, _total_Jtr, total_chi2, count = _final_accum
+    total_JtJ, _total_Jtr, total_chi2, count, final_ssr, _ = _final_accum
 
     # Determine final status (rel_change initialized to inf before loop).
     # A break_reason set above means the loop exited via a numerical-
@@ -847,7 +890,8 @@ def fit_with_out_of_core_accumulation(
     else:
         convergence_status = "max_iter"
     info = {
-        "chi_squared": float(total_chi2),
+        "chi_squared": float(final_ssr),
+        **_loss_info(total_chi2),
         "n_observed": n_observed,
         "n_params_effective": n_params_estimated,
         "iterations": i + 1,
@@ -855,7 +899,8 @@ def fit_with_out_of_core_accumulation(
         "message": "Out-of-Core accumulation completed",
         "fast_chi2_mode": fast_chi2_mode,
     }
-    # pcov = s^2 * (J^T J)^{-1} with s^2 = RSS / (n_observed - n_params_estimated):
+    # pcov = s^2 * (J^T J)^{-1} with s^2 = cost / (n_observed - n_params_estimated) (cost is the
+    # RSS under "linear"; under a robust loss it pairs with the loss-scaled J^T J, as nlsq's does):
     # the effective parameter count (compact modes included) less fixed ones.
     pcov, _cov_ph = _pcov_from_active_jtj(final_active_JtJ, total_chi2, count)
     info["covariance_is_placeholder"] = bool(_cov_ph)

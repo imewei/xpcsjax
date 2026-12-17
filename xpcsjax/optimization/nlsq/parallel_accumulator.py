@@ -78,8 +78,8 @@ def should_use_parallel_accumulation(n_chunks: int) -> bool:
 
 
 def accumulate_chunks_sequential(
-    chunks: list[tuple[np.ndarray, np.ndarray, float]],
-) -> tuple[np.ndarray, np.ndarray, float, int]:
+    chunks: list[tuple[np.ndarray, np.ndarray, float | np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray, float | np.ndarray, int]:
     """Accumulate chunk results sequentially.
 
     Parameters
@@ -103,7 +103,8 @@ def accumulate_chunks_sequential(
     """
     total_JtJ: np.ndarray | None = None
     total_Jtr: np.ndarray | None = None
-    total_chi2 = 0.0
+    # A float, or the array [cost, sum(f_scaled**2), ssr] a robust loss carries (summed per item).
+    total_chi2: float | np.ndarray = 0.0
     count = 0
 
     for JtJ, Jtr, chi2 in chunks:
@@ -121,9 +122,9 @@ def accumulate_chunks_sequential(
 
 
 def accumulate_chunks_parallel(
-    chunks: list[tuple[np.ndarray, np.ndarray, float]],
+    chunks: list[tuple[np.ndarray, np.ndarray, float | np.ndarray]],
     n_workers: int = 4,
-) -> tuple[np.ndarray, np.ndarray, float, int]:
+) -> tuple[np.ndarray, np.ndarray, float | np.ndarray, int]:
     """Accumulate chunk results with a round-robin partitioned reduction.
 
     The chunk results are small ``(n_params, n_params)`` matrices already in
@@ -201,6 +202,7 @@ def create_ooc_kernels(
     q_val: float,
     L_val: float,
     dt_val: float,
+    loss: str = "linear",
 ) -> tuple[Callable, Callable]:
     """Create JIT-compiled OOC chunk kernels from physics constants.
 
@@ -221,13 +223,21 @@ def create_ooc_kernels(
         Sizes of t1 and t2 unique arrays.
     q_val, L_val, dt_val : float
         Physics constants (wavevector, thickness, time step).
+    loss : str
+        Robust loss (a Python string closed over, not traced). ``"linear"`` runs the plain
+        least-squares kernels unchanged. Any other loss scales each chunk's residual and Jacobian
+        with ``robust_scale`` (as nlsq does), so the returned ``JtJ`` / ``Jtr`` are the scaled
+        normal equations and the chi2 slot becomes the cost ``sum(rho)``.
 
     Returns
     -------
     compute_chunk_accumulators : callable
-        JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> (JtJ, Jtr, chi2)``
+        JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> (JtJ, Jtr, chi2)``. Under a
+        non-linear ``loss`` the third item is the array ``[cost, sum(f_scaled**2), ssr]``:
+        the cost drives step acceptance, ``sum(f_scaled**2)`` is the norm consistent with the
+        scaled ``Jtr`` (stationarity test), and ``ssr`` is the plain sum of squares.
     compute_chunk_chi2 : callable
-        JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> chi2``
+        JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> chi2`` (the cost under a robust loss).
     """
     import jax
     import jax.numpy as jnp
@@ -236,6 +246,10 @@ def create_ooc_kernels(
     from xpcsjax.core.physics_utils import PI
     from xpcsjax.optimization.exceptions import NLSQTimeAxisError
     from xpcsjax.optimization.nlsq.data_prep import same_time_axis
+    from xpcsjax.optimization.nlsq.robust_loss import robust_cost, robust_scale
+
+    if loss not in ("linear", "soft_l1", "huber", "cauchy", "arctan"):
+        raise ValueError(f"unknown robust loss {loss!r}")
 
     # The elementwise kernels read one time axis for t1 and t2 (as every other entry does).
     if not same_time_axis(t1_unique_global, t2_unique_global, dt_val):
@@ -291,12 +305,19 @@ def create_ooc_kernels(
 
         r = chunk_residual(p)
         J = jax.jacfwd(chunk_residual)(p)
-        return J.T @ J, J.T @ r, jnp.sum(r**2)
+        if loss == "linear":
+            return J.T @ J, J.T @ r, jnp.sum(r**2)
+        # Masked rows (r == 0, J row == 0) scale by 1 and add nothing to cost or JtJ.
+        r_s, J_s, cost = robust_scale(r, J, loss)
+        return J_s.T @ J_s, J_s.T @ r_s, jnp.stack([cost, jnp.sum(r_s**2), jnp.sum(r**2)])
 
     @jax.jit
     def compute_chunk_chi2(p: Any, phi_c: Any, t1_c: Any, t2_c: Any, g2_c: Any, sigma: Any) -> Any:
-        """Compute chi2 for a chunk (no Jacobian)."""
-        return jnp.sum(residual_fn(p, phi_c, t1_c, t2_c, g2_c, sigma) ** 2)
+        """Compute chi2 (the robust cost under a non-linear loss) for a chunk (no Jacobian)."""
+        r = residual_fn(p, phi_c, t1_c, t2_c, g2_c, sigma)
+        if loss == "linear":
+            return jnp.sum(r**2)
+        return robust_cost(r, loss)
 
     return compute_chunk_accumulators, compute_chunk_chi2
 
@@ -400,12 +421,14 @@ def _ooc_worker_init(
         q_val=physics_config["q"],
         L_val=physics_config["L"],
         dt_val=physics_config["dt"],
+        # A worker that did not get the loss would silently fit plain least squares.
+        loss=physics_config.get("loss", "linear"),
     )
 
 
 def _ooc_compute_chunk(
     args: tuple[np.ndarray, int],
-) -> tuple[np.ndarray, np.ndarray, float]:
+) -> tuple[np.ndarray, np.ndarray, float | np.ndarray]:
     """Compute JtJ, Jtr, chi2 for a single chunk using worker globals.
 
     Parameters
@@ -438,7 +461,9 @@ def _ooc_compute_chunk(
         jnp.asarray(g2_c),
         jnp.asarray(sigma_c) if isinstance(sigma_c, np.ndarray) else sigma_c,
     )
-    return np.asarray(JtJ), np.asarray(Jtr), float(chi2)
+    chi2_np = np.asarray(chi2)
+    # A robust loss returns [cost, sum(f_scaled**2), ssr]; plain least squares one float.
+    return np.asarray(JtJ), np.asarray(Jtr), chi2_np if chi2_np.ndim else float(chi2_np)
 
 
 def _ooc_compute_chi2_chunk(
@@ -624,7 +649,7 @@ class OOCComputePool:
 
     def compute_accumulators(
         self, params: np.ndarray
-    ) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    ) -> list[tuple[np.ndarray, np.ndarray, float | np.ndarray]]:
         """Dispatch all chunks to workers and collect (JtJ, Jtr, chi2) tuples.
 
         Parameters
