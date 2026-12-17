@@ -1155,3 +1155,122 @@ def test_streaming_covariance_equals_one_block_gauss_newton(loss: str) -> None:
             shear_weights=weights, n_observations=n_obs,
         )[0]  # fmt: skip
         assert not np.allclose(got, plain, rtol=1e-3)  # the loss mattered
+
+
+# --- Task 11 follow-up: the real layer-2 solver, no stub ---------------------------------------
+# A few rows carry large residuals. The robust solve must descend its own objective from a
+# perturbed start and end lower on it than the ``linear`` fit does (which chases the outliers).
+
+
+def _covariance_is_finite_or_flagged(pcov: np.ndarray, info: dict[str, Any]) -> bool:
+    return bool(np.all(np.isfinite(pcov))) or (
+        bool(np.all(np.isnan(pcov))) and info["covariance_is_placeholder"] is True
+    )
+
+
+def _record_start(spy: _Layer2Spy, mp: pytest.MonkeyPatch) -> None:
+    """Keep the vector the real layer-2 solver starts from (``spy.start``)."""
+    real_fit = HierarchicalOptimizer.fit
+
+    def fit(self: Any, **kwargs: Any) -> Any:
+        spy.start = np.array(kwargs["p0"], dtype=np.float64)
+        return real_fit(self, **kwargs)
+
+    mp.setattr(HierarchicalOptimizer, "fit", fit)
+
+
+@functools.cache
+def _real_laminar_layer2(loss: str) -> _Layer2Spy:
+    spy = _Layer2Spy()
+    data, n_phi = _small._laminar_dataset()
+    rng = np.random.default_rng(5)
+    g2 = np.asarray(data.g2_flat) + 0.01 * rng.standard_normal(len(data.g2_flat))
+    g2[[7, 41]] += 1.0  # 2 of 80 rows (2.5%), 100 sigma off
+    data.g2_flat = g2
+    start = np.concatenate(
+        [np.full(n_phi, 0.35), np.full(n_phi, 1.05), np.asarray(_PHYSICS) * 1.02]
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        _record_start(spy, mp)
+        mp.setattr(hs, "ChunkedObjective", _spy_objective(spy, hs.ChunkedObjective))
+        spy.result = hs.fit_with_stratified_hybrid_streaming(
+            stratified_data=data,
+            per_angle_scaling=True,
+            physical_param_names=_small._PHYSICAL_NAMES,
+            initial_params=start,
+            bounds=(
+                np.concatenate([np.zeros(n_phi), np.full(n_phi, 0.5), _LOWER]),
+                np.concatenate([np.ones(n_phi), np.full(n_phi, 1.5), _UPPER]),
+            ),
+            logger=logging.getLogger(__name__),
+            hybrid_config={"verbose": 0},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": {"enable": True, "max_outer_iterations": 1},
+                "regularization": {"enable": False},
+                "gradient_monitoring": {"enable": False},
+            },
+            loss=loss,
+        )
+    return spy
+
+
+@functools.cache
+def _real_heterodyne_layer2(loss: str) -> _Layer2Spy:
+    spy = _Layer2Spy()
+    model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=8)
+    c2 = c2 + np.random.default_rng(20261201).normal(0.0, 1e-3, size=c2.shape)
+    # 5 of the 168 fitted pixels (3%; frame 0 and the diagonal are not fitted) are far off,
+    # beyond f_scale = 1 so that the loss differs from the square there.
+    t1, t2 = np.meshgrid(np.arange(8), np.arange(8), indexing="ij")
+    fitted = np.argwhere((t1 != t2) & (t1 > 0) & (t2 > 0))
+    for k, (i, j) in enumerate(fitted[::9][:5]):
+        c2[k % 4, i, j] += 3.0
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
+    lower, upper = model.param_manager.get_bounds()
+    start = np.asarray(model.param_manager.get_initial_values(), dtype=np.float64)
+    with pytest.MonkeyPatch.context() as mp:
+        _record_start(spy, mp)
+        mp.setattr(
+            heterodyne_streaming,
+            "ChunkedObjective",
+            _spy_objective(spy, heterodyne_streaming.ChunkedObjective),
+        )
+        spy.result = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne(
+            stratified_data=strat,
+            model=model,
+            physical_param_names=list(model.param_manager.varying_names),
+            initial_params=start * np.where(np.arange(start.size) % 2 == 0, 1.03, 0.97),
+            bounds=(np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
+            hybrid_config={"verbose": 0, "chunk_size": 64},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": _het_l2._HIERARCHICAL,
+                "regularization": {"enable": False},
+            },
+            loss=loss,
+        )
+    return spy
+
+
+def _check_real_solve(robust: _Layer2Spy, linear: _Layer2Spy) -> None:
+    assert robust.result is not None and linear.result is not None
+    popt, pcov, info = robust.result
+    objective = robust.objectives[0]
+
+    def cost(p: np.ndarray) -> float:  # the robust objective, at the final weights
+        return float(objective.term(jnp.asarray(p), objective.data, objective.aux))
+
+    assert np.isfinite(cost(robust.start))
+    assert cost(popt) <= cost(robust.start)
+    assert cost(popt) < cost(linear.result[0])  # robust beats the sum-of-squares fit on its cost
+    assert info["solve_applied_loss"] is True
+    assert _covariance_is_finite_or_flagged(pcov, info)
+
+
+def test_real_laminar_layer2_solve_descends_the_robust_cost_below_the_linear_fit() -> None:
+    _check_real_solve(_real_laminar_layer2("soft_l1"), _real_laminar_layer2("linear"))
+
+
+def test_real_two_component_layer2_solve_descends_the_robust_cost_below_the_linear_fit() -> None:
+    _check_real_solve(_real_heterodyne_layer2("soft_l1"), _real_heterodyne_layer2("linear"))
