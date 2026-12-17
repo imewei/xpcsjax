@@ -84,6 +84,9 @@ the rendered documentation.
   - New reference check against `scipy.optimize.least_squares(loss=...)` per route and loss
     (`tests/optimization/test_unified_loss_reference.py`), including each sequential per-angle
     sub-fit on its own problem.
+  - A robust-loss covariance rejects a residual vector whose length differs from the Jacobian's
+    row count (`ValueError`, mapped to the NaN placeholder by its callers), as before; `linear`
+    is unchanged.
 
 ### Fixed
 

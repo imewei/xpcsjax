@@ -188,7 +188,8 @@ def fit_nlsq_multistart_heterodyne(
     else:
         final = fit_nlsq_multi_phi(model, c2, phi, nlsq_cfg, weights)
     if loss != "linear" and not ms_result.best.success:
-        # No start had a finite configured cost: the outward result is failed.
+        # Starts returned results but none had a finite configured cost: report failed.
+        # (A start that raised is never cached; if all raised, the rerun above raises.)
         final.convergence_status = "failed"
 
     # Attach multistart provenance. nlsq_diagnostics defaults to None on

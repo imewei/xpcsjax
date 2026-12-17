@@ -111,6 +111,20 @@ def test_fit_nlsq_multistart_heterodyne_runs_and_annotates(monkeypatch):
     assert out.nlsq_diagnostics["multistart"]["n_unique_basins"] == 1
 
 
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_all_starts_raise_propagates_error_for_every_loss(monkeypatch, loss):
+    def _boom(*args, **kwargs):
+        raise RuntimeError("solver blew up")
+
+    monkeypatch.setattr(hm, "fit_nlsq_multi_phi", _boom)
+    cfg = types.SimpleNamespace(loss=loss, verbose=0)
+    ms_cfg = hm.build_multistart_config({"enable": True, "n_starts": 3, "use_screening": False})
+    with pytest.raises(RuntimeError, match="solver blew up"):
+        hm.fit_nlsq_multistart_heterodyne(
+            _StubModel(), np.ones((2, 4, 4)), np.array([0.0, 90.0]), cfg, None, ms_cfg
+        )
+
+
 def test_multistart_metadata_attached_when_diagnostics_is_none(monkeypatch):
     # OptimizationResult.nlsq_diagnostics defaults to None; the metadata must
     # still be attached (initialised) rather than silently dropped.

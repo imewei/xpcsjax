@@ -405,6 +405,10 @@ def gauss_newton_covariance(
     if loss == "linear":
         cost = float(np.sum(f * f))
     else:
+        if f.shape != (J.shape[0],):
+            raise ValueError(
+                f"residual length {f.shape} does not match Jacobian row count {J.shape[0]}"
+            )
         _, j_scale, cost = _robust_row_scale(f, loss, f_scale)
 
     def rows(start: int) -> np.ndarray:
