@@ -118,6 +118,46 @@ def robust_scale(
     return f * rho1 / j_scale, J * j_scale[:, None], jnp.sum(rho(loss, f))
 
 
+def with_row_ids(x: np.ndarray) -> np.ndarray:
+    """Return ``x`` (2-D grid indices) with a trailing column of row ids ``0 .. n-1``.
+
+    The ids are what :func:`robust_streaming_model` reads; the original columns, column 0
+    (nlsq's residual-weight group) and any whitening id, keep their place.
+    """
+    ids = np.arange(len(x), dtype=x.dtype)
+    return np.column_stack([x, ids])
+
+
+def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Callable[..., Any]:
+    """Wrap a streaming model so nlsq's plain least squares minimizes ``sum(rho(r**2))``.
+
+    nlsq's streaming optimizer takes ``(x, y)`` and a model ``func(x, *params)`` and forms
+    ``y - func`` itself; it has no ``loss`` argument. The wrapper returns
+    ``y[row] - g(y[row] - func(x, *params))`` with ``g`` = :func:`robust_residual`, so the
+    optimizer's residual is ``g(r)`` and its sum of squares is the cost. The target stays the
+    data (nlsq scales its starting loss by ``var(y)``: a zero target would break that).
+
+    ``y`` is indexed by the row id of each streamed row: ``x`` itself when ``x`` is 1-D (the
+    callers that stream ``arange(n)``), otherwise the last column of ``x`` (see
+    :func:`with_row_ids`). ``func`` always receives ``x`` unchanged. The id is the position in
+    ``y``, so a row masked out of ``y`` before the solve is simply absent from both.
+
+    ``linear`` returns ``func`` itself: the optimizer call is then unchanged.
+    """
+    if loss == "linear":
+        return func
+    target = jnp.asarray(y, dtype=jnp.float64)
+
+    def robust_model(x: Any, *params: Any) -> Any:
+        x = jnp.asarray(x)
+        ids = x if x.ndim == 1 else x[:, -1]
+        data = target[ids.astype(jnp.result_type(int))]
+        model = jnp.ravel(func(x, *params))
+        return data - robust_residual(data - model, loss)
+
+    return robust_model
+
+
 def host_cost(r: Any, loss: str) -> float:
     """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
     r = np.asarray(r, dtype=np.float64)
@@ -205,10 +245,12 @@ def ranking_costs() -> Iterator[None]:
 def solve_applies_loss(metadata: Any) -> bool:
     """Whether the two_component solve with this ``metadata`` minimized the configured loss.
 
-    The fallback wrapper's STREAMING tier (``NLSQStrategy.STREAMING``) minimizes plain least
-    squares, so its fit ranks as unscored. ``None`` (no solve supplied the vector) is loss-aware.
+    Every tier of the fallback wrapper minimizes it: STREAMING through ``robust_streaming_model``,
+    the others natively. The function stays the single place the two_component ranking sites ask,
+    so a future tier that cannot apply the loss has one place to say so. ``None`` (no solve
+    supplied the vector) is loss-aware.
     """
-    return not (isinstance(metadata, dict) and metadata.get("strategy") == "streaming")
+    return True
 
 
 def retained_solve_metadata(

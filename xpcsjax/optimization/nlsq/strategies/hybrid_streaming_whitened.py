@@ -18,6 +18,7 @@ from xpcsjax.optimization.nlsq.covariance import rank_deficient_covariance
 from xpcsjax.optimization.nlsq.data_prep import SIGMA_FLOOR, observed_sigma_mask
 from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid as full_sigma_grid
 from xpcsjax.optimization.nlsq.results import ConvergenceStatus
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, robust_cost, robust_scale
 
 # Relative cost increase over the start that is still put down to round-off.
 _COST_RTOL = 1e-9
@@ -132,8 +133,9 @@ def weighted_cost(
     params: np.ndarray,
     *,
     chunk_size: int,
+    loss: str = "linear",
 ) -> float:
-    """Return the sum of squared residuals of already whitened data and model.
+    """Return the cost of already whitened data and model: ``sum(rho(r**2))`` (``linear``: SSR).
 
     Parameters
     ----------
@@ -147,17 +149,19 @@ def weighted_cost(
         Parameter vector of ``model_fn``.
     chunk_size : int
         Rows per pass.
+    loss : str, optional
+        The configured loss; ``linear`` is the plain sum of squares.
 
     Returns
     -------
     float
-        Sum of squared residuals.
+        Sum of ``rho(r**2)`` (``linear``: sum of squared residuals).
     """
     cost = 0.0
     for lo in range(0, len(y), chunk_size):
         model = np.ravel(model_fn(x[lo : lo + chunk_size], *params))
         residual = y[lo : lo + chunk_size] - model
-        cost += float(residual @ residual)
+        cost += float(residual @ residual) if loss == "linear" else host_cost(residual, loss)
     return cost
 
 
@@ -262,6 +266,7 @@ def data_covariance(
     *,
     n_params_effective: int,
     chunk_size: int,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, str | None]:
     """Return the Gauss-Newton covariance of the data residual at ``params``.
 
@@ -279,6 +284,10 @@ def data_covariance(
         Parameter count of the degrees of freedom, at least ``p``.
     chunk_size : int
         Rows per pass.
+    loss : str, optional
+        The configured loss. A robust loss scales each row of ``(residual, J)`` by nlsq's rule
+        (``robust_scale``) before the factorization and takes ``cost = sum(rho(r**2))``: the
+        covariance nlsq reports from the raw residual and Jacobian. ``linear`` leaves them alone.
 
     Returns
     -------
@@ -309,7 +318,11 @@ def data_covariance(
         # rank_deficient_covariance returns None for a non-finite matrix.
         if not np.isfinite(jac).all():
             return unknown, "non-finite Jacobian or cost"
-        cost += float(residual @ residual)
+        if loss == "linear":
+            cost += float(residual @ residual)
+        else:
+            _, scaled, chunk_cost = robust_scale(jnp.asarray(residual), jnp.asarray(jac), loss)
+            jac, cost = np.asarray(scaled), cost + float(chunk_cost)
         r_factor = np.linalg.qr(np.vstack([r_factor, jac]), mode="r")
     if not np.isfinite(cost):
         return unknown, "non-finite Jacobian or cost"
@@ -327,8 +340,9 @@ def half_cost_gradient(
     y: np.ndarray,
     *,
     chunk_size: int,
+    loss: str = "linear",
 ) -> Callable[[np.ndarray], np.ndarray]:
-    """Return the gradient of half of :func:`weighted_cost`.
+    """Return the gradient of half of :func:`weighted_cost` (same ``loss``).
 
     Parameters
     ----------
@@ -348,7 +362,10 @@ def half_cost_gradient(
     """
 
     def half_cost(q: Any, rows: Any, data: Any) -> Any:
-        return 0.5 * jnp.sum((data - jnp.ravel(model_fn(rows, *q))) ** 2)
+        residual = data - jnp.ravel(model_fn(rows, *q))
+        if loss == "linear":
+            return 0.5 * jnp.sum(residual**2)
+        return 0.5 * robust_cost(residual, loss)
 
     block_gradient = jax.jit(jax.grad(half_cost))
 
