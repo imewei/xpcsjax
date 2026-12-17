@@ -263,20 +263,36 @@ def test_homodyne_stratified_covariance_uses_the_configured_loss(monkeypatch, lo
     calls: list = []
 
     def spy(f, J, **kwargs):
-        pcov = real(f, J, **kwargs)
-        calls.append((np.array(f), np.array(J), kwargs, pcov))
-        return pcov
+        # Recorded before the estimator runs: this 5-angle fixture is near-singular, and on some
+        # platforms the linear fit's covariance raises (the route then reports a NaN placeholder).
+        calls.append((np.array(f), np.array(J), kwargs))
+        return real(f, J, **kwargs)
 
     monkeypatch.setattr(stratified_ls, "gauss_newton_covariance", spy)
     _, pcov, info = _direct(loss)
-    _, pcov_linear, _ = _direct("linear")
+    _direct("linear")
 
-    assert len(calls) == 2
-    f, J, kwargs, _ = calls[0]
-    assert kwargs["loss"] == loss and calls[1][2]["loss"] == "linear"
+    assert [c[2]["loss"] for c in calls] == [loss, "linear"]
+    f, J, kwargs = calls[0]
+    assert np.all(np.isfinite(pcov))
     np.testing.assert_allclose(pcov, real(f, J, **kwargs), rtol=1e-12)
-    assert not np.allclose(pcov, pcov_linear, rtol=1e-3)
     assert info["covariance_is_placeholder"] is False
+
+
+@pytest.mark.parametrize("loss", ROBUST_LOSSES)
+def test_gauss_newton_covariance_of_a_robust_loss_differs_from_linear(loss):
+    """On a well-conditioned problem, so the comparison does not hang on a degenerate fit."""
+    from xpcsjax.optimization.nlsq.covariance import gauss_newton_covariance
+
+    rng = np.random.default_rng(0)
+    n, p = 200, 3
+    J = rng.normal(size=(n, p))
+    f = rng.normal(size=n)
+    f[::10] += 5.0
+    robust = gauss_newton_covariance(f, J, n_valid=n, n_params=p, loss=loss)
+    linear = gauss_newton_covariance(f, J, n_valid=n, n_params=p, loss="linear")
+    assert np.all(np.isfinite(robust)) and np.all(np.isfinite(linear))
+    assert not np.allclose(robust, linear, rtol=1e-3)
 
 
 def test_homodyne_covariance_adds_no_dense_copy_of_the_jacobian(monkeypatch):
