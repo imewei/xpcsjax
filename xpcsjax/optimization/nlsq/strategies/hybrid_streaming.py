@@ -339,6 +339,15 @@ def fit_with_hybrid_streaming_optimizer(
         if loss != "linear":
             # nlsq's pcov belongs to the transformed model's Jacobian: recompute it from the raw
             # residual (the covariance nlsq reports for this loss); NaN + flag when unknown.
+            # A row with +inf sigma has a zero residual in ``model_fn`` (it is not an observation),
+            # so the divisor counts the rows ``model_fn`` uses, not every row.
+            _n_obs = (
+                int(np.count_nonzero(np.isfinite(sigma)))
+                if residual_is_prediction
+                and sigma is not None
+                and not hasattr(residual_fn, "jax_residual")
+                else None
+            )
             _raw, _ = whitened.data_covariance(
                 model_fn,
                 row_ids,
@@ -347,6 +356,7 @@ def fit_with_hybrid_streaming_optimizer(
                 n_params_effective=len(popt),
                 chunk_size=int(config.chunk_size),
                 loss=loss,
+                n_observations=_n_obs,
             )
         pcov, perr, _ph = finalize_covariance(
             None if _raw is None else np.asarray(_raw, dtype=np.float64), len(popt)

@@ -104,3 +104,42 @@ def test_generic_streaming_tier_reaches_the_weighted_robust_cost(loss: str) -> N
     # the fixture separates the loss: the plain weighted least-squares optimum costs more
     plain = least_squares(weighted, P0, **tight).x
     assert (cost(plain) - cost(ref.x)) / cost(ref.x) > tolerance
+
+
+def test_generic_streaming_covariance_counts_only_the_observed_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two finite-sigma rows and eight +inf-sigma rows: the solve zeroes the eight, so the
+    covariance divides by ``2 - 1``, not ``10 - 1``."""
+    monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _Recorder)
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    real = hs.whitened.data_covariance
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hs.whitened, "data_covariance", spy)
+    x = np.arange(1.0, 11.0)
+    y = 2.0 * x + np.where(np.arange(10) < 2, 0.3, 0.0)
+    sigma = np.where(np.arange(10) < 2, 1.0, np.inf)
+
+    def line(xs: Any, a: Any) -> Any:
+        return a * jnp.asarray(xs)
+
+    _, pcov, info = hs.fit_with_hybrid_streaming_optimizer(
+        line,
+        x,
+        y,
+        np.array([1.5]),
+        None,
+        LOG,
+        loss="soft_l1",
+        sigma=sigma,
+        residual_is_prediction=True,
+    )
+    ((args, kwargs),) = seen
+    assert kwargs["n_observations"] == 2
+    unscaled, _ = real(*args, **{**kwargs, "n_observations": None})  # the 10-row divisor
+    np.testing.assert_allclose(pcov, 9.0 * np.asarray(unscaled), rtol=1e-10)
+    assert not info["covariance_is_placeholder"]
