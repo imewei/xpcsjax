@@ -106,11 +106,23 @@ def test_generic_streaming_tier_reaches_the_weighted_robust_cost(loss: str) -> N
     assert (cost(plain) - cost(ref.x)) / cost(ref.x) > tolerance
 
 
+def _masked_problem() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Two finite-sigma rows and eight +inf-sigma rows (a masked target of 1e155 among them)."""
+    x = np.arange(1.0, 11.0)
+    y = 2.0 * x + np.where(np.arange(10) < 2, 0.3, 0.0)
+    y[5] = 1e155
+    return x, y, np.where(np.arange(10) < 2, 1.0, np.inf)
+
+
+def _line(xs: Any, a: Any) -> Any:
+    return a * jnp.asarray(xs)
+
+
 def test_generic_streaming_covariance_counts_only_the_observed_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two finite-sigma rows and eight +inf-sigma rows: the solve zeroes the eight, so the
-    covariance divides by ``2 - 1``, not ``10 - 1``."""
+    """The solve zeroes the eight +inf-sigma rows, so the covariance divides by ``2 - 1``, not
+    ``10 - 1``: it equals the full-row covariance computed with ``n_observations=2``."""
     monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _Recorder)
     seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     real = hs.whitened.data_covariance
@@ -120,15 +132,47 @@ def test_generic_streaming_covariance_counts_only_the_observed_rows(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(hs.whitened, "data_covariance", spy)
-    x = np.arange(1.0, 11.0)
-    y = 2.0 * x + np.where(np.arange(10) < 2, 0.3, 0.0)
-    sigma = np.where(np.arange(10) < 2, 1.0, np.inf)
-
-    def line(xs: Any, a: Any) -> Any:
-        return a * jnp.asarray(xs)
-
+    x, y, sigma = _masked_problem()
+    y[5] = 2.0 * x[5]  # finite here: the full-row reference below evaluates every row
+    popt = np.array([1.5])
     _, pcov, info = hs.fit_with_hybrid_streaming_optimizer(
-        line,
+        _line, x, y, popt, None, LOG, loss="soft_l1", sigma=sigma, residual_is_prediction=True
+    )
+    ((args, kwargs),) = seen
+    assert len(args[2]) == 2  # the covariance sees the observed rows only
+    model_fn = args[0]
+    full_ids = np.arange(10.0)
+
+    jx, jy, jsigma = jnp.asarray(x), jnp.asarray(y), jnp.asarray(sigma)
+
+    def full_model(ids: Any, *p: Any) -> Any:
+        rows = jnp.asarray(ids).astype(jnp.result_type(int))
+        return jy[rows] - (jy[rows] - _line(jx[rows], *p)) / jsigma[rows]
+
+    reference, _ = real(
+        full_model,
+        full_ids,
+        y,
+        popt,
+        n_params_effective=1,
+        chunk_size=kwargs["chunk_size"],
+        loss="soft_l1",
+        n_observations=2,
+    )
+    np.testing.assert_allclose(pcov, np.asarray(reference), rtol=1e-10)
+    assert model_fn is not None and not info["covariance_is_placeholder"]
+
+
+def test_generic_streaming_optimizer_never_sees_the_masked_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows with +inf sigma are compacted out of the target before row ids are assigned, so a
+    masked target (even 1e155) cannot reach the backend's ``var(y)`` start normalization."""
+    _Recorder.calls = []
+    monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _Recorder)
+    x, y, sigma = _masked_problem()
+    hs.fit_with_hybrid_streaming_optimizer(
+        _line,
         x,
         y,
         np.array([1.5]),
@@ -138,8 +182,7 @@ def test_generic_streaming_covariance_counts_only_the_observed_rows(
         sigma=sigma,
         residual_is_prediction=True,
     )
-    ((args, kwargs),) = seen
-    assert kwargs["n_observations"] == 2
-    unscaled, _ = real(*args, **{**kwargs, "n_observations": None})  # the 10-row divisor
-    np.testing.assert_allclose(pcov, 9.0 * np.asarray(unscaled), rtol=1e-10)
-    assert not info["covariance_is_placeholder"]
+    ids, target = _Recorder.calls[0]["data_source"]
+    np.testing.assert_array_equal(ids, [0.0, 1.0])
+    np.testing.assert_array_equal(target, y[:2])
+    assert np.isfinite(np.var(target))
