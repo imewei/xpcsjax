@@ -1531,6 +1531,7 @@ def fit_with_stratified_hybrid_streaming(
     used_least_squares_start = False
     start_cost = end_cost = float("nan")
     solve_applied_loss = False  # set where the plain solve below ran with the loss applied
+    no_observed_rows = False  # set where layer 2 finds every row masked
     covariance_unknown_reason: str | None = None
     if whitened_route:
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
@@ -1696,6 +1697,8 @@ def fit_with_stratified_hybrid_streaming(
             n_hier_data = int(np.count_nonzero(observed_sigma_mask(sigma)))
         n_hier_params = len(hier_result.x)
         no_observed_dof = is_laminar_flow and n_hier_data <= n_hier_params
+        # Every residual is zero: a zero cost is no fit (robust loss only; ``linear`` is as before).
+        no_observed_rows = loss != "linear" and is_laminar_flow and n_hier_data == 0
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
         # A robust loss: the Hessian of rho is not the normal matrix nlsq reports, so the
         # covariance is the reweighted Gauss-Newton one (below); ``linear`` keeps the Hessian.
@@ -2098,6 +2101,9 @@ def fit_with_stratified_hybrid_streaming(
         "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
     info["solve_applied_loss"] = solve_applied_loss
+    if no_observed_rows:
+        info["success"] = False
+        info["failure_reason"] = "no observations: every row is masked"
     if whitened_route:
         info["whitened"] = True
         info["n_params_effective"] = n_params_effective

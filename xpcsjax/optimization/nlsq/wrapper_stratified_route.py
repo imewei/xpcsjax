@@ -486,6 +486,7 @@ def run_stratified_ls_route(
                     else nonfinite_fit_reason(
                         float(np.sum(_residuals_np**2)), host_cost(_residuals_np, hybrid_loss)
                     )
+                    or info.get("failure_reason")
                 )
                 if _hs_failure is not None:
                     logger.warning(f"{_hs_failure}; not reporting convergence.")

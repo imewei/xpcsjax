@@ -722,3 +722,19 @@ def test_the_matrices_cover_every_route():
         "laminar_streaming",
         "two_component_streaming",
     }
+
+
+def test_laminar_streaming_layer2_with_no_observed_row_is_not_a_success():
+    """Every sigma below the floor: layer 2 zeroes every residual, so its zero cost is no fit."""
+    args = _laminar_streaming_args(True)
+    args["stratified_data"].sigma = np.full((4, 6, 6), 1e-11)
+    args["anti_degeneracy_config"] = {
+        "per_angle_mode": "individual",
+        "hierarchical": {"enable": True},
+        "regularization": {"enable": False},
+        "gradient_monitoring": {"enable": False},
+    }
+    _, _, info = hs.fit_with_stratified_hybrid_streaming(**args, loss="soft_l1")
+    assert info["anti_degeneracy"]["hierarchical_enabled"] is True
+    assert info["success"] is False
+    assert "no observations" in info["failure_reason"]
