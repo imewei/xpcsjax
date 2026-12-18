@@ -17,7 +17,12 @@ import numpy as np
 
 from xpcsjax.config.parameter_registry import AnalysisMode
 from xpcsjax.config.types import coerce_finite_float
-from xpcsjax.optimization.nlsq.config import resolve_loss_name, safe_bool, safe_positive_int
+from xpcsjax.optimization.nlsq.config import (
+    VALID_LOSS_FUNCTIONS,
+    resolve_loss_name,
+    safe_bool,
+    safe_positive_int,
+)
 from xpcsjax.optimization.nlsq.per_angle_mode import DEFAULT_CONSTANT_SCALING_THRESHOLD
 from xpcsjax.utils.logging import get_logger
 
@@ -645,6 +650,8 @@ class NLSQConfig:
     # Independent seed draws for the joint CMA-ES escape; lowest data-only SSR is
     # kept (the global search is not run-to-run reproducible). 1 = single seed.
     cmaes_n_seeds: int = 1
+    # Loss for the post-search NLSQ polish only; None follows ``loss``.
+    cmaes_refinement_loss: str | None = None
 
     # ------------------------------------------------------------------
     # Hybrid streaming optimizer
@@ -747,6 +754,14 @@ class NLSQConfig:
             raise ValueError("cmaes_max_restarts must be >= 0")
         if self.cmaes_n_seeds < 1:
             raise ValueError("cmaes_n_seeds must be >= 1")
+        if (
+            self.cmaes_refinement_loss is not None
+            and self.cmaes_refinement_loss not in VALID_LOSS_FUNCTIONS
+        ):
+            raise ValueError(
+                f"cmaes_refinement_loss must be null or one of "
+                f"{sorted(VALID_LOSS_FUNCTIONS)}, got {self.cmaes_refinement_loss!r}"
+            )
         if not (0 < self.hybrid_warmup_fraction < 1):
             raise ValueError("hybrid_warmup_fraction must be in (0, 1)")
         if not (0 < self.screen_keep_fraction <= 1):
@@ -963,6 +978,7 @@ class NLSQConfig:
             "cmaes_restart_strategy": "str",
             "cmaes_max_restarts": "int",
             "cmaes_n_seeds": "int",
+            "cmaes_refinement_loss": "str_or_none",
             # Hybrid streaming optimizer
             "hybrid_enable": "bool",
             "hybrid_warmup_fraction": "float",
@@ -1134,6 +1150,10 @@ class NLSQConfig:
                 "cmaes_max_restarts",
                 raw_cmaes.get("max_restarts", _SENTINEL),
             )
+            _set_from_nested(
+                "cmaes_refinement_loss",
+                raw_cmaes.get("refinement_loss", _SENTINEL),
+            )
         elif raw_cmaes is not None:
             logger.warning(
                 "NLSQConfig.from_dict: 'cmaes' must be a dict, got %r — ignoring",
@@ -1224,6 +1244,8 @@ class NLSQConfig:
         # An unknown loss name raises here rather than reaching a solver.
         if "loss" in kwargs:
             kwargs["loss"] = resolve_loss_name(kwargs["loss"])
+        if kwargs.get("cmaes_refinement_loss") is not None:
+            kwargs["cmaes_refinement_loss"] = resolve_loss_name(kwargs["cmaes_refinement_loss"])
 
         # --- Parse x_scale_map -------------------------------------------
         raw_scale_map = normalized_config.get("x_scale_map")
@@ -1378,6 +1400,7 @@ class NLSQConfig:
             "cmaes_restart_strategy": self.cmaes_restart_strategy,
             "cmaes_max_restarts": self.cmaes_max_restarts,
             "cmaes_n_seeds": self.cmaes_n_seeds,
+            "cmaes_refinement_loss": self.cmaes_refinement_loss,
             # Hybrid streaming optimizer
             "hybrid_enable": self.hybrid_enable,
             "hybrid_warmup_fraction": self.hybrid_warmup_fraction,

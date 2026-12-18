@@ -2394,6 +2394,7 @@ def _fit_joint_cmaes_multi_phi(
                 restart_strategy=str(getattr(config, "cmaes_restart_strategy", "bipop")),
                 max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
                 loss=config.loss,
+                refinement_loss=getattr(config, "cmaes_refinement_loss", None),
             )
             logger.info(
                 "Joint CMA-ES escape: Phase 2/2 — global search over %d-dim "
@@ -2916,6 +2917,7 @@ def _cmaes_joint_candidate(
         restart_strategy=str(getattr(config, "cmaes_restart_strategy", "bipop")),
         max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
         loss=config.loss,
+        refinement_loss=getattr(config, "cmaes_refinement_loss", None),
     )
     assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
     cres = _fit_with_cmaes_held(
@@ -4875,6 +4877,7 @@ def _fit_cmaes(
         restart_strategy=str(getattr(config, "cmaes_restart_strategy", "bipop")),
         max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
         loss=config.loss,
+        refinement_loss=getattr(config, "cmaes_refinement_loss", None),
     )
     logger.info("CMA-ES Phase 2: global search (warm-started)")
     # Invariant: this function is only entered from ``_try_global_optimization``

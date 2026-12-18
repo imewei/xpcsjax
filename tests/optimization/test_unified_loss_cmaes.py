@@ -450,3 +450,97 @@ def test_core_warm_start_follows_the_loss_even_with_an_explicit_refinement_loss(
     }
     _held_alpha_fit(nlsq, use_adapter=False)
     assert [k.get("loss") for k in seen] == ["huber"]
+
+
+# --- two_component: refinement_loss is parsed and forwarded (fix R1-B item 1) --------------
+
+
+def test_heterodyne_refinement_loss_default_is_none() -> None:
+    assert NLSQConfig().cmaes_refinement_loss is None
+    assert NLSQConfig.from_dict({}).cmaes_refinement_loss is None
+    assert NLSQConfig.from_dict({"cmaes": {"refinement_loss": None}}).cmaes_refinement_loss is None
+
+
+def test_heterodyne_refinement_loss_is_parsed_from_the_nested_block() -> None:
+    cfg = NLSQConfig.from_dict({"loss": "cauchy", "cmaes": {"refinement_loss": "linear"}})
+    assert (cfg.loss, cfg.cmaes_refinement_loss) == ("cauchy", "linear")
+    assert NLSQConfig.from_dict({"cmaes_refinement_loss": "huber"}).cmaes_refinement_loss == "huber"
+    assert NLSQConfig.from_dict(cfg.to_dict()).cmaes_refinement_loss == "linear"
+    assert NLSQConfig.from_dict(NLSQConfig().to_dict()).cmaes_refinement_loss is None
+
+
+def test_heterodyne_invalid_refinement_loss_is_rejected() -> None:
+    with pytest.raises(ValueError, match="refinement_loss|loss"):
+        NLSQConfig.from_dict({"cmaes": {"refinement_loss": "nope"}})
+    with pytest.raises(ValueError, match="cmaes_refinement_loss"):
+        NLSQConfig(cmaes_refinement_loss="nope")
+
+
+def _capture_wrapper_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from types import SimpleNamespace
+
+    captured: dict[str, Any] = {}
+
+    def spy(**kwargs: Any) -> Any:
+        captured["config"] = kwargs["config"]
+        return SimpleNamespace(success=False, parameters=None)
+
+    monkeypatch.setattr(heterodyne_core, "fit_with_cmaes", spy)
+    return captured
+
+
+def _heterodyne_escape_configs(
+    monkeypatch: pytest.MonkeyPatch, config: NLSQConfig
+) -> dict[str, CMAESWrapperConfig]:
+    """The ``CMAESWrapperConfig`` each of the three escape sites builds for ``config``."""
+    out: dict[str, CMAESWrapperConfig] = {}
+    model, c2, phi = make_synthetic_two_component(n_phi=2, n_t=8)
+
+    captured = _capture_wrapper_config(monkeypatch)
+    heterodyne_core._fit_cmaes(model, c2[0], float(phi[0]), config, weights=None, angle_idx=0)
+    out["per_angle"] = captured.pop("config")
+
+    heterodyne_core._fit_joint_cmaes_multi_phi(model, c2, phi, config, weights=None)
+    out["joint_individual"] = captured.pop("config")
+
+    heterodyne_core._cmaes_joint_candidate(
+        lambda x: np.asarray(x, dtype=np.float64), np.ones(3), np.zeros(3), np.full(3, 9.0), config
+    )
+    out["joint_candidate"] = captured.pop("config")
+    return out
+
+
+@pytest.mark.skipif(not heterodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+def test_explicit_refinement_loss_reaches_only_the_polish_on_every_escape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = NLSQConfig(
+        enable_cmaes=True,
+        cmaes_warmstart_auto_skip=False,
+        loss="cauchy",
+        cmaes_refinement_loss="linear",
+    )
+    for site, wrapper_config in _heterodyne_escape_configs(monkeypatch, config).items():
+        assert (wrapper_config.loss, wrapper_config.refinement_loss) == ("cauchy", "linear"), site
+
+
+@pytest.mark.skipif(not heterodyne_core.HAS_CMAES, reason="cmaes backend not importable")
+def test_unset_refinement_loss_follows_the_loss_on_every_escape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = NLSQConfig(enable_cmaes=True, cmaes_warmstart_auto_skip=False, loss="cauchy")
+    for site, wrapper_config in _heterodyne_escape_configs(monkeypatch, config).items():
+        assert (wrapper_config.loss, wrapper_config.refinement_loss) == ("cauchy", None), site
+
+
+def test_every_hand_built_wrapper_config_passes_the_refinement_loss() -> None:
+    tree = ast.parse(inspect.getsource(heterodyne_core))
+    sites = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", getattr(node.func, "attr", None)) == "CMAESWrapperConfig"
+    ]
+    assert len(sites) >= 3
+    missing = [n.lineno for n in sites if "refinement_loss" not in {k.arg for k in n.keywords}]
+    assert not missing, f"CMAESWrapperConfig literals without refinement_loss= at lines {missing}"
