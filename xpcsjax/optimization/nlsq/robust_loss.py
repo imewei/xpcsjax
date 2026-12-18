@@ -166,6 +166,7 @@ def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Calla
         ids = x if x.ndim == 1 else x[:, -1]
         data = target[ids.astype(jnp.result_type(int))]
         model = jnp.ravel(func(x, *params))
+        # shortcut: y - g(r) cancels once |y| > 2**53 * |g(r)|; g2 data is O(1), upgrade if targets ever span 1e16.
         return data - robust_residual(data - model, loss)
 
     return robust_model
