@@ -1264,8 +1264,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # ------------------------------------------------------------------
     pred = np.asarray(model_fn(x_data, *popt))
     info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"))
-    # The solver's success flag does not see a sum of squares that overflowed under a bounded loss.
-    _failure = nonfinite_fit_reason(info["ssr"], info.get("cost"))
+    # The solver's success flag does not see a sum of squares that overflowed under a bounded loss
+    # (``linear`` keeps main's behaviour: no such check).
+    _failure = None if loss == "linear" else nonfinite_fit_reason(info["ssr"], info.get("cost"))
     if _failure is not None:
         logger.warning("%s; not reporting convergence.", _failure)
         info["success"] = False

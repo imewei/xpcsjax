@@ -50,7 +50,7 @@ def _heterodyne_fit(loss: str, mode: str):
 
 @pytest.mark.parametrize(
     ("loss", "mode"),
-    [("arctan", "averaged"), ("arctan", "individual"), ("linear", "individual")],
+    [("arctan", "averaged"), ("arctan", "individual")],
 )
 def test_heterodyne_streaming_nonfinite_ssr_is_not_converged(loss: str, mode: str) -> None:
     info, result = _heterodyne_fit(loss, mode)
@@ -60,6 +60,14 @@ def test_heterodyne_streaming_nonfinite_ssr_is_not_converged(loss: str, mode: st
     assert result.convergence_status == "failed"
     assert result.quality_flag == "poor"
     assert "non-finite" in result.nlsq_diagnostics["failure_reason"]
+
+
+def test_heterodyne_streaming_linear_is_not_checked_as_on_main() -> None:
+    """The non-finite check is robust-only: ``linear`` publishes no failure reason."""
+    info, result = _heterodyne_fit("linear", "individual")
+    assert info["ssr"] == np.inf
+    assert "failure_reason" not in info
+    assert "failure_reason" not in (result.nlsq_diagnostics or {})
 
 
 def _outliers(out) -> None:
@@ -81,3 +89,21 @@ def test_laminar_streaming_nonfinite_ssr_is_not_converged(monkeypatch: pytest.Mo
     assert result.chi_squared == np.inf
     assert result.convergence_status == "failed"
     assert "non-finite" in result.nlsq_diagnostics["failure_reason"]
+
+
+def test_laminar_streaming_linear_is_not_checked_as_on_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The non-finite check is robust-only: ``linear`` publishes no failure reason."""
+    result = laminar_route._fit(
+        monkeypatch,
+        laminar_route._uniform(3),
+        loss="linear",
+        anti_degeneracy={"per_angle_mode": "averaged"},
+        mutate=_outliers,
+    )
+    assert result.chi_squared == np.inf
+    assert "failure_reason" not in (result.nlsq_diagnostics or {})
+    # main's own guard (``check_streaming_result``) already rejects the non-finite streaming
+    # solve for linear and the fit falls back to another route, so none of it is streamed
+    assert result.recovery_actions != laminar_route._STREAMED

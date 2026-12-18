@@ -480,9 +480,12 @@ def run_stratified_ls_route(
                 # The solver's success flag does not see a sum of squares that overflowed under a
                 # bounded loss: check the residuals the result publishes.
                 _residuals_np = np.asarray(final_residuals, dtype=np.float64)
-                _hs_failure = nonfinite_fit_reason(
-                    float(np.sum(_residuals_np**2)),
-                    None if hybrid_loss == "linear" else host_cost(_residuals_np, hybrid_loss),
+                _hs_failure = (
+                    None  # ``linear`` keeps main's behaviour: no such check
+                    if hybrid_loss == "linear"
+                    else nonfinite_fit_reason(
+                        float(np.sum(_residuals_np**2)), host_cost(_residuals_np, hybrid_loss)
+                    )
                 )
                 if _hs_failure is not None:
                     logger.warning(f"{_hs_failure}; not reporting convergence.")

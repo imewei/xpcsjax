@@ -646,7 +646,7 @@ def fit_with_out_of_core_accumulation(
 
     def _nonfinite_reason(cost: float, ssr: float) -> str | None:
         """Why a fit at this cost and sum of squares cannot be called converged, if it cannot."""
-        if np.isfinite(cost) and np.isfinite(ssr):
+        if loss == "linear" or (np.isfinite(cost) and np.isfinite(ssr)):  # linear: as on main
             return None
         reason = f"non-finite cost or sum of squares (cost={float(cost)}, ssr={float(ssr)})"
         log.warning(f"{reason}; not reporting convergence.")

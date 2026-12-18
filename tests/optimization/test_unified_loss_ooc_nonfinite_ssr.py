@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from xpcsjax.optimization.nlsq import parallel_accumulator as pa
 from xpcsjax.optimization.nlsq.robust_loss import host_cost
@@ -72,12 +71,19 @@ def _fit(monkeypatch, loss: str, targets: np.ndarray):
     )
 
 
-@pytest.mark.parametrize("loss", ["huber", "linear"])
-def test_stationary_exit_with_a_nonfinite_cost_or_ssr_is_not_converged(monkeypatch, loss):
-    _, _, info = _fit(monkeypatch, loss, _CANCELLING)
+def test_stationary_exit_with_a_nonfinite_cost_or_ssr_is_not_converged(monkeypatch):
+    _, _, info = _fit(monkeypatch, "huber", _CANCELLING)
     assert info["chi_squared"] == np.inf
     assert info["convergence_status"] == "failed"
     assert "non-finite" in info["failure_reason"]
+
+
+def test_linear_is_not_checked_as_on_main(monkeypatch):
+    """The non-finite check is robust-only: ``linear`` takes main's status and publishes no reason."""
+    _, _, info = _fit(monkeypatch, "linear", _CANCELLING)
+    assert info["chi_squared"] == np.inf
+    assert "failure_reason" not in info
+    assert info["convergence_status"] != "failed"
 
 
 def test_xtol_ftol_exit_with_a_nonfinite_ssr_is_not_converged(monkeypatch):
