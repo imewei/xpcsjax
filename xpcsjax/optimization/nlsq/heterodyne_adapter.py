@@ -1032,7 +1032,7 @@ class NLSQWrapper(NLSQAdapterBase):
         loss = config.loss
         logger.info(
             "NLSQWrapper settings: method=%s ftol=%.2e xtol=%.2e gtol=%.2e "
-            "max_nfev=%s x_scale=%r loss=%r (the STREAMING tier ignores tolerances and loss)",
+            "max_nfev=%s x_scale=%r loss=%r (the STREAMING tier ignores tolerances)",
             method,
             config.ftol,
             config.xtol,
@@ -1408,7 +1408,7 @@ class NLSQWrapper(NLSQAdapterBase):
         ``curve_fit_large`` forward unknown kwargs to scipy ``least_squares``).
         A non-linear ``loss`` goes to STANDARD as a keyword and to LARGE through the
         strategy (``curve_fit_large`` rejects ``loss=`` beside ``strategy=``).
-        STREAMING tier ignores tolerances and loss (fixed ``AdaptiveHybridStreamingOptimizer``
+        STREAMING tier ignores tolerances (fixed ``AdaptiveHybridStreamingOptimizer``
         signature).
         """
         solver_kwargs: dict[str, Any] = self._solver_kwargs(config)
