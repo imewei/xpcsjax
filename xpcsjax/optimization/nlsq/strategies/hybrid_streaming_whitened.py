@@ -362,6 +362,9 @@ def data_covariance(
         else:
             _, scaled, chunk_cost = robust_scale(jnp.asarray(residual), jnp.asarray(jac), loss)
             jac, cost = np.asarray(scaled), cost + float(chunk_cost)
+            # A finite residual can still overflow robust_scale (r**2 -> inf, 0 * inf = nan).
+            if not np.isfinite(jac).all():
+                return unknown, "non-finite Jacobian or cost"
         r_factor = np.linalg.qr(np.vstack([r_factor, jac]), mode="r")
     if not np.isfinite(cost):
         return unknown, "non-finite Jacobian or cost"

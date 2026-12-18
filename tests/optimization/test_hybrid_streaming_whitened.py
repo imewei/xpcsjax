@@ -249,6 +249,19 @@ def test_covariance_is_unknown_when_it_cannot_be_certified(case, reason):
     assert why == reason
 
 
+@pytest.mark.parametrize("loss", ["soft_l1", "huber", "cauchy", "arctan"])
+def test_covariance_is_unknown_when_a_finite_residual_overflows_the_robust_scaling(loss):
+    # r = 1e155 is finite and has a finite robust cost, but r**2 overflows inside robust_scale
+    # (0 * inf = nan in the curvature): the matrix must be reported unknown, not "computed".
+    x, y = _noisy(40)
+    y = y.copy()
+    y[3] = 1e155
+    p = np.array([0.3, 0.8, 0.2])
+    got, why = hw.data_covariance(_model, x, y, p, n_params_effective=5, chunk_size=13, loss=loss)
+    assert got.shape == (3, 3) and np.all(np.isnan(got))
+    assert why == "non-finite Jacobian or cost"
+
+
 def test_chunked_gradient_matches_half_the_cost():
     model, x, y = _weighted()
     p = np.array([0.1, 1.0, 0.3])
