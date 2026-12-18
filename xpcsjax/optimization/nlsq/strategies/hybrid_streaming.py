@@ -1640,18 +1640,23 @@ def fit_with_stratified_hybrid_streaming(
         covariance_is_placeholder = False
         if reweighted_covariance:
             # The FINAL L5 weights again; the observed count (not the rows) is the dof.
-            pcov_hier, hier_unknown_reason = whitened.data_covariance(
-                active_model_fn,
-                x_data,
-                np.asarray(y_data),
-                np.asarray(hier_result.x, dtype=np.float64),
-                n_params_effective=n_hier_params,
-                chunk_size=chunk_size,
-                loss=loss,
-                sigma=sigma,
-                shear_weights=_current_shear_weights() if _shear_active else None,
-                n_observations=n_hier_data,
-            )
+            # A failed factorization keeps the completed fit (as the Hessian branch does).
+            try:
+                pcov_hier, hier_unknown_reason = whitened.data_covariance(
+                    active_model_fn,
+                    x_data,
+                    np.asarray(y_data),
+                    np.asarray(hier_result.x, dtype=np.float64),
+                    n_params_effective=n_hier_params,
+                    chunk_size=chunk_size,
+                    loss=loss,
+                    sigma=sigma,
+                    shear_weights=_current_shear_weights() if _shear_active else None,
+                    n_observations=n_hier_data,
+                )
+            except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
+                pcov_hier = np.full((n_hier_params, n_hier_params), np.nan)
+                hier_unknown_reason = f"factorization failed: {e}"
             covariance_is_placeholder = hier_unknown_reason is not None
             if covariance_is_placeholder:
                 logger.error(

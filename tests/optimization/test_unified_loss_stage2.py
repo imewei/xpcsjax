@@ -915,6 +915,10 @@ def _solver_at_start(self: Any, **kwargs: Any) -> HierarchicalResult:
     )
 
 
+def _fail_factorization(*args: Any, **kwargs: Any) -> Any:
+    raise np.linalg.LinAlgError("singular matrix")
+
+
 @functools.cache
 def _laminar_layer2(loss: str, regularization: bool = False, stub: str = "") -> _Layer2Spy:
     spy = _Layer2Spy()
@@ -926,6 +930,8 @@ def _laminar_layer2(loss: str, regularization: bool = False, stub: str = "") -> 
             unknown = lambda *a, **k: (np.full((15, 15), np.nan), "rank-deficient Jacobian")  # noqa: E731
         elif stub == "known":
             unknown = lambda *a, **k: (3.0 * np.eye(15), None)  # noqa: E731
+        elif stub == "linalg_error":
+            unknown = _fail_factorization
         else:
             unknown = None
         _spy_covariance(spy, mp, hs, unknown)
@@ -1015,6 +1021,17 @@ def test_laminar_layer2_unknown_covariance_is_nan_and_flagged_without_raising() 
     assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True
 
 
+def test_laminar_layer2_factorization_failure_keeps_the_fit_and_flags_the_covariance() -> None:
+    clean = _laminar_layer2("soft_l1", stub="known")
+    failed = _laminar_layer2("soft_l1", stub="linalg_error")  # raised inside the covariance step
+    assert clean.result is not None and failed.result is not None
+    popt, pcov, info = failed.result
+    np.testing.assert_array_equal(popt, clean.result[0])  # the completed fit survives
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
+    assert info["hybrid_streaming_diagnostics"]["covariance_is_placeholder"] is True
+
+
 @pytest.mark.parametrize(("loss", "applied"), [("linear", False), ("soft_l1", True)])
 def test_laminar_layer2_reports_whether_it_applied_the_loss(loss: str, applied: bool) -> None:
     spy = _laminar_layer2(loss)
@@ -1022,12 +1039,12 @@ def test_laminar_layer2_reports_whether_it_applied_the_loss(loss: str, applied: 
     assert spy.result[2]["solve_applied_loss"] is applied
 
 
-def _heterodyne_layer2(loss: str, weighted: bool, stub: bool = False) -> _Layer2Spy:
+def _heterodyne_layer2(loss: str, weighted: bool, stub: bool | str = False) -> _Layer2Spy:
     return _heterodyne_layer2_cached(loss, weighted, stub)
 
 
 @functools.cache
-def _heterodyne_layer2_cached(loss: str, weighted: bool, stub: bool) -> _Layer2Spy:
+def _heterodyne_layer2_cached(loss: str, weighted: bool, stub: bool | str) -> _Layer2Spy:
     spy = _Layer2Spy()
     model, strat = _het_l2._weighted_dataset() if weighted else _het_l2._dataset()
     lower, upper = model.param_manager.get_bounds()
@@ -1042,7 +1059,9 @@ def _heterodyne_layer2_cached(loss: str, weighted: bool, stub: bool) -> _Layer2S
             spy,
             mp,
             heterodyne_streaming,
-            (lambda *a, **k: (np.full((22, 22), np.nan), "rank-deficient Jacobian"))
+            _fail_factorization
+            if stub == "linalg_error"
+            else (lambda *a, **k: (np.full((22, 22), np.nan), "rank-deficient Jacobian"))
             if stub
             else None,
         )
@@ -1087,6 +1106,17 @@ def test_two_component_layer2_covariance_and_provenance() -> None:
     assert call["sigma"] is not None
     assert lin.result[2]["solve_applied_loss"] is False
     assert rob.result[2]["solve_applied_loss"] is True
+
+
+def test_two_component_layer2_factorization_failure_keeps_the_fit_and_flags_the_covariance() -> (
+    None
+):
+    clean = _heterodyne_layer2("soft_l1", False)
+    failed = _heterodyne_layer2("soft_l1", False, stub="linalg_error")
+    popt, pcov, info = failed.result
+    np.testing.assert_array_equal(popt, clean.result[0])
+    assert np.all(np.isnan(pcov))
+    assert info["covariance_is_placeholder"] is True
 
 
 def test_two_component_layer2_unknown_covariance_is_nan_and_flagged() -> None:
