@@ -60,6 +60,163 @@ def robust_cost(r: jnp.ndarray, loss: str) -> jnp.ndarray:
     return jnp.where(jnp.all(jnp.isfinite(r)), total, jnp.nan)
 
 
+# Below this |r| the transform is the identity (its error is O(r**2)); keeps the gradient finite.
+_TINY = 1e-100
+_EPS = float(np.finfo(np.float64).eps)
+
+
+def robust_residual(r: jnp.ndarray, loss: str) -> jnp.ndarray:
+    """Transform ``g`` with ``g(r)**2 == rho(r**2)``, ``g'(0) == 1`` and a finite gradient everywhere.
+
+    ``linear`` returns ``r`` unchanged. A non-finite entry stays non-finite (``rho`` of ``inf``
+    is finite for ``cauchy`` and ``arctan``). Traceable under ``jit`` and ``grad``.
+    """
+    if loss not in _LOSSES:
+        raise ValueError(f"unknown robust loss {loss!r}")
+    r = jnp.asarray(r, dtype=jnp.float64)
+    if loss == "linear":
+        return r
+    finite = jnp.isfinite(r)
+    a = jnp.where(finite, jnp.abs(r), 1.0)
+    tiny = a < _TINY
+    safe = jnp.where(tiny, 1.0, a)  # sqrt has no finite slope at 0
+    g = jnp.where(tiny, r, jnp.sign(r) * jnp.sqrt(rho(loss, safe)))
+    return jnp.where(finite, g, r)
+
+
+def _rho_derivatives(loss: str, z: jnp.ndarray) -> tuple[Any, Any]:
+    """``(rho', rho'')`` at ``z = r**2``: the JAX mirror of ``covariance._rho`` (first two orders)."""
+    if loss == "huber":
+        big = z > 1.0
+        tail = jnp.where(big, z, 1.0)
+        return tail**-0.5, jnp.where(big, -0.5 * tail**-1.5, 0.0)
+    if loss == "soft_l1":
+        t = 1.0 + z
+        return t**-0.5, -0.5 * t**-1.5
+    if loss == "cauchy":
+        return 1.0 / (1.0 + z), -1.0 / (1.0 + z) ** 2
+    # arctan. For z > 1 use u = 1 / z: z**2 and 2 * z overflow near the float64 maximum, and
+    # inf / inf is nan, which would bypass the curvature floor.
+    big = z > 1.0
+    u = 1.0 / jnp.where(big, z, 1.0)
+    zs = jnp.where(big, 1.0, z)
+    rho1 = jnp.where(big, u**2 / (1.0 + u**2), 1.0 / (1.0 + zs**2))
+    rho2 = jnp.where(big, -2.0 * u**3 / (1.0 + u**2) ** 2, -2.0 * zs / (1.0 + zs**2) ** 2)
+    return rho1, rho2
+
+
+def robust_scale(
+    f: jnp.ndarray, J: jnp.ndarray, loss: str
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """``(f_scaled, J_scaled, cost)``: JAX mirror of ``covariance.robust_scale_residual_jacobian``.
+
+    ``cost = sum(rho(f**2))`` is nlsq's ``2 * res.cost``; ``linear`` returns the inputs and the
+    plain sum of squares. A zero residual keeps its row (scale 1). Traceable under ``jit``.
+    """
+    if loss not in _LOSSES:
+        raise ValueError(f"unknown robust loss {loss!r}")
+    f = jnp.asarray(f, dtype=jnp.float64)
+    if loss == "linear":
+        return f, J, jnp.sum(f * f)
+    z = f * f
+    rho1, rho2 = _rho_derivatives(loss, z)
+    j_scale = rho1 + 2.0 * rho2 * z
+    j_scale = jnp.sqrt(jnp.where(j_scale < _EPS, _EPS, j_scale))
+    return f * rho1 / j_scale, J * j_scale[:, None], jnp.sum(rho(loss, f))
+
+
+def damping_weights(f: jnp.ndarray, loss: str) -> jnp.ndarray:
+    """Per-row weights of the out-of-core damping metric ``sum_i w_i J_ik**2`` (non-linear loss).
+
+    ``rho' + 2 rho'' z``, the curvature ``robust_scale`` puts in ``J_scaled``, where that is at
+    least the floor; ``rho'`` (always positive) where ``robust_scale`` floors it to ``_EPS``
+    (huber, cauchy and arctan on large residuals), so the metric does not collapse with ``J^T J``.
+    """
+    z = f * f
+    rho1, rho2 = _rho_derivatives(loss, z)
+    curvature = rho1 + 2.0 * rho2 * z
+    return jnp.where(curvature < _EPS, rho1, curvature)
+
+
+def with_row_ids(x: np.ndarray) -> np.ndarray:
+    """Return ``x`` (2-D grid indices) with a trailing column of row ids ``0 .. n-1``.
+
+    The ids are what :func:`robust_streaming_model` reads; the original columns, column 0
+    (nlsq's residual-weight group) and any whitening id, keep their place.
+    """
+    ids = np.arange(len(x), dtype=x.dtype)
+    return np.column_stack([x, ids])
+
+
+def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Callable[..., Any]:
+    """Wrap a streaming model so nlsq's plain least squares minimizes ``sum(rho(r**2))``.
+
+    nlsq's streaming optimizer takes ``(x, y)`` and a model ``func(x, *params)`` and forms
+    ``y - func`` itself; it has no ``loss`` argument. The wrapper returns
+    ``y[row] - g(y[row] - func(x, *params))`` with ``g`` = :func:`robust_residual`, so the
+    optimizer's residual is ``g(r)`` and its sum of squares is the cost. The target stays the
+    data (nlsq scales its starting loss by ``var(y)``: a zero target would break that).
+
+    ``y`` is indexed by the row id of each streamed row: ``x`` itself when ``x`` is 1-D (the
+    callers that stream ``arange(n)``), otherwise the last column of ``x`` (see
+    :func:`with_row_ids`). ``func`` always receives ``x`` unchanged. The id is the position in
+    ``y``, so a row masked out of ``y`` before the solve is simply absent from both.
+
+    ``linear`` returns ``func`` itself: the optimizer call is then unchanged.
+    """
+    if loss == "linear":
+        return func
+    target = jnp.asarray(y, dtype=jnp.float64)
+
+    def robust_model(x: Any, *params: Any) -> Any:
+        x = jnp.asarray(x)
+        ids = x if x.ndim == 1 else x[:, -1]
+        data = target[ids.astype(jnp.result_type(int))]
+        model = jnp.ravel(func(x, *params))
+        # shortcut: y - g(r) cancels once |y| > 2**53 * |g(r)|; g2 data is O(1), upgrade if targets ever span 1e16.
+        return data - robust_residual(data - model, loss)
+
+    return robust_model
+
+
+def nonfinite_fit_reason(ssr: float, cost: float | None = None) -> str | None:
+    """Why a fit with this sum of squares and cost cannot be reported converged, if it cannot.
+
+    A bounded loss keeps the cost finite where the sum of squares overflows, so the solver's own
+    success flag is not enough. ``cost`` is ``None`` when the route reports none.
+    """
+    if np.isfinite(ssr) and (cost is None or np.isfinite(cost)):
+        return None
+    return f"non-finite cost or sum of squares (cost={cost}, ssr={float(ssr)})"
+
+
+def streaming_fit_failure(
+    model_fn: Callable[..., Any],
+    x: np.ndarray,
+    y: np.ndarray,
+    params: np.ndarray,
+    *,
+    chunk_size: int,
+    loss: str,
+) -> str | None:
+    """:func:`nonfinite_fit_reason` of ``y - model_fn(x, *params)``, summed over chunks.
+
+    Rows are streamed ``chunk_size`` at a time, so the residual vector is never held whole. A
+    non-finite parameter is a failure by itself: an unused one leaves the residuals finite.
+    """
+    if not np.isfinite(np.asarray(params, dtype=np.float64)).all():
+        return "non-finite parameter vector"
+    ssr = cost = 0.0
+    for lo in range(0, len(y), chunk_size):
+        r = np.asarray(y[lo : lo + chunk_size], dtype=np.float64) - np.ravel(
+            np.asarray(model_fn(x[lo : lo + chunk_size], *params), dtype=np.float64)
+        )
+        with np.errstate(over="ignore"):  # an overflowing sum is the finding, not a warning
+            ssr += float(r @ r)
+        cost += host_cost(r, loss)
+    return nonfinite_fit_reason(ssr, cost)
+
+
 def host_cost(r: Any, loss: str) -> float:
     """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
     r = np.asarray(r, dtype=np.float64)
@@ -147,10 +304,12 @@ def ranking_costs() -> Iterator[None]:
 def solve_applies_loss(metadata: Any) -> bool:
     """Whether the two_component solve with this ``metadata`` minimized the configured loss.
 
-    The fallback wrapper's STREAMING tier (``NLSQStrategy.STREAMING``) minimizes plain least
-    squares, so its fit ranks as unscored. ``None`` (no solve supplied the vector) is loss-aware.
+    Every tier of the fallback wrapper minimizes it: STREAMING through ``robust_streaming_model``,
+    the others natively. The function stays the single place the two_component ranking sites ask,
+    so a future tier that cannot apply the loss has one place to say so. ``None`` (no solve
+    supplied the vector) is loss-aware.
     """
-    return not (isinstance(metadata, dict) and metadata.get("strategy") == "streaming")
+    return True
 
 
 def retained_solve_metadata(
@@ -224,6 +383,20 @@ def stamp_cost(
     if loss_aware:
         r = np.asarray(residual, dtype=np.float64)
         result.__dict__[COST_ATTR] = data_cost(np.zeros(0), native_cost, lambda _p: r, loss)
+
+
+def stamp_accumulated_cost(
+    result: Any, cost: float, ssr: float, loss: str, *, loss_aware: bool
+) -> None:
+    """Attach an already accumulated ``cost`` (the out-of-core route has no residual vector).
+
+    Same rules as :func:`stamp_cost`: ``inf`` marks a non-finite cost or a sum of squares
+    ``ssr`` (the published chi-squared) that overflowed; a no-op under ``linear``, outside
+    :func:`ranking_costs` or when the producing solve was not ``loss_aware``.
+    """
+    if loss_aware and loss != "linear" and _RANKING.get():
+        ok = math.isfinite(cost) and math.isfinite(ssr)
+        result.__dict__[COST_ATTR] = float(cost) if ok else math.inf
 
 
 def take_cost(result: Any) -> float | None:

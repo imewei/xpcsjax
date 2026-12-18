@@ -43,7 +43,11 @@ from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
     build_result_from_nlsq,
 )
 from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_stop
-from xpcsjax.optimization.nlsq.robust_loss import cost_tier, solve_applies_loss
+from xpcsjax.optimization.nlsq.robust_loss import (
+    cost_tier,
+    robust_streaming_model,
+    solve_applies_loss,
+)
 from xpcsjax.optimization.nlsq.robust_loss import data_cost as _data_cost
 from xpcsjax.utils.logging import get_logger
 
@@ -57,6 +61,8 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 _MODEL_CACHE_MAX_SIZE = 64
+# Rows per pass of the STREAMING tier's robust covariance (each pass evaluates the residual once).
+_STREAMING_COVARIANCE_CHUNK = 100_000
 
 
 def _optimizer_kwargs(config: NLSQConfig, method: str) -> dict:
@@ -1026,7 +1032,7 @@ class NLSQWrapper(NLSQAdapterBase):
         loss = config.loss
         logger.info(
             "NLSQWrapper settings: method=%s ftol=%.2e xtol=%.2e gtol=%.2e "
-            "max_nfev=%s x_scale=%r loss=%r (the STREAMING tier ignores tolerances and loss)",
+            "max_nfev=%s x_scale=%r loss=%r (the STREAMING tier ignores tolerances)",
             method,
             config.ftol,
             config.xtol,
@@ -1402,7 +1408,7 @@ class NLSQWrapper(NLSQAdapterBase):
         ``curve_fit_large`` forward unknown kwargs to scipy ``least_squares``).
         A non-linear ``loss`` goes to STANDARD as a keyword and to LARGE through the
         strategy (``curve_fit_large`` rejects ``loss=`` beside ``strategy=``).
-        STREAMING tier ignores tolerances and loss (fixed ``AdaptiveHybridStreamingOptimizer``
+        STREAMING tier ignores tolerances (fixed ``AdaptiveHybridStreamingOptimizer``
         signature).
         """
         solver_kwargs: dict[str, Any] = self._solver_kwargs(config)
@@ -1414,19 +1420,41 @@ class NLSQWrapper(NLSQAdapterBase):
                 raise RuntimeError(
                     "AdaptiveHybridStreamingOptimizer not available in this nlsq build"
                 )
-            if loss != "linear":
-                logger.warning(
-                    "STREAMING tier minimizes plain least squares, not the configured loss "
-                    "%r (streaming does not support robust losses yet)",
-                    loss,
-                )
             optimizer = AdaptiveHybridStreamingOptimizer()
-            return optimizer.fit(
+            # ``wrapped_fn`` is a residual function over a zero target (there is no data/model
+            # split here), so the wrapped model is ``y - g(y - r) = g(r)``: the optimizer's
+            # residual ``y - f`` is ``-g(r)`` and its sum of squares is the cost. nlsq's
+            # ``var(y)`` scaling sees the same zero target as before. ``linear`` is unchanged.
+            solved = optimizer.fit(
                 data_source=(xdata, ydata),
-                func=wrapped_fn,
+                func=robust_streaming_model(wrapped_fn, ydata, loss),
                 p0=p0,
                 bounds=(lower_bounds, upper_bounds),
             )
+            if loss == "linear":
+                return solved
+            # nlsq's ``fun`` and ``pcov`` belong to the wrapped model: report the raw residual
+            # (its sum of squares is the published chi-squared) and the covariance nlsq gives
+            # for this loss, computed from the raw residual.
+            from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_whitened import (
+                data_covariance,
+            )
+
+            popt = np.asarray(solved["x"], dtype=np.float64)
+            pcov, _ = data_covariance(
+                wrapped_fn,
+                xdata,
+                ydata,
+                popt,
+                n_params_effective=len(popt),
+                chunk_size=_STREAMING_COVARIANCE_CHUNK,
+                loss=loss,
+            )
+            return {
+                **solved,
+                "pcov": pcov,
+                "fun": np.asarray(wrapped_fn(xdata, *popt), dtype=np.float64),
+            }
 
         if tier == NLSQStrategy.LARGE:
             return curve_fit_large(

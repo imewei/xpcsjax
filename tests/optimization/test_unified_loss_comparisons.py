@@ -471,7 +471,10 @@ def test_fallback_chain_streaming_label_follows_the_backend_that_ran(available: 
     def recovery(**_k):  # the chunked/large backend: it minimizes the loss
         return p0 + 0.5, np.eye(2), {}, [], "converged"
 
-    def hybrid(**_k):  # the hybrid streaming backend: plain least squares
+    hybrid_kwargs: dict = {}
+
+    def hybrid(**k):  # the hybrid streaming backend: minimizes the loss through the wrapped model
+        hybrid_kwargs.update(k)
         return p0 + 0.5, np.eye(2), {"success": True}
 
     _, _, info, _, _ = execute_optimization_with_fallback(
@@ -493,7 +496,12 @@ def test_fallback_chain_streaming_label_follows_the_backend_that_ran(available: 
         curve_fit_fn=None,
         curve_fit_large_fn=None,
     )
-    assert info["loss_aware"] is (not available)
+    # Every backend minimizes the configured loss now (the hybrid streaming one through the
+    # wrapped model), so the label no longer depends on which backend ran; the hybrid backend
+    # is handed the loss.
+    assert info["loss_aware"] is True
+    if available:
+        assert hybrid_kwargs["loss"] == "soft_l1"
 
 
 def test_public_homodyne_multistart_on_an_unscored_route_keeps_the_chi2_winner(
@@ -719,17 +727,29 @@ def test_multistart_escape_keep_better_uses_the_configured_cost(
     assert got == tag
 
 
-def test_cmaes_escape_comparison_is_left_on_the_sum_of_squares(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("loss", "tag"),
+    [("soft_l1", "cmaes"), ("linear", "cmaes_warmstart_kept")],
+)
+def test_cmaes_escape_keep_better_uses_the_configured_cost(
+    monkeypatch, loss: str, tag: str
+) -> None:
+    """Stage 2 (Task 14): the CMA-ES search and polish minimize the loss, so the escape ranks by it.
+
+    Stage 1 left this comparison on the sum of squares ("both move together later"); the
+    candidate with the lower cost but the higher sum of squares now wins under ``soft_l1``,
+    and ``linear`` keeps the warm start exactly as before.
+    """
     from xpcsjax.optimization.nlsq import heterodyne_core as hc
 
     monkeypatch.setattr(hc, "_warmstart_auto_skip_decision", lambda *a, **k: (False, 0.0))
     monkeypatch.setattr(hc, "_cmaes_joint_candidate", lambda *a, **k: (np.array([1.0]), True))
-    cfg = _escape_cfg("soft_l1")
+    cfg = _escape_cfg(loss)
     fn = _table_fn({0.0: R_A, 1.0: R_B})
     _, got, _ = hc._apply_global_escape(
         "cmaes", fn, np.array([0.0]), np.array([-1.0]), np.array([2.0]), cfg, ["p"], cfg, {}
     )
-    assert got == "cmaes_warmstart_kept"
+    assert got == tag
 
 
 def test_joint_floor_never_keeps_a_solve_the_backend_flagged_ineligible() -> None:
@@ -1226,7 +1246,7 @@ def _tag_backend_results(monkeypatch, tag):
 
 def _nested_streaming_run(monkeypatch, streaming_starts: set[int]):
     """Nested two_component multistart on real fits; the joint solves of the starts numbered in
-    ``streaming_starts`` (1-based) are labelled as the STREAMING tier's, which ignores the loss.
+    ``streaming_starts`` (1-based) are labelled as the STREAMING tier's, which minimizes the loss.
     """
     from tests.optimization._heterodyne_fixtures import make_synthetic_two_component
     from xpcsjax.optimization.nlsq import heterodyne_multistart as hm
@@ -1263,21 +1283,19 @@ def _nested_streaming_run(monkeypatch, streaming_starts: set[int]):
     return seen[-1]
 
 
-def test_a_streaming_tier_start_is_unscored_and_ranks_below_a_scored_one(monkeypatch) -> None:
+def test_a_streaming_tier_start_is_scored_like_any_other(monkeypatch) -> None:
+    # The STREAMING tier minimizes the configured loss (Task 10): its start carries a data cost.
     out = _nested_streaming_run(monkeypatch, {1})
     costs = [r.data_cost for r in out.all_results]
-    assert costs.count(None) == 1, costs  # the STREAMING start carries no cost
-    assert all(c is not None and math.isfinite(c) for c in costs if c is not None)
-    assert out.best.data_cost is not None  # a scored start wins
+    assert all(c is not None and math.isfinite(c) for c in costs), costs
+    assert out.best.data_cost is not None
 
 
-def test_all_streaming_tier_starts_warn_that_the_ranking_is_not_loss_aware(
-    monkeypatch, caplog
-) -> None:
+def test_all_streaming_tier_starts_are_scored_and_do_not_warn(monkeypatch, caplog) -> None:
     with caplog.at_level("WARNING"):
         out = _nested_streaming_run(monkeypatch, set(range(1, 20)))
-    assert all(r.data_cost is None for r in out.all_results)
-    assert any("not loss-aware" in m and "soft_l1" in m for m in caplog.messages)
+    assert all(r.data_cost is not None for r in out.all_results)
+    assert not any("not loss-aware" in m for m in caplog.messages)
 
 
 _SENTINEL_COST = 12345.0
@@ -1293,7 +1311,7 @@ def _flat_streaming_run(
     public: list | None = None,
 ):
     """Flat two_component multistart on real fits; ``streaming_starts`` (1-based) are labelled as
-    the STREAMING tier's, which ignores the loss. ``None`` labels every solve, the plain solve and
+    the STREAMING tier's, which minimizes the loss. ``None`` labels every solve, the plain solve and
     the default fit included. Every start counts as converged, so the ranking is what is seen.
 
     ``_loss_data_cost`` returns a constant, so a keep-better that compares on the configured cost
@@ -1376,34 +1394,30 @@ def test_an_adopted_flat_multistart_winner_keeps_its_chunked_gls_marker(monkeypa
 
 
 @pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
-def test_flat_multistart_streaming_tier_start_is_unscored_and_ranks_below_a_scored_one(
-    monkeypatch, mode
-) -> None:
+def test_flat_multistart_streaming_tier_start_is_scored_like_any_other(monkeypatch, mode) -> None:
     out, _ = _flat_streaming_run(monkeypatch, mode, {1})
-    costs = [r.data_cost for r in out.all_results]
-    assert costs[0] is None and all(c is not None for c in costs[1:]), costs
-    assert out.best.data_cost is not None  # a scored start wins
+    assert all(r.data_cost is not None for r in out.all_results), out.all_results
+    assert out.best.data_cost is not None
 
 
 @pytest.mark.parametrize("mode", ["individual", "averaged", "constant"])
-def test_flat_multistart_all_streaming_warns_once_and_keeps_better_on_chi2(
+def test_flat_multistart_all_streaming_is_scored_and_keeps_better_on_the_loss(
     monkeypatch, caplog, mode
 ) -> None:
     with caplog.at_level("WARNING"):
         out, compared = _flat_streaming_run(monkeypatch, mode, None)
-    assert all(r.data_cost is None for r in out.all_results)
-    warned = [m for m in caplog.messages if "not loss-aware" in m and "soft_l1" in m]
-    assert len(warned) == 1, warned
-    # the unscored winner and the plain solve / default fit compare on chi^2, not the loss cost
-    assert compared and all(_SENTINEL_COST not in pair for pair in compared), compared
+    assert all(r.data_cost is not None for r in out.all_results)
+    assert not any("not loss-aware" in m for m in caplog.messages)
+    # every side is scored, so the escape's keep-better compares on the configured loss cost
+    assert compared and all(_SENTINEL_COST in pair for pair in compared), compared
 
 
-def test_flat_individual_multistart_compares_on_chi2_against_a_streaming_default(
+def test_flat_individual_multistart_compares_on_the_loss_against_a_streaming_default(
     monkeypatch,
 ) -> None:
     out, compared = _flat_streaming_run(monkeypatch, "individual", {-1})  # the default fit only
     assert all(r.data_cost is not None for r in out.all_results)
-    assert compared and all(_SENTINEL_COST not in pair for pair in compared), compared
+    assert compared and all(_SENTINEL_COST in pair for pair in compared), compared
 
 
 @pytest.mark.parametrize("side", ["warm", "candidate"])

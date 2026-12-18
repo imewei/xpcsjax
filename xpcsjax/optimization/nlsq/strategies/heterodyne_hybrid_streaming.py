@@ -30,6 +30,7 @@ from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, hessian_covariance
 from xpcsjax.optimization.nlsq.data_prep import (
     observed_equal_sigma_rows,
+    observed_sigma_mask,
     sigma_in_sorted_phi_order,
 )
 from xpcsjax.optimization.nlsq.gradient_monitor import (
@@ -40,6 +41,12 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 )
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
+from xpcsjax.optimization.nlsq.robust_loss import (
+    nonfinite_fit_reason,
+    robust_cost,
+    robust_streaming_model,
+    with_row_ids,
+)
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.utils.logging import get_logger
@@ -51,14 +58,22 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _observed_ssr(y: np.ndarray, pred: np.ndarray, sigma: np.ndarray | None) -> float:
+def _observed_ssr(
+    y: np.ndarray,
+    pred: np.ndarray,
+    sigma: np.ndarray | None,
+    observed: np.ndarray | None = None,
+) -> float:
     """Raw sum of squared errors over the pixels that are observations.
 
     A masked pixel (``sigma`` non-finite or non-positive) is not counted in the
     dof, so its error must not enter the chi-squared numerator either.
+    ``observed`` is the route's own mask (robust layer 2: ``sigma`` above the floor).
     Unweighted otherwise, as this path has always reported.
     """
     sq = (np.asarray(y) - np.asarray(pred)) ** 2
+    if observed is not None:
+        return float(np.sum(sq[observed]))
     if sigma is None:
         return float(np.sum(sq))
     s = np.asarray(sigma)
@@ -519,11 +534,20 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     bounds: tuple[np.ndarray, np.ndarray],
     hybrid_config: dict[str, Any] | None = None,
     anti_degeneracy_config: dict[str, Any] | None = None,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Fit heterodyne model via NLSQ AdaptiveHybridStreamingOptimizer.
 
     Mirrors ``fit_with_stratified_hybrid_streaming`` from ``hybrid_streaming.py``
     for the heterodyne two-component kernel.
+
+    A non-linear ``loss`` makes the plain (non-layer-2) solve minimize ``sum(rho(r**2))`` on
+    the sigma-whitened residual (``robust_streaming_model``; a uniform non-unit sigma is divided
+    out before the loss) and the covariance is the one nlsq reports for that loss, computed from
+    the raw residual. The layer-2 branch minimizes ``sum(rho(r**2))`` of the sigma-divided
+    residual (``info["solve_applied_loss"]`` is ``True``), its penalty sees that cost, and its
+    covariance is the reweighted Gauss-Newton one over the contributing rows. ``linear`` is
+    unchanged.
 
     Parameters
     ----------
@@ -587,6 +611,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # resolver requires a resolved token.
     from xpcsjax.optimization.nlsq.per_angle_mode import (
         DEFAULT_CONSTANT_SCALING_THRESHOLD,
+        effective_constrained_dof,
         resolve_per_angle_mode,
     )
 
@@ -627,6 +652,18 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     _head_held = np.repeat([_hold_c, _hold_o], _n_per_block)
     _head_pin = np.repeat([float(_cb[0]), float(_ob[0])], _n_per_block)
     _any_head_held = bool(_head_held.any())
+    # The constrained model's parameter count, once: the covariance, its placeholder and the
+    # result builder's reduced chi-squared all read it. ``averaged`` fits two scalars but the
+    # model consumes ``2 * n_phi`` scaling values; held slots are not parameters.
+    _n_held_scaling = _n_phi_head * (int(_hold_c) + int(_hold_o)) if meta["n_scaling"] else 0
+    _expanded_params = effective_constrained_dof(
+        mode_actual, n_phi=_n_phi_head, n_physical=meta["n_physics_varying"]
+    )
+    n_params_effective = (
+        meta["n_scaling"] + meta["n_physics_varying"]
+        if _expanded_params is None
+        else _expanded_params
+    ) - _n_held_scaling
     # Layers 2-4 address the full per-angle head; they are skipped while a slot is held.
     if _any_head_held:
         logger.info("Held scaling slot(s): layers 2-4 are skipped on this route.")
@@ -882,6 +919,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     else:
         bounds_arg = None
 
+    # Rows the robust layer-2 objective uses (None: every route that is not robust layer 2).
+    l2_observed: np.ndarray | None = None
+
     # Held head slots leave the solver vector and come back at its boundary.
     vec_free = np.ones(len(p0_arr), dtype=bool)
     vec_free[: len(_head_held)] = ~_head_held
@@ -929,9 +969,15 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         n_hier_rows = int(y_data.shape[0])
 
         def _data_term(params: Any, rows: tuple[Any, ...], _aux: Any) -> Any:
-            """Sum over ``rows`` of the sigma-weighted squared residuals (JAX ops only)."""
+            """Sum over ``rows`` of the sigma-weighted squared residuals (JAX ops only).
+
+            A non-linear ``loss`` replaces each squared term by ``rho(r**2)`` of the
+            sigma-divided residual (the cost); the L3 penalty then sees that cost.
+            """
             x_rows, y_rows, sigma_rows = rows
             residuals = jnp.asarray(y_rows) - model_fn(x_rows, *params)
+            if loss != "linear":
+                return robust_cost(whitened.sigma_weighted_residuals(residuals, sigma_rows), loss)
             return _sigma_weighted_mse(residuals, sigma_rows) * residuals.shape[0]
 
         def _regularization(params: Any, data_loss: Any) -> Any:
@@ -997,23 +1043,52 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # with max(..., 1), as laminar does.
         # Zero-weight pixels are not observations: use the contributing-row count.
         n_hier_data = int(meta.get("n_contributing_points", len(y_data)))
+        if loss != "linear" and meta["sigma"] is not None:
+            # The robust objective (``sigma_weighted_residuals``) zeroes a row whose sigma is at or
+            # below SIGMA_FLOOR: one mask for the count, the covariance and the reported SSR.
+            l2_observed = observed_sigma_mask(meta["sigma"])
+            n_hier_data = int(np.count_nonzero(l2_observed))
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
         covariance_is_placeholder = False
+        pcov_checked: np.ndarray | None
         try:
-            H = objective.hessian(popt)
-            if not np.all(np.isfinite(H)):
-                logger.error(
-                    "Non-finite Hessian in heterodyne L2 path; covariance is a NaN "
-                    "placeholder — reported uncertainties are NOT meaningful."
+            if loss != "linear":
+                # A robust loss: the reweighted Gauss-Newton covariance nlsq reports, over the
+                # contributing rows; unknown (None) maps to the placeholder below.
+                pcov_checked, _unknown = whitened.data_covariance(
+                    model_fn,
+                    x_data,
+                    np.asarray(y_data),
+                    popt,
+                    n_params_effective=n_params_effective,
+                    chunk_size=int(cfg.chunk_size),
+                    loss=loss,
+                    sigma=sigma,
+                    n_observations=n_hier_data,
                 )
-                pcov_checked = None
-            else:
-                pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
-                if pcov_checked is None:
+                if _unknown is not None:
                     logger.error(
-                        "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                        "Reweighted covariance in heterodyne L2 path is unknown (%s); "
+                        "covariance is a NaN placeholder — reported uncertainties are NOT "
+                        "meaningful.",
+                        _unknown,
+                    )
+                    pcov_checked = None
+            else:
+                H = objective.hessian(popt)
+                if not np.all(np.isfinite(H)):
+                    logger.error(
+                        "Non-finite Hessian in heterodyne L2 path; covariance is a NaN "
                         "placeholder — reported uncertainties are NOT meaningful."
                     )
+                    pcov_checked = None
+                else:
+                    pcov_checked = hessian_covariance(H, s2_hier, objective.n_rows)
+                    if pcov_checked is None:
+                        logger.error(
+                            "Singular Hessian in heterodyne L2 path; covariance is a NaN "
+                            "placeholder — reported uncertainties are NOT meaningful."
+                        )
         except Exception as e:
             logger.error(
                 "Hessian computation failed in heterodyne L2 path (%s); covariance "
@@ -1039,6 +1114,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             # mirroring laminar's same approximation. Diagnostic only — not exact.
             "function_evaluations": hier_result.n_outer_iterations * 150,
             "covariance_is_placeholder": covariance_is_placeholder,
+            "solve_applied_loss": loss != "linear",  # the layer-2 data term is the cost
             "hybrid_streaming_diagnostics": {
                 "phase_iterations": {"phase1": 0, "phase2": hier_result.n_outer_iterations},
                 "warmup_diagnostics": {},
@@ -1077,9 +1153,33 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             observed = observed_equal_sigma_rows(sigma)
             if not observed.all():
                 x_fit, y_fit = x_data[observed], y_data[observed]
+            if loss != "linear":
+                # Plain least squares over these rows is the weighted fit only for ``linear``:
+                # the loss acts on r / s, so divide data and model by the one shared sigma first.
+                sigma_shared = float(np.asarray(sigma, dtype=np.float64)[observed][0])
+                y_fit = y_fit / sigma_shared
+                _unwhitened_fn = fit_fn
+
+                def fit_fn(x: Any, *params: Any) -> Any:
+                    return _unwhitened_fn(x, *params) / sigma_shared
+
+        # A robust loss: the solver's model is wrapped (target = the data, residual = g(r)); the
+        # covariance below evaluates the raw (whitened) ``fit_fn`` with the same rows.
+        solve_x, solve_fn = x_fit, fit_fn
+        if loss != "linear":
+            solve_x = with_row_ids(x_fit)
+            solve_fn = robust_streaming_model(fit_fn, y_fit, loss)
+            if monitor is not None:
+                # The monitor reads the gradient of what the solve minimizes, not of least squares.
+                l4_callback = build_gradient_collapse_callback(
+                    monitor,
+                    whitened.half_cost_gradient(
+                        fit_fn, x_fit, y_fit, chunk_size=int(cfg.chunk_size), loss=loss
+                    ),
+                )
         result: dict[str, Any] = optimizer.fit(
-            data_source=(x_fit, y_fit),
-            func=fit_fn,
+            data_source=(solve_x, y_fit),
+            func=solve_fn,
             p0=p0_arr,
             bounds=bounds_arg,
             callback=l4_callback,
@@ -1100,6 +1200,18 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # streaming covariance has a rank check (#86 work). The solver's pcov
         # passes finalize_covariance with ~1e-17 uncertainties on a rank-deficient fit.
         _raw_pcov = result.get("pcov") if sigma is None else None
+        if loss != "linear":
+            # nlsq's pcov belongs to the wrapped model. The whitened raw residual is what the loss
+            # acts on and ``data_covariance`` rank-checks it, so it is published, sigma or not.
+            _raw_pcov, _ = whitened.data_covariance(
+                fit_fn,
+                x_fit,
+                y_fit,
+                popt,
+                n_params_effective=n_params_effective,
+                chunk_size=int(cfg.chunk_size),
+                loss=loss,
+            )
         pcov, _, _plain_cov_placeholder = finalize_covariance(
             None if _raw_pcov is None else np.asarray(_raw_pcov, dtype=np.float64), n
         )
@@ -1128,6 +1240,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # Build info dict: everything except x and pcov
         info = {k: v for k, v in result.items() if k not in ("x", "pcov")}
         info["covariance_is_placeholder"] = bool(_plain_cov_placeholder)
+        info["solve_applied_loss"] = loss != "linear"
 
     # Ensure hybrid_streaming_diagnostics key is always present
     if "hybrid_streaming_diagnostics" not in info:
@@ -1135,14 +1248,28 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
 
     # Held slots are not parameters: the result builder takes them out of the DOF and
     # reports their uncertainty as exactly zero.
-    info["n_held_scaling"] = _n_phi_head * (int(_hold_c) + int(_hold_o)) if meta["n_scaling"] else 0
+    info["n_held_scaling"] = _n_held_scaling
+    if loss != "linear":
+        # Robust fits only: the builder and the placeholder below then count the constrained
+        # model's parameters. ``linear`` keeps the pre-existing counts (the builder falls back to
+        # its own when the key is absent).
+        info["n_params_effective"] = n_params_effective
     info["held_scaling_slots"] = _head_held
 
     # Thread data-point count for reduced-chi dof (Finding 3)
-    info["n_data_points"] = meta.get("n_contributing_points", meta["n_data_points"])
+    info["n_data_points"] = (
+        meta.get("n_contributing_points", meta["n_data_points"])
+        if l2_observed is None
+        else int(np.count_nonzero(l2_observed))
+    )
     info["n_data_rows"] = meta["n_data_points"]  # masked rows included
-    if info["n_data_points"] != info["n_data_rows"] and info["n_data_points"] <= len(popt):
-        # Masked down to no data dof: the optimizer's covariance describes nothing.
+    if (
+        info["n_data_points"] <= n_params_effective
+        if loss != "linear"
+        else info["n_data_points"] != info["n_data_rows"] and info["n_data_points"] <= len(popt)
+    ):
+        # No data dof left (robust: fewer observations than parameters; ``linear``: only masked
+        # down to that): the optimizer's covariance describes nothing.
         pcov = np.full_like(np.asarray(pcov, dtype=np.float64), np.nan)
         info["covariance_is_placeholder"] = True
         # The nested streaming block was recorded before this check; keep it consistent.
@@ -1152,7 +1279,24 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # SSR + frozen baseline (Task 2)
     # ------------------------------------------------------------------
     pred = np.asarray(model_fn(x_data, *popt))
-    info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"))
+    info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"), l2_observed)
+    # The solver's success flag does not see a sum of squares that overflowed under a bounded loss
+    # (``linear`` keeps main's behaviour: no such check).
+    _failure = (
+        None
+        if loss == "linear"
+        else nonfinite_fit_reason(info["ssr"], info.get("cost"))
+        or (
+            "no observations: every row is masked"
+            if info["n_data_points"] == 0  # every residual is zero: a zero SSR is not a fit
+            else None
+        )
+    )
+    if _failure is not None:
+        logger.warning("%s; not reporting convergence.", _failure)
+        info["success"] = False
+        info["failure_reason"] = _failure
+        info["hybrid_streaming_diagnostics"]["success"] = False
 
     if meta["n_scaling"] > 0:
         n_phys = meta["n_physics_varying"]
@@ -1176,7 +1320,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         frozen = frozen_head + list(popt[n_scal:])
         if len(frozen) == len(popt):
             pred0 = np.asarray(model_fn(x_data, *frozen))
-            info["ssr_frozen_baseline"] = _observed_ssr(y_data, pred0, meta.get("sigma"))
+            info["ssr_frozen_baseline"] = _observed_ssr(
+                y_data, pred0, meta.get("sigma"), l2_observed
+            )
         else:
             # Mismatch guard: fall back to current SSR (no meaningful baseline)
             info["ssr_frozen_baseline"] = info["ssr"]

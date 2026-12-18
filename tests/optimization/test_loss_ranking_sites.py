@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE = _ROOT / "xpcsjax" / "optimization"
 
 # The stamp helpers, the cost helpers and the keep-better/ranking predicates.
-_STAMPS = {"stamp_fit", "stamp_cost"}
+_STAMPS = {"stamp_fit", "stamp_cost", "stamp_accumulated_cost"}
 _WATCHED = _STAMPS | {
     "take_cost",
     "data_cost",
@@ -62,8 +62,13 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "stamp_cost"): "per-angle "
     "solves minimize the loss; combined vector validated (combined_is_valid)",
     (_N + "wrapper_stratified_route.py", "run_stratified_ls_route", "stamp_cost"): "stratified "
-    "LS minimizes the loss (hybrid streaming is deliberately not stamped, R6); an unusable "
-    "native solve of the returned vector -> inf",
+    "LS minimizes the loss, and so does hybrid streaming, plain solve and layer 2 (loss_aware "
+    "only when info says the solve applied the loss); an unusable native "
+    "solve of the returned vector -> inf",
+    (_N + "wrapper_out_of_core_route.py", "run_out_of_core_route", "stamp_accumulated_cost"): (
+        "the out-of-core accumulator minimizes the loss; its unstrided final refresh gives the "
+        "cost, and a non-finite cost or chi^2 overflow -> inf"
+    ),
     (_N + "robust_loss.py", "stamp_fit", "data_cost"): "the stamp's own score: params, native "
     "objective, data residual",
     (_N + "robust_loss.py", "stamp_cost", "data_cost"): "the stamp's own score: native objective, "
@@ -107,8 +112,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "eligible one; of two eligible ones the better cascade key is kept",
     (_HA, "_supersedes", "_cascade_key"): "same order as the tier cascade; a tie keeps the last",
     (_HA, "_cascade_key", "_candidate_cost"): "the ranked data-only cost (inf = ineligible)",
-    (_HA, "_cascade_key", "cost_tier"): "a STREAMING solve (solve_applies_loss False) ranks as "
-    "unscored, between scored and ineligible",
+    (_HA, "_cascade_key", "cost_tier"): "a solve that does not apply the loss "
+    "(solve_applies_loss False) ranks as unscored, between scored and ineligible",
     # --- two_component joint fits, floor and escapes ---
     (_HC, "_fit_joint_averaged_multi_phi", "flagged_ineligible"): "floor: a rejected solve "
     "reverts to x0",
@@ -130,12 +135,19 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "best never displaces a converged default (R8)",
     (_HC, "_fit_joint_multistart", "cost_tier"): "best start vs default: an ineligible side ranks "
     "below a valid one, scored or not",
-    (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "CMA-ES stays on SSR by "
-    "design (design decision, not loss-aware yet)",
-    (_HC, "_apply_global_escape", "data_cost"): "multistart candidate vs warm start; flagged "
-    "best -> no candidate; an unscored side -> chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi._ranked", "data_cost"): "CMA-ES candidates and the warm "
+    "start score on the configured cost; a warm start whose solve ignored the loss puts both on "
+    "chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi", "take_cost"): "warm fit's provenance: no stamped cost "
+    "(STREAMING tier) puts warm vs CMA-ES on chi^2 (R6)",
+    (_HC, "_fit_joint_cmaes_multi_phi", "cost_tier"): "a warm start the backend rejected ranks "
+    "below any valid CMA-ES draw",
+    (_HC, "_fit_joint_cmaes_multi_phi", "_escape_keeps_candidate"): "best CMA-ES draw vs warm "
+    "start on the configured cost (chi^2 under linear)",
+    (_HC, "_apply_global_escape", "data_cost"): "CMA-ES or multistart candidate vs warm start; "
+    "flagged best -> no candidate; an unscored side -> chi^2 (R6)",
     (_HC, "_apply_global_escape", "_escape_keeps_candidate"): "keep-better on the configured "
-    "cost (multistart) or SSR (CMA-ES)",
+    "cost (CMA-ES and multistart)",
     (_N + "heterodyne_constant_mode.py", "_fit_joint_constant_multi_phi", "flagged_ineligible"): (
         "floor: a rejected solve reverts to x0"
     ),

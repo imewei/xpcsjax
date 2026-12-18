@@ -239,7 +239,7 @@ def test_two_component_hybrid_placeholder_covariance_keeps_the_held_zeros(cause)
 def test_homodyne_hybrid_placeholder_covariance_keeps_the_held_zeros(monkeypatch):
     from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 
-    def rank_deficient(model_fn, x, y, params, *, n_params_effective, chunk_size):
+    def rank_deficient(model_fn, x, y, params, *, n_params_effective, chunk_size, loss="linear"):
         return np.zeros((len(params), len(params))), None  # the solver's covariance is singular
 
     monkeypatch.setattr(whitened, "data_covariance", rank_deficient)
@@ -359,7 +359,7 @@ def test_direct_hybrid_placeholder_covariance_keeps_the_held_zeros(monkeypatch, 
         fit_with_stratified_hybrid_streaming,
     )
 
-    def nan_cov(model_fn, x, y, params, *, n_params_effective, chunk_size):
+    def nan_cov(model_fn, x, y, params, *, n_params_effective, chunk_size, loss="linear"):
         return np.full((len(params), len(params)), np.nan), "forced"
 
     monkeypatch.setattr(whitened, "data_covariance", nan_cov)

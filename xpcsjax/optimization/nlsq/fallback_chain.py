@@ -448,6 +448,15 @@ def execute_optimization_with_fallback(
                     )
                 log.info("Using NLSQ AdaptiveHybridStreamingOptimizer for large datasets...")
 
+                # The wrapper's callable is a MODEL f(x, *p) -> y and the tier reads a plain
+                # callable as a residual: under a robust loss say so and hand over sigma, so the
+                # solve minimizes rho(((y - f) / sigma) ** 2) like every other tier. ``linear``
+                # keeps the call as it was.
+                _robust_kw: dict[str, Any] = (
+                    {}
+                    if loss_name == "linear"
+                    else {"sigma": sigma, "residual_is_prediction": True}
+                )
                 popt, pcov, info = fit_with_hybrid_streaming_fn(
                     residual_fn=wrapped_residual_fn,
                     xdata=xdata,
@@ -456,9 +465,17 @@ def execute_optimization_with_fallback(
                     bounds=nlsq_bounds,
                     logger=log,
                     nlsq_config=config,
+                    loss=loss_name,
+                    **_robust_kw,
                 )
                 recovery_actions = info.get("recovery_actions", [])
-                convergence_status = "converged" if info.get("success", False) else "partial"
+                convergence_status = (
+                    "failed"
+                    if info.get("failure_reason")
+                    else "converged"
+                    if info.get("success", False)
+                    else "partial"
+                )
                 if _is_soft_failure(convergence_status):
                     raise RuntimeError(
                         f"STREAMING strategy completed without converging "
@@ -619,11 +636,9 @@ def execute_optimization_with_fallback(
                         "escalating"
                     )
 
-            # Only the hybrid streaming backend ignores loss_name; its fit then ranks as unscored.
-            # STREAMING without it ran curve_fit_large with the loss (the backend decides).
-            info["loss_aware"] = not (
-                current_strategy == OptimizationStrategy.STREAMING and streaming_available
-            )
+            # Every tier minimizes the configured loss: the hybrid streaming backend through the
+            # wrapped model (``robust_streaming_model``), the others natively.
+            info["loss_aware"] = True
             if strategy_attempts:
                 recovery_actions.append(f"strategy_fallback_to_{current_strategy.value}")
                 log.info(

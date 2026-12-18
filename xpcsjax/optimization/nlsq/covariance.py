@@ -336,7 +336,13 @@ def _rho(loss: str, z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if loss == "cauchy":
         return np.log1p(z), 1.0 / (1.0 + z), -1.0 / (1.0 + z) ** 2
     if loss == "arctan":
-        return np.arctan(z), 1.0 / (1.0 + z**2), -2.0 * z / (1.0 + z**2) ** 2
+        # z > 1 through u = 1 / z: z**2 and 2 * z overflow near the float64 maximum (inf / inf).
+        big = z > 1.0
+        u = 1.0 / np.where(big, z, 1.0)
+        zs = np.where(big, 1.0, z)
+        rho1 = np.where(big, u**2 / (1.0 + u**2), 1.0 / (1.0 + zs**2))
+        rho2 = np.where(big, -2.0 * u**3 / (1.0 + u**2) ** 2, -2.0 * zs / (1.0 + zs**2) ** 2)
+        return np.arctan(z), rho1, rho2
     raise ValueError(f"unknown robust loss {loss!r}")
 
 

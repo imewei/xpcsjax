@@ -36,6 +36,7 @@ from xpcsjax.optimization.nlsq.results import (
     quality_flag_from_reduced_chi2,
     sigma_basis_of,
 )
+from xpcsjax.optimization.nlsq.robust_loss import stamp_accumulated_cost
 from xpcsjax.optimization.nlsq.strategies.out_of_core import (
     fit_with_out_of_core_accumulation,
 )
@@ -65,6 +66,8 @@ def run_out_of_core_route(
     recovery_tag: str,
     fast_mode_override: bool = False,
     fit_ooc: Callable[..., tuple[np.ndarray, np.ndarray, dict]] = fit_with_out_of_core_accumulation,
+    loss_name: str = "linear",
+    rank_loss: str | None = None,
 ) -> OptimizationResult:
     """Run the out-of-core accumulator and assemble its ``OptimizationResult``.
 
@@ -72,6 +75,10 @@ def run_out_of_core_route(
     already had in hand -- see the module docstring for why this now lives in
     one place. ``n_phi`` is accepted from both call sites and not used: the
     degrees of freedom come from the strategy's ``n_params_effective``.
+
+    ``loss_name`` is the configured robust loss the accumulator minimizes (both call sites
+    pass it; ``"linear"`` is plain least squares). ``rank_loss`` is the wrapper's ranking loss
+    (``None`` unless a ranking caller asked): the result then carries the accumulated cost.
     """
     import time
 
@@ -108,6 +115,7 @@ def run_out_of_core_route(
         anti_degeneracy_config=ad_cfg,
         resolved_physical=resolved_physical,
         analysis_mode=analysis_mode,
+        loss=loss_name,
     )
 
     execution_time = time.time() - start_time
@@ -135,7 +143,7 @@ def run_out_of_core_route(
     # placeholder (NaN) covariance.
     uncertainties = zero_fixed_uncertainties(uncertainties, resolved_physical)
 
-    return OptimizationResult(
+    result = OptimizationResult(
         parameters=popt,
         uncertainties=uncertainties,
         covariance=pcov,
@@ -162,3 +170,10 @@ def run_out_of_core_route(
             "covariance_is_placeholder": bool(is_placeholder),
         },
     )
+    # The accumulator minimized the loss (linear: nothing to rank), so the cost it accumulated at
+    # the returned point is the fit's data-only cost; the full unstrided refresh produced it.
+    if rank_loss is not None and "cost" in info:
+        stamp_accumulated_cost(
+            result, info["cost"], info["chi_squared"], rank_loss, loss_aware=True
+        )
+    return result
