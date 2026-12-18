@@ -186,3 +186,31 @@ def test_generic_streaming_optimizer_never_sees_the_masked_rows(
     np.testing.assert_array_equal(ids, [0.0, 1.0])
     np.testing.assert_array_equal(target, y[:2])
     assert np.isfinite(np.var(target))
+
+
+@pytest.mark.parametrize("loss", ["soft_l1", "arctan"])
+def test_generic_streaming_with_no_observed_row_fails_without_calling_the_backend(
+    monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    """Every sigma +inf: every residual is zero for every parameter vector, so a zero SSR and
+    cost would read as a perfect fit. The route reports a failure instead of solving."""
+    _Recorder.calls = []
+    monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _Recorder)
+    x = np.arange(1.0, 11.0)
+    popt, pcov, info = hs.fit_with_hybrid_streaming_optimizer(
+        _line,
+        x,
+        2.0 * x,
+        np.array([1.5]),
+        None,
+        LOG,
+        loss=loss,
+        sigma=np.full(10, np.inf),
+        residual_is_prediction=True,
+    )
+    assert _Recorder.calls == []
+    assert info["success"] is False
+    assert "no observations" in info["failure_reason"]
+    assert info["covariance_is_placeholder"] is True
+    assert np.isnan(pcov).all()
+    np.testing.assert_array_equal(popt, [1.5])

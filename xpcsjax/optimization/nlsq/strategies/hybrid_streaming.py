@@ -229,7 +229,24 @@ def fit_with_hybrid_streaming_optimizer(
         # A +inf-sigma row has a zero residual (it is not an observation) but would still feed the
         # backend's ``var(y)`` start normalization: compact target, source and sigma by one mask.
         observed = np.isfinite(sigma)
-        if observed.any() and not observed.all():
+        if not observed.any():
+            # Every residual is zero for every parameter vector: a zero SSR would read as a perfect
+            # fit. Report the failure instead of solving.
+            _reason = "no observations: every row has a non-finite sigma"
+            logger.warning("%s; not reporting convergence.", _reason)
+            _start = np.asarray(initial_params, dtype=np.float64)
+            return (
+                _start,
+                np.full((_start.size, _start.size), np.nan),
+                {
+                    "success": False,
+                    "failure_reason": _reason,
+                    "message": _reason,
+                    "covariance_is_placeholder": True,
+                    "hybrid_streaming_diagnostics": {},
+                },
+            )
+        if not observed.all():
             xdata, ydata, sigma = xdata[observed], ydata[observed], sigma[observed]
     x_full = jnp.asarray(xdata)
     y_full = jnp.asarray(ydata)
