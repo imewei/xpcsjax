@@ -466,6 +466,48 @@ def _run_laminar_streaming_real(monkeypatch, loss, outliers) -> Fit:
     return _fit_from_capture(captured, np.concatenate([popt[:1], popt[4:5], popt[8:]]), None)
 
 
+def _weighted_individual_streaming_args() -> dict[str, Any]:
+    """The laminar streaming fixture in ``individual`` mode: no layers, uneven per-pixel sigma."""
+    args = _laminar_streaming_args(True)
+    data = args["stratified_data"]
+    data.sigma = 0.01 * (1.0 + 3.0 * np.random.default_rng(3).random((4, 6, 6)))
+    args["anti_degeneracy_config"] = {
+        **args["anti_degeneracy_config"],
+        "per_angle_mode": "individual",
+        "shear_weighting": {"enable": False},  # it would switch layer 2 back on
+    }
+    return args
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_weighted_individual_laminar_streaming_reaches_the_reference(monkeypatch, loss):
+    """Plain (no layer 2) individual-mode streaming with uneven sigma solves the weighted loss.
+
+    NLSQ refuses ``sigma``, so the driver divides data and model by it first (as the averaged
+    route does); before, the solve raised and the wrapper fell back to stratified least squares.
+    The reference is SciPy on ``(y - model) / sigma`` of the rows the solver saw.
+    """
+    args = _weighted_individual_streaming_args()
+    captured = _capture_linear_problem(
+        lambda mode: hs.fit_with_stratified_hybrid_streaming(**args, loss=mode), hs
+    )
+    sigma = np.asarray(captured["sigma"], dtype=float)  # per row, what the linear route is handed
+    fit = _fit_from_capture(captured, captured["p0"], None)
+    raw = fit.residual
+    popt, _, info = hs.fit_with_stratified_hybrid_streaming(**args, loss=loss)
+    assert info["solve_applied_loss"] is True
+    assert info["anti_degeneracy"]["per_angle_mode"] == "individual"
+    weighted = Fit(
+        np.asarray(popt, dtype=float),
+        None,
+        lambda p: raw(p) / sigma,
+        fit.p0,
+        fit.bounds,
+        lambda p: np.asarray(fit.jac(p)) / sigma[:, None],  # type: ignore[misc]
+    )
+    check_reference("laminar_streaming_individual_weighted", loss, weighted)
+
+
 # The default 14-parameter two_component problem is degenerate (several near-equal local
 # minima, SciPy and the streaming solver settle in different ones). Holding the velocity and
 # offset parameters leaves five fitted parameters and a problem both solvers solve alike.

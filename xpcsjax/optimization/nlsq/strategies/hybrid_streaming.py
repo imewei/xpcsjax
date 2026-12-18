@@ -921,7 +921,23 @@ def fit_with_stratified_hybrid_streaming(
         )
     # The reduced solve replaces layer 2, which carried sigma; the solver takes none, so divide
     # data and model by it here, as the whitened route does.
-    _whiten_held = _head_free_mask is not None and not whitened_route
+    use_hierarchical = (
+        hierarchical_optimizer is not None
+        and anti_degeneracy_components.get("hierarchical_optimizer") is not None
+        and ad_config.get("enable", True)
+        and _head_free_mask is None
+    )
+    # A robust plain solve (individual mode, no layer 2) has the same problem: NLSQ refuses sigma,
+    # and ``linear`` keeps handing it over (the caller then falls back, as before).
+    _whiten_plain = (
+        loss != "linear"
+        and not use_hierarchical
+        and (
+            getattr(stratified_data, "sigma", None) is not None
+            or getattr(stratified_data, "sigma_rows", None) is not None
+        )
+    )
+    _whiten_held = (_head_free_mask is not None or _whiten_plain) and not whitened_route
     # ===================================================================== #
     if enable_group_variance_regularization and group_variance_indices_raw is None:
         if is_laminar_flow and per_angle_scaling and n_phi > 3:
@@ -1349,12 +1365,6 @@ def fit_with_stratified_hybrid_streaming(
     # Anti-Degeneracy Defense System - EXECUTION INTEGRATION
     # =====================================================================
     # Transform parameters and execute appropriate optimization path
-    use_hierarchical = (
-        hierarchical_optimizer is not None
-        and anti_degeneracy_components.get("hierarchical_optimizer") is not None
-        and ad_config.get("enable", True)
-        and _head_free_mask is None
-    )
     # Track params for fitting
     fit_initial_params, fit_bounds = forward_transform_per_angle_params(
         initial_params=initial_params,
