@@ -50,17 +50,19 @@ def _fit(loss: str, *, n_phi: int, n_t: int, observed: int | None = None, mode: 
     return popt, pcov, info, result
 
 
-@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
-@pytest.mark.parametrize(
+_NO_DOF_CASES = pytest.mark.parametrize(
     "case",
     [{"n_phi": 3, "n_t": 8, "observed": 10}, {"n_phi": 5, "n_t": 3}],
     ids=["masked", "dense"],
 )
-def test_no_residual_dof_publishes_no_covariance_and_no_reduced_chi2(
-    loss: str, case: dict[str, Any]
+
+
+@_NO_DOF_CASES
+def test_robust_no_residual_dof_publishes_no_covariance_and_no_reduced_chi2(
+    case: dict[str, Any],
 ) -> None:
     """10 observed rows against 3 or 5 angles x 2 + 5 physics parameters (11 or 15)."""
-    popt, pcov, info, result = _fit(loss, **case)
+    popt, pcov, info, result = _fit("soft_l1", **case)
     assert info["n_data_points"] == 10
     assert info["n_params_effective"] == 2 * case["n_phi"] + _N_PHYSICS
     assert info["covariance_is_placeholder"] is True
@@ -72,10 +74,37 @@ def test_no_residual_dof_publishes_no_covariance_and_no_reduced_chi2(
     assert not np.isfinite(unc[unc != 0]).any()  # a held parameter's uncertainty stays exactly 0
 
 
+def test_linear_keeps_the_pre_existing_counts() -> None:
+    """``linear`` publishes what main (c99a24b) publishes: the no-DOF rule is robust-only.
+
+    Unmasked, 10 observations against 7 solver parameters: main forces no placeholder (only a
+    masked fit with ``n_data_points <= len(popt)`` got one), so the solver's covariance and the
+    graded reduced chi-squared stand.
+    """
+    popt, pcov, info, result = _fit("linear", n_phi=5, n_t=3)
+    assert info["n_data_points"] == info["n_data_rows"] == 10
+    assert "n_params_effective" not in info
+    assert info["covariance_is_placeholder"] is False
+    assert np.isfinite(pcov).all()
+    assert np.isfinite(result.reduced_chi_squared)
+    assert result.quality_flag != "unknown"
+
+
+def test_linear_masked_no_dof_is_as_on_main() -> None:
+    popt, pcov, info, result = _fit("linear", n_phi=3, n_t=8, observed=10)
+    assert info["n_data_points"] == 10 != info["n_data_rows"]
+    assert "n_params_effective" not in info
+    assert info["covariance_is_placeholder"] is True
+    assert np.isnan(pcov).all()
+    assert np.isnan(result.reduced_chi_squared)
+    assert result.quality_flag == "poor"  # as on main: that solve failed, and "poor" is its grade
+
+
 @pytest.mark.parametrize("loss", ["soft_l1", "linear"])
 def test_well_posed_fit_keeps_its_covariance(loss: str) -> None:
     _, pcov, info, result = _fit(loss, n_phi=3, n_t=8)
-    assert info["n_data_points"] > info["n_params_effective"] == 11
+    assert info["n_data_points"] > 11
+    assert info.get("n_params_effective") == (11 if loss != "linear" else None)  # robust-only key
     assert info["covariance_is_placeholder"] is False
     assert np.isfinite(pcov).all()
     assert np.isfinite(result.reduced_chi_squared)

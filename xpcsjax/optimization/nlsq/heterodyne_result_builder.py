@@ -973,7 +973,11 @@ def build_hybrid_streaming_result(
     # fit must not advertise "good". A genuinely failed solve is forced to "poor";
     # a max_iter solve is graded on its actual reduced chi^2 (it produced a fit).
     if convergence_status in ("converged", "max_iter"):
-        quality_flag = "unknown" if _no_data_dof else classify_quality_flag(reduced_chi2)
+        quality_flag = (
+            "unknown"
+            if _no_data_dof and "n_params_effective" in info
+            else classify_quality_flag(reduced_chi2=reduced_chi2)
+        )
     else:
         quality_flag = "poor"
 

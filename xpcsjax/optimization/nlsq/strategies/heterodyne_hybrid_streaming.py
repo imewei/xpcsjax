@@ -1232,15 +1232,23 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # Held slots are not parameters: the result builder takes them out of the DOF and
     # reports their uncertainty as exactly zero.
     info["n_held_scaling"] = _n_held_scaling
-    info["n_params_effective"] = n_params_effective
+    if loss != "linear":
+        # Robust fits only: the builder and the placeholder below then count the constrained
+        # model's parameters. ``linear`` keeps the pre-existing counts (the builder falls back to
+        # its own when the key is absent).
+        info["n_params_effective"] = n_params_effective
     info["held_scaling_slots"] = _head_held
 
     # Thread data-point count for reduced-chi dof (Finding 3)
     info["n_data_points"] = meta.get("n_contributing_points", meta["n_data_points"])
     info["n_data_rows"] = meta["n_data_points"]  # masked rows included
-    if info["n_data_points"] <= n_params_effective:
-        # No data dof left (masked down, or fewer rows than parameters): the optimizer's
-        # covariance describes nothing.
+    if (
+        info["n_data_points"] <= n_params_effective
+        if loss != "linear"
+        else info["n_data_points"] != info["n_data_rows"] and info["n_data_points"] <= len(popt)
+    ):
+        # No data dof left (robust: fewer observations than parameters; ``linear``: only masked
+        # down to that): the optimizer's covariance describes nothing.
         pcov = np.full_like(np.asarray(pcov, dtype=np.float64), np.nan)
         info["covariance_is_placeholder"] = True
         # The nested streaming block was recorded before this check; keep it consistent.
