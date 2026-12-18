@@ -458,12 +458,14 @@ def _run_laminar_streaming_real(monkeypatch, loss, outliers) -> Fit:
         lambda mode: hs.fit_with_stratified_hybrid_streaming(**args, loss=mode), hs
     )
     popt, pcov, info = hs.fit_with_stratified_hybrid_streaming(**args, loss=loss)
-    assert info["solve_applied_loss"] is True
+    assert info["solve_applied_loss"] is (loss != "linear")
     popt = np.asarray(popt, dtype=float)
     # The result carries the per-angle layout; the averaged solve optimized [contrast, offset, *physics].
     np.testing.assert_array_equal(popt[:4], popt[0])
     np.testing.assert_array_equal(popt[4:8], popt[4])
-    return _fit_from_capture(captured, np.concatenate([popt[:1], popt[4:5], popt[8:]]), None)
+    keep = np.concatenate([[0, 4], np.arange(8, popt.size)])
+    reduced_cov = None if pcov is None else np.asarray(pcov, dtype=float)[np.ix_(keep, keep)]
+    return _fit_from_capture(captured, popt[keep], reduced_cov)
 
 
 def _weighted_individual_streaming_args() -> dict[str, Any]:
@@ -621,7 +623,7 @@ def _run_two_component_streaming_real(monkeypatch, loss, outliers) -> Fit:
     solve = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne
     captured = _capture_linear_problem(lambda mode: solve(**args, loss=mode), heterodyne_streaming)
     popt, pcov, info = solve(**args, loss=loss)
-    assert info["solve_applied_loss"] is True
+    assert info["solve_applied_loss"] is (loss != "linear")
     assert len(popt) == len(captured["p0"])
     return _fit_from_capture(captured, popt, pcov)
 
@@ -694,16 +696,27 @@ def check_reference(route: str, loss: str, fit: Fit) -> None:
 
 
 def check_noise_only(route: str, soft: Fit, linear: Fit) -> None:
-    """Without outliers, ``soft_l1`` moves no parameter by more than 3 sigma of the linear fit."""
-    assert linear.sigma is not None, f"{route}: the linear fit reported no uncertainty"
-    delta = np.abs(soft.params - linear.params)
-    usable = np.isfinite(linear.sigma) & (linear.sigma > 0)
-    assert usable.sum() >= delta.size // 2, "too few parameters have an uncertainty to compare"
-    worst = float(np.max(delta[usable] / linear.sigma[usable]))
-    print(
-        f"NOISE-ONLY route={route} max|d|/sigma={worst:.3e} usable={int(usable.sum())}/{delta.size}"
-    )
-    assert worst <= 3.0, f"{route}: soft_l1 moved a parameter by {worst:.2f} sigma on noise only"
+    """Without outliers, ``soft_l1`` moves the fit by no more than 3 sigma of the linear fit.
+
+    Per parameter when the linear fit reports an uncertainty for at least half of them; else (a
+    fixture with unidentified directions reports none) by the length of the shift in the Fisher
+    metric of the linear fit, ``sqrt(d.T @ J.T @ J @ d) / s``: a shift along a direction the data
+    do not constrain costs nothing, one along a constrained direction costs its noise units.
+    """
+    delta = soft.params - linear.params
+    sigma = linear.sigma
+    usable = np.zeros(delta.size, dtype=bool) if sigma is None else np.isfinite(sigma) & (sigma > 0)
+    if usable.sum() >= delta.size // 2 and sigma is not None:
+        worst = float(np.max(np.abs(delta[usable]) / sigma[usable]))
+        label = f"max|d|/sigma={worst:.3e} usable={int(usable.sum())}/{delta.size}"
+    else:
+        assert linear.jac is not None, f"{route}: the linear fit reports no uncertainty"
+        r, jac = linear.residual(linear.params), np.asarray(linear.jac(linear.params))
+        noise = np.sqrt(r @ r / (r.size - linear.params.size))
+        worst = float(np.linalg.norm(jac @ delta) / noise)
+        label = f"fisher|d|/s={worst:.3e} (no usable covariance)"
+    print(f"NOISE-ONLY route={route} {label}")
+    assert worst <= 3.0, f"{route}: soft_l1 moved the fit by {worst:.2f} sigma on noise only"
 
 
 def test_matrix_subset(monkeypatch):
@@ -735,10 +748,12 @@ def test_unpolished_cmaes_search_reaches_the_reference(monkeypatch, loss):
     check_reference("cmaes_search", loss, _run_cmaes_search(monkeypatch, loss, True))
 
 
-@pytest.mark.parametrize("route", [_gated(r) for r in ROUTES])
+@pytest.mark.parametrize("route", [_gated(r) for r in [*ROUTES, *REAL_SOLVE_ROUTES]])
 def test_noise_only_soft_l1_stays_within_noise_of_linear(monkeypatch, route):
-    soft = ROUTES[route](monkeypatch, "soft_l1", False)
-    linear = ROUTES[route](monkeypatch, "linear", False)
+    # The two stratified hybrid streaming routes run for real here, as in the reference matrix.
+    run = ROUTES.get(route) or REAL_SOLVE_ROUTES[route]
+    soft = run(monkeypatch, "soft_l1", False)
+    linear = run(monkeypatch, "linear", False)
     check_noise_only(route, soft, linear)
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import types
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import jax
@@ -876,6 +877,7 @@ class _Layer2Spy:
         self.covariance_calls: list[dict[str, Any]] = []
         self.hessian_calls = 0
         self.result: tuple[np.ndarray, np.ndarray, dict[str, Any]] | None = None
+        self.bounds: tuple[np.ndarray, np.ndarray] | None = None
 
     def term_per_row(self, params: np.ndarray, i: int) -> float:
         """The data term of the one row ``i``, on the weights the fit last used."""
@@ -1215,13 +1217,14 @@ def _record_start(spy: _Layer2Spy, mp: pytest.MonkeyPatch) -> None:
 
     def fit(self: Any, **kwargs: Any) -> Any:
         spy.start = np.array(kwargs["p0"], dtype=np.float64)
+        spy.bounds = tuple(np.asarray(b, dtype=np.float64) for b in kwargs["bounds"])  # type: ignore[assignment]
         return real_fit(self, **kwargs)
 
     mp.setattr(HierarchicalOptimizer, "fit", fit)
 
 
 @functools.cache
-def _real_laminar_layer2(loss: str) -> _Layer2Spy:
+def _real_laminar_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ()) -> _Layer2Spy:
     spy = _Layer2Spy()
     data, n_phi = _small._laminar_dataset()
     rng = np.random.default_rng(5)
@@ -1247,7 +1250,7 @@ def _real_laminar_layer2(loss: str) -> _Layer2Spy:
             hybrid_config={"verbose": 0},
             anti_degeneracy_config={
                 "per_angle_mode": "individual",
-                "hierarchical": {"enable": True, "max_outer_iterations": 1},
+                "hierarchical": {"enable": True, "max_outer_iterations": 1, **dict(hier)},
                 "regularization": {"enable": False},
                 "gradient_monitoring": {"enable": False},
             },
@@ -1257,7 +1260,7 @@ def _real_laminar_layer2(loss: str) -> _Layer2Spy:
 
 
 @functools.cache
-def _real_heterodyne_layer2(loss: str) -> _Layer2Spy:
+def _real_heterodyne_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ()) -> _Layer2Spy:
     spy = _Layer2Spy()
     model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=8)
     c2 = c2 + np.random.default_rng(20261201).normal(0.0, 1e-3, size=c2.shape)
@@ -1286,7 +1289,7 @@ def _real_heterodyne_layer2(loss: str) -> _Layer2Spy:
             hybrid_config={"verbose": 0, "chunk_size": 64},
             anti_degeneracy_config={
                 "per_angle_mode": "individual",
-                "hierarchical": _het_l2._HIERARCHICAL,
+                "hierarchical": {**_het_l2._HIERARCHICAL, **dict(hier)},
                 "regularization": {"enable": False},
             },
             loss=loss,
@@ -1315,3 +1318,86 @@ def test_real_laminar_layer2_solve_descends_the_robust_cost_below_the_linear_fit
 
 def test_real_two_component_layer2_solve_descends_the_robust_cost_below_the_linear_fit() -> None:
     _check_real_solve(_real_heterodyne_layer2("soft_l1"), _real_heterodyne_layer2("linear"))
+
+
+# --- Task 15 follow-up: layer 2 against a direct minimizer of its own objective ----------------
+# The tests above compare with the ``linear`` fit. These check the other half: each of the four
+# losses ends where a bounded L-BFGS-B on the same scalar objective (the layer-2 data term, at the
+# weights the fit used) ends, within the matrix tolerance. Layer 2 alternates two blocks under
+# iteration caps, so the fixture gets enough of them to converge.
+
+_L2_REFERENCE_TOLERANCE = 1e-3
+# The two_component fixture is ill-conditioned: the direct minimizer's own end point moves by
+# about 1e-3 between starts, and layer 2 (measured 6e-5 to 1.5e-3 over the four losses) creeps
+# the same way. 3e-3 is twice the worst measured gap and well under the loss separation.
+_HETERODYNE_L2_REFERENCE_TOLERANCE = 3e-3
+_HETERODYNE_L2_BUDGET: tuple[tuple[str, float], ...] = (
+    ("max_outer_iterations", 10),
+    ("physical_max_iterations", 60),
+    ("per_angle_max_iterations", 60),
+)
+_LAMINAR_L2_BUDGET: tuple[tuple[str, float], ...] = (
+    ("max_outer_iterations", 40),
+    ("physical_max_iterations", 400),
+    ("per_angle_max_iterations", 200),
+    ("outer_tolerance", 1e-12),
+)
+
+
+def _objective_cost(spy: _Layer2Spy, params: np.ndarray) -> float:
+    objective = spy.objectives[0]
+    return float(objective.term(jnp.asarray(params), objective.data, objective.aux))
+
+
+def _direct_minimum(spy: _Layer2Spy) -> float:
+    """Lowest cost of the layer-2 objective that bounded L-BFGS-B reaches from the fit's start."""
+    from scipy.optimize import minimize
+
+    objective = spy.objectives[0]
+    assert spy.result is not None and spy.bounds is not None
+    value_and_grad = jax.jit(
+        jax.value_and_grad(lambda p: objective.term(p, objective.data, objective.aux))
+    )
+
+    def fun(x: np.ndarray) -> tuple[float, np.ndarray]:
+        value, grad = value_and_grad(jnp.asarray(x))
+        return float(value), np.asarray(grad)
+
+    lower, upper = spy.bounds
+    best = np.inf
+    for x0 in (spy.start, spy.result[0]):
+        result = minimize(
+            fun, x0, jac=True, bounds=list(zip(lower, upper, strict=True)), method="L-BFGS-B",
+            options={"maxiter": 20000, "maxfun": 50000, "ftol": 1e-15, "gtol": 1e-12},
+        )  # fmt: skip
+        best = min(best, float(result.fun))
+    return best
+
+
+def _check_layer2_reference(
+    run: Callable[[str], _Layer2Spy], loss: str, tolerance: float = _L2_REFERENCE_TOLERANCE
+) -> None:
+    spy, plain = run(loss), run("linear")
+    assert spy.result is not None and plain.result is not None
+    ours, reference = _objective_cost(spy, spy.result[0]), _direct_minimum(spy)
+    relative = (ours - reference) / reference
+    print(
+        f"LAYER2 loss={loss} ours={ours:.12g} reference={reference:.12g} relative={relative:+.3e}"
+    )
+    assert abs(relative) <= tolerance, f"{loss}: relative {relative:+.3e}"
+    gap = (_objective_cost(spy, plain.result[0]) - reference) / reference
+    assert gap > tolerance, f"the fixture does not separate the loss ({gap:.2e})"
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective(loss: str) -> None:
+    _check_layer2_reference(lambda m: _real_laminar_layer2(m, _LAMINAR_L2_BUDGET), loss)
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective(loss: str) -> None:
+    _check_layer2_reference(
+        lambda m: _real_heterodyne_layer2(m, _HETERODYNE_L2_BUDGET),
+        loss,
+        _HETERODYNE_L2_REFERENCE_TOLERANCE,
+    )
