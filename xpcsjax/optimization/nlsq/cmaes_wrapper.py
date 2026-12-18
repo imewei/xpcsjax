@@ -419,14 +419,14 @@ class CMAESWrapperConfig:
     refinement_xtol: float = 1e-10
     refinement_gtol: float = 1e-10
     refinement_max_nfev: int = 500  # Refinement shouldn't need many iterations
+    refinement_loss: str | None = None  # None follows `loss`; applies to the polish only
 
     # Parameter normalization
     # Normalizes parameters to [0,1] based on bounds for better scale handling
     normalize: bool = True  # Enable bounds-based normalization
     normalization_epsilon: float = 1e-12  # Prevent division by zero
 
-    # Loss options. Declared last so the fields above keep their positional order.
-    refinement_loss: str | None = None  # None follows `loss`; applies to the polish only
+    # Declared last so the fields above keep their positional order.
     # Loss the global search itself minimizes ("linear" = plain sum of squares)
     loss: str = "linear"
 
