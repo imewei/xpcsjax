@@ -2437,8 +2437,9 @@ def _fit_joint_cmaes_multi_phi(
             ssr_warm_ranked = float("inf")
         if n_seeds > 1:
             logger.info(
-                "Joint CMA-ES escape: kept seed=%d (data-only SSR=%.6e) as the best of %d draws.",
+                "Joint CMA-ES escape: kept seed=%d (data-only %s=%.6e) as the best of %d draws.",
                 best_seed,
+                "cost" if _scored else "SSR",
                 cmaes_ssr,
                 n_seeds,
             )

@@ -547,11 +547,11 @@ def test_off_diag_cost_reports_the_plain_sum_of_squares_by_default(
 
 
 @pytest.mark.parametrize(
-    ("loss", "stamped", "tag"),
+    ("loss", "stamped", "tag", "label"),
     [
-        ("soft_l1", True, "cmaes"),  # a scored warm start: ranked by cost
-        ("soft_l1", False, "cmaes_warmstart_kept"),  # no stamped cost (R6): both sides on the SSR
-        ("linear", False, "cmaes_warmstart_kept"),
+        ("soft_l1", True, "cmaes", "cost"),  # a scored warm start: ranked by cost
+        ("soft_l1", False, "cmaes_warmstart_kept", "SSR"),  # no stamped cost (R6): both on the SSR
+        ("linear", False, "cmaes_warmstart_kept", "SSR"),
     ],
 )
 def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
@@ -560,9 +560,11 @@ def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
     loss: str,
     stamped: bool,
     tag: str,
+    label: str,
 ) -> None:
     model, c2, phi = make_synthetic_two_component(n_phi=2, n_t=10)
     config = _hetero_config(loss, per_angle_mode="individual")
+    config.cmaes_n_seeds = 2  # the multi-seed diagnostic names the unit the draws were ranked in
     real_build = heterodyne_core._build_joint_problem
     seen: dict[str, Any] = {}
 
@@ -617,6 +619,8 @@ def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
         heterodyne_core._fit_joint_cmaes_multi_phi(model, c2, phi, config, None)
     kept = [r.getMessage() for r in caplog.records if "Joint CMA-ES escape: warm" in r.getMessage()]
     assert len(kept) == 1 and f"kept {tag} " in kept[0]
+    (seed_line,) = [r.getMessage() for r in caplog.records if "kept seed=" in r.getMessage()]
+    assert f"(data-only {label}=" in seed_line
 
 
 def test_joint_escape_does_not_publish_the_carried_cost(monkeypatch: pytest.MonkeyPatch) -> None:
