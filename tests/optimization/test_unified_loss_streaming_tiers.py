@@ -83,16 +83,24 @@ def test_generic_streaming_tier_hands_nlsq_the_sigma_weighted_robust_model(
     np.testing.assert_allclose(call["func"](ids, *P0), Y - _g(r, loss), rtol=1e-12)
 
 
-@pytest.mark.parametrize("loss", ["soft_l1", "arctan"])
+@pytest.mark.parametrize("loss", ["soft_l1", "huber", "cauchy", "arctan"])
 def test_generic_streaming_tier_reaches_the_weighted_robust_cost(loss: str) -> None:
+    """Real solve vs SciPy on the sigma-weighted residual, two-sided, as in the route matrix."""
+    tolerance = 1e-3  # test_unified_loss_matrix.TOLERANCE
+
     def weighted(p: np.ndarray) -> np.ndarray:
         return (Y - np.asarray(_model(X, *p))) / SIGMA
-
-    ref = least_squares(weighted, P0, loss=loss, x_scale="jac")
-    popt, _, _, _, status = _tier(loss)
-    assert status == "converged"
 
     def cost(p: np.ndarray) -> float:
         return float(robust_cost(jnp.asarray(weighted(p)), loss))
 
-    assert cost(popt) <= cost(ref.x) * (1 + 1e-3)
+    tight = {"xtol": 1e-14, "ftol": 1e-14, "gtol": 1e-14}
+    ref = least_squares(weighted, P0, loss=loss, x_scale="jac", **tight)
+    popt, _, _, _, status = _tier(loss)
+    assert status == "converged"
+    relative = (cost(popt) - cost(ref.x)) / cost(ref.x)
+    print(f"STREAMING-TIER loss={loss} relative={relative:+.3e}")
+    assert abs(relative) <= tolerance, f"{loss}: relative {relative:+.3e} vs SciPy"
+    # the fixture separates the loss: the plain weighted least-squares optimum costs more
+    plain = least_squares(weighted, P0, **tight).x
+    assert (cost(plain) - cost(ref.x)) / cost(ref.x) > tolerance
