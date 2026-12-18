@@ -644,6 +644,14 @@ def fit_with_out_of_core_accumulation(
         )
         return "failed"
 
+    def _nonfinite_reason(cost: float, ssr: float) -> str | None:
+        """Why a fit at this cost and sum of squares cannot be called converged, if it cannot."""
+        if np.isfinite(cost) and np.isfinite(ssr):
+            return None
+        reason = f"non-finite cost or sum of squares (cost={float(cost)}, ssr={float(ssr)})"
+        log.warning(f"{reason}; not reporting convergence.")
+        return reason
+
     # Optimization Loop
     log.info(f"Starting Out-of-Core Loop (Max iter: {max_iter})...")
 
@@ -839,6 +847,9 @@ def fit_with_out_of_core_accumulation(
                             conv_active_JtJ, conv_chi2, conv_count
                         )
                         status = _converged_status(conv_active_JtJ)
+                        _failure = _nonfinite_reason(conv_chi2, conv_ssr)
+                        if _failure is not None:
+                            status = "failed"
                         _early_result = (
                             np.array(params_curr),
                             pcov,
@@ -852,6 +863,7 @@ def fit_with_out_of_core_accumulation(
                                 "convergence_status": status,
                                 "message": f"Out-of-Core {status} (xtol+ftol)",
                                 "fast_chi2_mode": fast_chi2_mode,
+                                **({} if _failure is None else {"failure_reason": _failure}),
                             },
                         )
                         break
@@ -909,11 +921,15 @@ def fit_with_out_of_core_accumulation(
     # exhaustion -- report that distinctly so a caller branching on
     # convergence_status doesn't mistake one for the other.
     converged = rel_change < xtol and cost_change < ftol
+    failure_reason: str | None = None
     final_active_JtJ, _ = _active_jtj_jtr(total_JtJ, _total_Jtr)
     if break_reason is not None:
         convergence_status = break_reason
     elif converged:
         convergence_status = _converged_status(final_active_JtJ)
+        failure_reason = _nonfinite_reason(total_chi2, final_ssr)
+        if failure_reason is not None:
+            convergence_status = "failed"
     else:
         convergence_status = "max_iter"
     info = {
@@ -926,6 +942,8 @@ def fit_with_out_of_core_accumulation(
         "message": "Out-of-Core accumulation completed",
         "fast_chi2_mode": fast_chi2_mode,
     }
+    if failure_reason is not None:
+        info["failure_reason"] = failure_reason
     # pcov = s^2 * (J^T J)^{-1} with s^2 = cost / (n_observed - n_params_estimated) (cost is the
     # RSS under "linear"; under a robust loss it pairs with the loss-scaled J^T J, as nlsq's does):
     # the effective parameter count (compact modes included) less fixed ones.
