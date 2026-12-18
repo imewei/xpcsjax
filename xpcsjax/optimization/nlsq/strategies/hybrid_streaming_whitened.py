@@ -373,7 +373,12 @@ def data_covariance(
     if rank_deficient_covariance(r_factor, cost=cost / 2, n_data=n, pair=None) is not None:
         return unknown, "rank-deficient Jacobian"
     inverse = np.linalg.inv(r_factor)
-    return inverse @ inverse.T * cost / (n - n_params_effective), None
+    with np.errstate(over="ignore", invalid="ignore"):
+        covariance = inverse @ inverse.T * cost / (n - n_params_effective)
+    # A full-rank factor can still have an inverse whose square overflows.
+    if not np.isfinite(covariance).all():
+        return unknown, "non-finite covariance"
+    return covariance, None
 
 
 def half_cost_gradient(

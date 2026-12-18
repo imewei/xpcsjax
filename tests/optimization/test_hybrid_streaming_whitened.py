@@ -262,6 +262,22 @@ def test_covariance_is_unknown_when_a_finite_residual_overflows_the_robust_scali
     assert why == "non-finite Jacobian or cost"
 
 
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_covariance_is_unknown_when_the_inverse_squares_to_overflow(loss):
+    # One parameter, two unit residuals, Jacobian entries 1e-160: the factor is full rank and
+    # its inverse (7e159) is finite, but the inverse squared is not.
+    x, y = np.zeros((2, 3)), np.ones(2)
+
+    def tiny_slope(rows, a):
+        return a * 1e-160 * jnp.ones(rows.shape[0])
+
+    got, why = hw.data_covariance(
+        tiny_slope, x, y, np.array([0.0]), n_params_effective=0, chunk_size=2, loss=loss
+    )
+    assert got.shape == (1, 1) and np.all(np.isnan(got))
+    assert why == "non-finite covariance"
+
+
 def test_chunked_gradient_matches_half_the_cost():
     model, x, y = _weighted()
     p = np.array([0.1, 1.0, 0.3])
