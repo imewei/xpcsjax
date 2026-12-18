@@ -272,6 +272,40 @@ def test_core_phase3_keeps_the_candidate_with_the_lower_cost(
     assert result.chi_squared == winner_chi2  # chi_squared is always the plain sum of squares
 
 
+@pytest.mark.parametrize(
+    ("loss", "search", "warm", "metric"),
+    [
+        ("soft_l1", (20.0, 1e-12), (10.0, 5.0), None),  # warm start loses on cost: no message
+        ("soft_l1", (5.0, 9.0), (10.0, 2.0), "soft_l1 cost"),  # higher SSR, lower cost
+        ("soft_l1", (20.0, None), (10.0, 5.0), "chi-squared"),  # no cost: the gate used the SSR
+        ("linear", (20.0, 1e-12), (10.0, 5.0), "chi-squared"),
+    ],
+)
+def test_core_warm_start_message_names_the_metric_the_gate_used(
+    monkeypatch: pytest.MonkeyPatch,
+    loss: str,
+    search: tuple[float, float | None],
+    warm: tuple[float, float],
+    metric: str | None,
+) -> None:
+    from xpcsjax.optimization.nlsq import core
+
+    built: list[CMAESResult] = []
+
+    def record(*args: Any, **kwargs: Any) -> CMAESResult:
+        built.append(CMAESResult(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(core, "CMAESResult", record)
+    _core_fit(monkeypatch, loss, search=search, warm=warm)
+    selected = [r for r in built if r.diagnostics.get("selected") == "nlsq_warmstart"]
+    if metric is None:
+        assert not selected
+    else:
+        (kept,) = selected
+        assert kept.message == f"NLSQ warm-start selected over CMA-ES (lower {metric})"
+
+
 def test_core_phase3_keeps_the_warm_start_with_the_lower_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

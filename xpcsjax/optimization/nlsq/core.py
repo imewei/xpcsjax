@@ -3063,7 +3063,17 @@ def fit_nlsq_cmaes(
                 },
                 method_used="cmaes",
                 nlsq_refined=True,
-                message="NLSQ warm-start selected over CMA-ES (lower chi-squared)",
+                message=(
+                    "NLSQ warm-start selected over CMA-ES (lower "
+                    + (
+                        "chi-squared"
+                        if _loss == "linear"
+                        or nlsq_warmstart_cost is None
+                        or cmaes_result.cost is None
+                        else f"{_loss} cost"
+                    )
+                    + ")"
+                ),
             )
         else:
             if nlsq_warmstart_params is not None:
