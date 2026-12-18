@@ -1516,6 +1516,7 @@ def fit_with_stratified_hybrid_streaming(
                 fit_initial_params,
                 fit_bounds,
                 chunk_size=chunk_size,
+                loss=loss,
             )
             start_source = (
                 "weighted least-squares pair" if used_least_squares_start else "fallback values"

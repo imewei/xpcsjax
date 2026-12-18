@@ -284,3 +284,42 @@ def test_chunked_gradient_matches_half_the_cost():
     half_cost = lambda q: 0.5 * jnp.sum(_full_residual(model, x, y)(q) ** 2)  # noqa: E731
     got = hw.half_cost_gradient(model, x, y, chunk_size=13)(p)
     np.testing.assert_allclose(got, np.asarray(jax.grad(half_cost)(jnp.asarray(p))), rtol=1e-12)
+
+
+def _offset_model(x_batch, contrast, offset):
+    """Whitened ``offset + contrast * x`` at sigma = 0.1."""
+    return 10.0 * (offset + contrast * jnp.atleast_2d(x_batch)[:, 0])
+
+
+def _outlier_rows():
+    x = np.column_stack([[0, 0, 0, 1, 1, 1], np.zeros(6), np.zeros(6)]).astype(np.int32)
+    y = 10.0 * np.array([1.0, 1.0, 2.0, 1.2, 1.2, 2.2])
+    return x, y
+
+
+def test_robust_start_keeps_the_pair_that_costs_less_in_the_loss():
+    """One outlier per group: the least-squares offset (4/3) costs more under Huber than the
+    start's (1.0), so the start is kept; the plain sum of squares still takes the refit."""
+    x, y = _outlier_rows()
+    p0 = np.array([0.2, 1.0])
+    cost = lambda p: hw.weighted_cost(_offset_model, x, y, p, chunk_size=4, loss="huber")  # noqa: E731
+    start, used = hw.averaged_scaling_start(
+        _offset_model, x, y, p0, None, chunk_size=4, loss="huber"
+    )
+    refit, _ = hw.averaged_scaling_start(_offset_model, x, y, p0, None, chunk_size=4)
+    assert cost(refit) > cost(p0)  # the premise: the least-squares pair is the costlier one
+    assert not used
+    np.testing.assert_array_equal(start, p0)
+    linear_start, linear_used = hw.averaged_scaling_start(
+        _offset_model, x, y, p0, None, chunk_size=4, loss="linear"
+    )
+    assert linear_used
+    np.testing.assert_array_equal(linear_start, refit)
+
+
+def test_robust_start_takes_the_refit_when_it_costs_less():
+    x, y = _data()
+    p0 = np.array([0.1, 1.0, 0.2])
+    start, used = hw.averaged_scaling_start(_model, x, y, p0, None, chunk_size=7, loss="huber")
+    assert used
+    np.testing.assert_allclose(start, [0.3, 0.8, 0.2], atol=1e-10)

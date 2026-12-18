@@ -173,6 +173,7 @@ def averaged_scaling_start(
     bounds: tuple[np.ndarray, np.ndarray] | None,
     *,
     chunk_size: int,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, bool]:
     """Start contrast and offset at their least-squares values for the start physics.
 
@@ -190,6 +191,9 @@ def averaged_scaling_start(
         Lower and upper bounds of ``params``.
     chunk_size : int
         Rows per pass.
+    loss : str, optional
+        The configured loss. A robust loss scores both pairs with it (``linear``: the sum of
+        squares), since the least-squares pair can cost more under it.
 
     Returns
     -------
@@ -197,7 +201,7 @@ def averaged_scaling_start(
         A copy of ``params``, with the clipped least-squares pair if it is kept.
     used : bool
         Whether the pair was kept: its columns are not dependent and it costs
-        strictly less than the pair in ``params``.
+        strictly less than the pair in ``params`` (in the configured loss).
     """
     start = np.array(params, dtype=np.float64)
     physical = start[2:]
@@ -226,9 +230,19 @@ def averaged_scaling_start(
     pair = np.linalg.solve(a, b)[::-1]
     if bounds is not None:
         pair = np.clip(pair, bounds[0][:2], bounds[1][:2])
-    # R[2, 2]**2 is part of every pair's cost, so it is left out of the comparison.
-    if not np.sum((a @ pair[::-1] - b) ** 2) < np.sum((a @ start[1::-1] - b) ** 2):
-        return start, False
+    if loss == "linear":
+        # R[2, 2]**2 is part of every pair's cost, so it is left out of the comparison.
+        if not np.sum((a @ pair[::-1] - b) ** 2) < np.sum((a @ start[1::-1] - b) ** 2):
+            return start, False
+    else:
+        candidate = start.copy()
+        candidate[:2] = pair
+        costs = [
+            weighted_cost(model_fn, x, y, q, chunk_size=chunk_size, loss=loss)
+            for q in (candidate, start)
+        ]
+        if not costs[0] < costs[1]:
+            return start, False
     start[:2] = pair
     return start, True
 
