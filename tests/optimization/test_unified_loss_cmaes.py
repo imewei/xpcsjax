@@ -567,3 +567,42 @@ def test_fields_keep_their_positions_from_main_and_loss_is_last() -> None:
     config = CMAESWrapperConfig(*positional)
     assert [getattr(config, name) for name in on_main] == list(positional)
     assert config.loss == "linear"
+
+
+def _declared_fields(source: str, class_name: str) -> list[str]:
+    tree = ast.parse(source)
+    (cls,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name]
+    return [
+        b.target.id
+        for b in cls.body
+        if isinstance(b, ast.AnnAssign)
+        and isinstance(b.target, ast.Name)
+        and "ClassVar" not in ast.unparse(b.annotation)
+    ]
+
+
+def _main_source(path: str) -> str:
+    import subprocess
+
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"c99a24b:{path}"], text=True, stderr=subprocess.DEVNULL
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pytest.skip("c99a24b (main before Stage 2) is not available in this checkout")
+
+
+def test_heterodyne_config_field_order_is_main_plus_refinement_loss_last() -> None:
+    import dataclasses
+
+    path = "xpcsjax/optimization/nlsq/heterodyne_config.py"
+    on_main = _declared_fields(_main_source(path), "NLSQConfig")
+    assert [f.name for f in dataclasses.fields(NLSQConfig)] == [*on_main, "cmaes_refinement_loss"]
+
+
+def test_homodyne_config_field_order_is_unchanged_from_main() -> None:
+    import dataclasses
+
+    path = "xpcsjax/optimization/nlsq/config.py"
+    on_main = _declared_fields(_main_source(path), "NLSQConfig")
+    assert [f.name for f in dataclasses.fields(HomodyneNLSQConfig)] == on_main

@@ -650,8 +650,6 @@ class NLSQConfig:
     # Independent seed draws for the joint CMA-ES escape; lowest data-only SSR is
     # kept (the global search is not run-to-run reproducible). 1 = single seed.
     cmaes_n_seeds: int = 1
-    # Loss for the post-search NLSQ polish only; None follows ``loss``.
-    cmaes_refinement_loss: str | None = None
 
     # ------------------------------------------------------------------
     # Hybrid streaming optimizer
@@ -703,6 +701,10 @@ class NLSQConfig:
     # ------------------------------------------------------------------
 
     validation: NLSQValidationConfig = field(default_factory=NLSQValidationConfig)
+
+    # Declared last so positional construction keeps the field order of main.
+    # Loss for the post-search NLSQ polish only (CMA-ES); None follows ``loss``.
+    cmaes_refinement_loss: str | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle
