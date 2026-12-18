@@ -103,3 +103,52 @@ def test_generic_streaming_tier_escalates_on_nonfinite_ssr(
     )
     assert escalated  # the streaming result was not accepted
     assert status == "converged"
+
+
+class _UnusedInf:
+    """Residual of the first parameter only: the second one never reaches it."""
+
+    def jax_residual(self, p: Any) -> Any:
+        return jnp.full(10, 0.1) * p[0]
+
+
+class _InfParamRecorder(_Recorder):
+    """A backend that reports success with an infinite, unused parameter."""
+
+    def fit(self, **kwargs: Any) -> dict[str, Any]:
+        type(self).calls.append(kwargs)
+        return {"x": np.array([1.0, np.inf]), "success": True}
+
+
+def _unused_inf_inputs() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return np.arange(10.0), np.zeros(10), np.array([1.0, 1.0])
+
+
+def test_streaming_executor_rejects_a_nonfinite_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executors_module, "AdaptiveHybridStreamingOptimizer", _InfParamRecorder)
+    x, y, p0 = _unused_inf_inputs()
+    result = StreamingExecutor().execute(_UnusedInf(), x, y, p0, None, "huber", 1.0, LOG)
+    assert result.convergence_status == "failed"
+    assert not result.info["success"]
+    assert "non-finite" in result.info["failure_reason"]
+
+
+def test_generic_hybrid_fit_rejects_a_nonfinite_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _InfParamRecorder)
+    x, y, p0 = _unused_inf_inputs()
+    _, _, info = hs.fit_with_hybrid_streaming_optimizer(
+        _UnusedInf(), x, y, p0, None, LOG, loss="huber"
+    )
+    assert info["success"] is False
+    assert "non-finite" in info["failure_reason"]
+
+
+def test_linear_is_not_checked_for_a_nonfinite_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on main: ``linear`` runs no such check on either route."""
+    monkeypatch.setattr(executors_module, "AdaptiveHybridStreamingOptimizer", _InfParamRecorder)
+    monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _InfParamRecorder)
+    x, y, p0 = _unused_inf_inputs()
+    result = StreamingExecutor().execute(_UnusedInf(), x, y, p0, None, "linear", 1.0, LOG)
+    assert "failure_reason" not in result.info
+    _, _, info = hs.fit_with_hybrid_streaming_optimizer(_UnusedInf(), x, y, p0, None, LOG)
+    assert "failure_reason" not in info

@@ -201,8 +201,11 @@ def streaming_fit_failure(
 ) -> str | None:
     """:func:`nonfinite_fit_reason` of ``y - model_fn(x, *params)``, summed over chunks.
 
-    Rows are streamed ``chunk_size`` at a time, so the residual vector is never held whole.
+    Rows are streamed ``chunk_size`` at a time, so the residual vector is never held whole. A
+    non-finite parameter is a failure by itself: an unused one leaves the residuals finite.
     """
+    if not np.isfinite(np.asarray(params, dtype=np.float64)).all():
+        return "non-finite parameter vector"
     ssr = cost = 0.0
     for lo in range(0, len(y), chunk_size):
         r = np.asarray(y[lo : lo + chunk_size], dtype=np.float64) - np.ravel(
