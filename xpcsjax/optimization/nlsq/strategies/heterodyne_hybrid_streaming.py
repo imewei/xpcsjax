@@ -1152,6 +1152,14 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         if loss != "linear":
             solve_x = with_row_ids(x_fit)
             solve_fn = robust_streaming_model(fit_fn, y_fit, loss)
+            if monitor is not None:
+                # The monitor reads the gradient of what the solve minimizes, not of least squares.
+                l4_callback = build_gradient_collapse_callback(
+                    monitor,
+                    whitened.half_cost_gradient(
+                        fit_fn, x_fit, y_fit, chunk_size=int(cfg.chunk_size), loss=loss
+                    ),
+                )
         result: dict[str, Any] = optimizer.fit(
             data_source=(solve_x, y_fit),
             func=solve_fn,
