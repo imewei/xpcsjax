@@ -172,6 +172,17 @@ def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Calla
     return robust_model
 
 
+def nonfinite_fit_reason(ssr: float, cost: float | None = None) -> str | None:
+    """Why a fit with this sum of squares and cost cannot be reported converged, if it cannot.
+
+    A bounded loss keeps the cost finite where the sum of squares overflows, so the solver's own
+    success flag is not enough. ``cost`` is ``None`` when the route reports none.
+    """
+    if np.isfinite(ssr) and (cost is None or np.isfinite(cost)):
+        return None
+    return f"non-finite cost or sum of squares (cost={cost}, ssr={float(ssr)})"
+
+
 def host_cost(r: Any, loss: str) -> float:
     """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
     r = np.asarray(r, dtype=np.float64)

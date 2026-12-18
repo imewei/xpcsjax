@@ -41,6 +41,7 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 from xpcsjax.optimization.nlsq.parameter_index_mapper import ParameterIndexMapper
 from xpcsjax.optimization.nlsq.per_angle_mode import PerAngleMode
 from xpcsjax.optimization.nlsq.robust_loss import (
+    nonfinite_fit_reason,
     robust_cost,
     robust_streaming_model,
     with_row_ids,
@@ -1242,6 +1243,13 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # ------------------------------------------------------------------
     pred = np.asarray(model_fn(x_data, *popt))
     info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"))
+    # The solver's success flag does not see a sum of squares that overflowed under a bounded loss.
+    _failure = nonfinite_fit_reason(info["ssr"], info.get("cost"))
+    if _failure is not None:
+        logger.warning("%s; not reporting convergence.", _failure)
+        info["success"] = False
+        info["failure_reason"] = _failure
+        info["hybrid_streaming_diagnostics"]["success"] = False
 
     if meta["n_scaling"] > 0:
         n_phys = meta["n_physics_varying"]

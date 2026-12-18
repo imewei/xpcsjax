@@ -41,7 +41,7 @@ from xpcsjax.optimization.nlsq.memory import NLSQStrategy, config_memory_fractio
 from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
 from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
-from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, nonfinite_fit_reason, stamp_cost
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -477,6 +477,16 @@ def run_stratified_ls_route(
                 # Get execution time
                 execution_time = time.time() - start_time
 
+                # The solver's success flag does not see a sum of squares that overflowed under a
+                # bounded loss: check the residuals the result publishes.
+                _residuals_np = np.asarray(final_residuals, dtype=np.float64)
+                _hs_failure = nonfinite_fit_reason(
+                    float(np.sum(_residuals_np**2)),
+                    None if hybrid_loss == "linear" else host_cost(_residuals_np, hybrid_loss),
+                )
+                if _hs_failure is not None:
+                    logger.warning(f"{_hs_failure}; not reporting convergence.")
+
                 # Compute effective DOF for reduced_chi_squared.
                 # In averaged mode, popt has compressed length (e.g. 9),
                 # but the true model DOF is 2*n_phi + n_physical (e.g. 53).
@@ -533,8 +543,12 @@ def run_stratified_ls_route(
                     n_data=n_data,
                     iterations=info.get("nit", 0),
                     execution_time=execution_time,
-                    convergence_status=info.get("convergence_status")
-                    or ("converged" if info.get("success", False) else "failed"),
+                    convergence_status="failed"
+                    if _hs_failure is not None
+                    else (
+                        info.get("convergence_status")
+                        or ("converged" if info.get("success", False) else "failed")
+                    ),
                     convergence_reason=info.get("convergence_reason"),
                     solver_status=info.get("status"),
                     recovery_actions=["hybrid_streaming_optimizer_method"],
@@ -551,6 +565,11 @@ def run_stratified_ls_route(
                     n_data_observed=n_observed,
                 )
                 result.device_info["sigma_basis"] = _stratified_sigma_basis(data, stratified_data)
+                if _hs_failure is not None:
+                    result.nlsq_diagnostics = {
+                        **(result.nlsq_diagnostics or {}),
+                        "failure_reason": _hs_failure,
+                    }
 
                 # A fixed physical parameter's true covariance diagonal is
                 # exactly 0 -- `fit_with_stratified_hybrid_streaming`

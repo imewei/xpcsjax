@@ -857,6 +857,8 @@ def build_hybrid_streaming_result(
         "hybrid_streaming_diagnostics",
         {k: info[k] for k in ("nit", "success") if k in info},
     )
+    if "failure_reason" in info:
+        diagnostics["failure_reason"] = info["failure_reason"]
 
     # ------------------------------------------------------------------
     # SSR + noise-normalized reduced chi^2
