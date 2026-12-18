@@ -508,6 +508,53 @@ def test_weighted_individual_laminar_streaming_reaches_the_reference(monkeypatch
     check_reference("laminar_streaming_individual_weighted", loss, weighted)
 
 
+def _held_shear_weighted_streaming_args() -> dict[str, Any]:
+    """Laminar streaming, ``individual`` mode, one contrast held, shear weights unequal.
+
+    A held slot turns layer 2 off, so the shear weights reach the plain solve, not layer 2.
+    """
+    args = _laminar_streaming_args(True)
+    lower, upper = (b.copy() for b in args["bounds"])
+    lower[0] = upper[0] = 0.31  # the first angle's contrast is held
+    args["bounds"] = (lower, upper)
+    args["anti_degeneracy_config"] = {
+        **args["anti_degeneracy_config"],
+        "per_angle_mode": "individual",
+        "shear_weighting": {"enable": True},
+    }
+    return args
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_held_slot_streaming_applies_the_shear_weights_inside_the_loss(monkeypatch, loss):
+    """``rho(w * r**2)`` (layer 2's objective), not ``w * rho(r**2)`` from nlsq's warm-up weights.
+
+    The reference is SciPy on ``sqrt(w) * (y - model)`` for the rows' angle weights, read off the
+    linear call's config; the real solve must reach its cost, and unweighted solving must not.
+    """
+    args = _held_shear_weighted_streaming_args()
+    captured = _capture_linear_problem(
+        lambda mode: hs.fit_with_stratified_hybrid_streaming(**args, loss=mode), hs
+    )
+    weights = np.asarray(captured["config"].residual_weights, dtype=float)
+    assert weights.max() / weights.min() > 2.0  # unequal, or the cell cannot fail
+    angle = np.asarray(captured["data_source"][0])[:, 0].astype(int)
+    root = np.sqrt(weights[angle])
+    fit = _fit_from_capture(captured, captured["p0"], None)
+    popt, _, info = hs.fit_with_stratified_hybrid_streaming(**args, loss=loss)
+    assert info["solve_applied_loss"] is True
+    free = args["bounds"][0] != args["bounds"][1]
+    weighted = Fit(
+        np.asarray(popt, dtype=float)[free],
+        None,
+        lambda p: root * fit.residual(p),
+        fit.p0,
+        fit.bounds,
+        lambda p: root[:, None] * np.asarray(fit.jac(p)),  # type: ignore[misc]
+    )
+    check_reference("laminar_streaming_held_shear", loss, weighted)
+
+
 # The default 14-parameter two_component problem is degenerate (several near-equal local
 # minima, SciPy and the streaming solver settle in different ones). Holding the velocity and
 # offset parameters leaves five fitted parameters and a problem both solvers solve alike.
