@@ -327,7 +327,8 @@ def data_covariance(
     covariance : np.ndarray
         ``(p, p)`` matrix ``inv(J.T @ J) * cost / (n - n_params_effective)``; all
         NaN (unknown) if the Jacobian or cost is non-finite, no degree of freedom
-        is left, or the Jacobian is rank-deficient.
+        is left, the Jacobian is rank-deficient, the covariance overflows, or a QR or
+        inversion fails (``LinAlgError``).
     unknown_reason : str or None
         Which of these made the matrix unknown; ``None`` if it was computed.
     """
@@ -365,14 +366,20 @@ def data_covariance(
             # A finite residual can still overflow robust_scale (r**2 -> inf, 0 * inf = nan).
             if not np.isfinite(jac).all():
                 return unknown, "non-finite Jacobian or cost"
-        r_factor = np.linalg.qr(np.vstack([r_factor, jac]), mode="r")
+        try:
+            r_factor = np.linalg.qr(np.vstack([r_factor, jac]), mode="r")
+        except np.linalg.LinAlgError as e:
+            return unknown, f"factorization failed: {e}"
     if not np.isfinite(cost):
         return unknown, "non-finite Jacobian or cost"
     if n <= n_params_effective:
         return unknown, "too few rows"
-    if rank_deficient_covariance(r_factor, cost=cost / 2, n_data=n, pair=None) is not None:
-        return unknown, "rank-deficient Jacobian"
-    inverse = np.linalg.inv(r_factor)
+    try:
+        if rank_deficient_covariance(r_factor, cost=cost / 2, n_data=n, pair=None) is not None:
+            return unknown, "rank-deficient Jacobian"
+        inverse = np.linalg.inv(r_factor)
+    except np.linalg.LinAlgError as e:
+        return unknown, f"factorization failed: {e}"
     with np.errstate(over="ignore", invalid="ignore"):
         covariance = inverse @ inverse.T * cost / (n - n_params_effective)
     # A full-rank factor can still have an inverse whose square overflows.
