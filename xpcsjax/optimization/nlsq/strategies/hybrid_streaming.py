@@ -92,12 +92,19 @@ def fit_with_hybrid_streaming_optimizer(
     nlsq_config: Any = None,
     fast_mode: bool = False,
     loss: str = "linear",
+    sigma: np.ndarray | None = None,
+    residual_is_prediction: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets.
 
     A non-linear ``loss`` is applied by wrapping the model (``robust_streaming_model``): the
     solve minimizes ``sum(rho(r**2))`` and the covariance is the one nlsq reports for that loss,
     computed from the raw residual (``whitened.data_covariance``). ``linear`` is unchanged.
+
+    ``residual_is_prediction`` says ``residual_fn`` is a model ``f(x, *p) -> y`` rather than the
+    residual this function otherwise reads it as (it has no effect on a ``jax_residual`` callable);
+    with it the residual is ``(y - f) / sigma`` (``sigma`` ``None``: unweighted). Callers pass it
+    only under a robust loss: ``linear`` keeps reading the callable as a residual.
 
     This method uses NLSQ's four-phase hybrid optimizer to fix three key issues:
     1. Shear-term weak gradients (scale imbalance) - via parameter normalization
@@ -227,9 +234,16 @@ def fit_with_hybrid_streaming_optimizer(
     else:
         # Standard residual function
 
+        sigma_full = None if sigma is None else jnp.asarray(sigma, dtype=y_full.dtype)
+
         def model_fn(ids: Any, *params: float) -> Any:
             rows = jnp.asarray(ids).astype(jnp.result_type(int))
-            return y_full[rows] - residual_fn(x_full[rows], *params)
+            if not residual_is_prediction:
+                return y_full[rows] - residual_fn(x_full[rows], *params)
+            prediction = residual_fn(x_full[rows], *params)
+            if sigma_full is None:
+                return prediction
+            return y_full[rows] - (y_full[rows] - prediction) / sigma_full[rows]
 
     # The solver sees the transformed model; the covariance below uses the raw one.
     solve_fn = robust_streaming_model(model_fn, y_full, loss)
@@ -336,7 +350,6 @@ def fit_with_hybrid_streaming_optimizer(
         pcov, perr, _ph = finalize_covariance(
             None if _raw is None else np.asarray(_raw, dtype=np.float64), len(popt)
         )
-
         # Build info dict with phase diagnostics
         info = {
             "success": result.get("success", False),

@@ -448,6 +448,15 @@ def execute_optimization_with_fallback(
                     )
                 log.info("Using NLSQ AdaptiveHybridStreamingOptimizer for large datasets...")
 
+                # The wrapper's callable is a MODEL f(x, *p) -> y and the tier reads a plain
+                # callable as a residual: under a robust loss say so and hand over sigma, so the
+                # solve minimizes rho(((y - f) / sigma) ** 2) like every other tier. ``linear``
+                # keeps the call as it was.
+                _robust_kw: dict[str, Any] = (
+                    {}
+                    if loss_name == "linear"
+                    else {"sigma": sigma, "residual_is_prediction": True}
+                )
                 popt, pcov, info = fit_with_hybrid_streaming_fn(
                     residual_fn=wrapped_residual_fn,
                     xdata=xdata,
@@ -457,6 +466,7 @@ def execute_optimization_with_fallback(
                     logger=log,
                     nlsq_config=config,
                     loss=loss_name,
+                    **_robust_kw,
                 )
                 recovery_actions = info.get("recovery_actions", [])
                 convergence_status = "converged" if info.get("success", False) else "partial"

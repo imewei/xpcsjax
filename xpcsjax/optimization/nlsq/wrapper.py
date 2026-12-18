@@ -4223,6 +4223,8 @@ class NLSQWrapper(NLSQAdapterBase):
         logger: Any,
         nlsq_config: Any = None,
         loss: str = "linear",
+        sigma: np.ndarray | None = None,
+        residual_is_prediction: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Fit using NLSQ AdaptiveHybridStreamingOptimizer."""
         return fit_with_hybrid_streaming_optimizer(
@@ -4235,6 +4237,8 @@ class NLSQWrapper(NLSQAdapterBase):
             nlsq_config=nlsq_config,
             fast_mode=self.fast_mode,
             loss=loss,
+            sigma=sigma,
+            residual_is_prediction=residual_is_prediction,
         )
 
     def _create_stratified_chunks(
