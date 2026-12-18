@@ -19,9 +19,14 @@ CMA-ES search and polish. Each route runs under ``soft_l1``, ``huber``, ``cauchy
     miss that reference by more than 1e-3, so a route that ignored the loss cannot pass.
 (c) On noise-only data, ``soft_l1`` moves no parameter by more than 3 sigma of the ``linear`` fit.
 
-The laminar and two_component hybrid streaming routes are checked on (a) only: their real fits
-take minutes, so the optimizer is replaced by a recorder (as in ``test_unified_loss_stage2.py``)
-and the captured model is probed. Their reference-cost and noise-only checks are not run here.
+The laminar and two_component hybrid streaming routes get check (a) on the full-size fixtures,
+whose real fits take minutes: the optimizer is replaced by a recorder (as in
+``test_unified_loss_stage2.py``) and the captured model is probed. Check (b) runs the real plain
+streaming solve (laminar ``averaged``, two_component ``constant``) on a small outlier fixture and
+compares its cost with SciPy's, so both routes are held to the same reference as the others. The
+two_component fixture holds nine of the fourteen physics parameters: the full problem has several
+near-equal local minima and SciPy and the streaming solver settle in different ones. Their
+noise-only check is not run here.
 The Stage 1 routes are in ``test_unified_loss_reference.py``; ``test_the_matrices_cover_every_route``
 pins that the two files together name every route.
 
@@ -38,19 +43,24 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import nlsq
 import numpy as np
 import pytest
 from scipy.optimize import least_squares
 
+from tests.optimization import _hybrid_streaming_fixtures as _small
+from tests.optimization import test_fixed_parameters_integration as laminar
 from tests.optimization import test_unified_loss_reference as stage1
 from tests.optimization import test_unified_loss_stage2 as stage2
 from xpcsjax.optimization.nlsq import heterodyne_adapter
 from xpcsjax.optimization.nlsq import parallel_accumulator as pa
 from xpcsjax.optimization.nlsq.heterodyne_memory import NLSQStrategy
+from xpcsjax.optimization.nlsq.heterodyne_stratified_data import build_heterodyne_stratified_data
 from xpcsjax.optimization.nlsq.robust_loss import host_cost
 from xpcsjax.optimization.nlsq.strategies import executors as executors_module
+from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as heterodyne_streaming
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies.executors import StreamingExecutor
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
@@ -356,6 +366,164 @@ def _run_cmaes_polish(monkeypatch, loss, outliers) -> Fit:
     return Fit(np.asarray(result.parameters, dtype=float), sigma, raw, _CMA_START, _CMA_BOUNDS)
 
 
+# --- the two hybrid streaming routes: a real solve on a small outlier fixture ------------------
+#
+# The full-size fixtures take minutes; these are the same drivers on a few dozen rows. The raw
+# residual the references need is the linear route's model, read off a recorder (no solve).
+
+
+def _capture_linear_problem(run: Callable[[str], Any], module: Any) -> dict[str, Any]:
+    """Run ``run("linear")`` against a recorder: the model, rows, start and bounds it would solve."""
+    with pytest.MonkeyPatch.context() as mp:
+        calls = stage2._record(mp, module)
+        run("linear")
+    return calls[-1]
+
+
+def _fit_from_capture(captured: dict[str, Any], popt: Any, pcov: Any) -> Fit:
+    func, (x, y) = captured["func"], captured["data_source"]
+    x, y = jnp.asarray(x), jnp.asarray(y)
+    residual = jax.jit(lambda p: y - jnp.ravel(func(x, *p)))
+    jacobian = jax.jit(jax.jacfwd(residual))
+    bounds = captured["bounds"]
+    return Fit(
+        np.asarray(popt, dtype=float),
+        _sigma(pcov),
+        lambda p: np.asarray(residual(jnp.asarray(p))),
+        np.asarray(captured["p0"], dtype=float),
+        None if bounds is None else (np.asarray(bounds[0]), np.asarray(bounds[1])),
+        lambda p: np.asarray(jacobian(jnp.asarray(p))),
+    )
+
+
+def _laminar_streaming_data(outliers: bool) -> Any:
+    raw = laminar._synthetic_data("laminar_flow", n_t=6, n_phi=4)
+    t1, t2, phi = raw["t1"], raw["t2"], raw["phi"]
+    off_diagonal = ~np.eye(t1.shape[0], dtype=bool)
+    g2 = np.array(raw["g2"], dtype=float)
+    g2 += 1e-3 * np.random.default_rng(5).standard_normal(g2.shape)
+    if outliers:
+        g2.reshape(-1)[::9] += 1.5  # beyond f_scale = 1 on 12 of 120 rows
+    data = _small._FakeStratifiedData(
+        np.concatenate([np.full(int(off_diagonal.sum()), p) for p in phi]),
+        np.tile(t1[off_diagonal], len(phi)),
+        np.tile(t2[off_diagonal], len(phi)),
+        np.concatenate([g[off_diagonal] for g in g2]),
+    )
+    data.q, data.L, data.dt = laminar.Q, laminar.L, laminar.DT
+    return data
+
+
+def _laminar_streaming_args(outliers: bool) -> dict[str, Any]:
+    truth = np.array(list(laminar.TRUE_PHYSICAL_LAMINAR.values()))
+    start_physical = np.where(truth == 0.0, 0.0, truth * 1.03)
+    lower = np.array([1.0, -2.0, 0.0, 0.0, -1.0, -1.0, -90.0])
+    upper = np.array([1e5, 2.0, 1000.0, 1.0, 1.0, 1.0, 90.0])
+    return {
+        "stratified_data": _laminar_streaming_data(outliers),
+        "per_angle_scaling": True,
+        "physical_param_names": _small._PHYSICAL_NAMES,
+        "initial_params": np.concatenate([np.full(4, 0.31), np.full(4, 0.81), start_physical]),
+        "bounds": (
+            np.concatenate([np.zeros(4), np.full(4, 0.5), lower]),
+            np.concatenate([np.ones(4), np.full(4, 1.5), upper]),
+        ),
+        "logger": _LOG,
+        "hybrid_config": {"verbose": 0},
+        "anti_degeneracy_config": {
+            "per_angle_mode": "averaged",
+            "hierarchical": {"enable": False},
+            "regularization": {"enable": False},
+            "gradient_monitoring": {"enable": False},
+        },
+    }
+
+
+def _run_laminar_streaming_real(monkeypatch, loss, outliers) -> Fit:
+    args = _laminar_streaming_args(outliers)
+    captured = _capture_linear_problem(
+        lambda mode: hs.fit_with_stratified_hybrid_streaming(**args, loss=mode), hs
+    )
+    popt, pcov, info = hs.fit_with_stratified_hybrid_streaming(**args, loss=loss)
+    assert info["solve_applied_loss"] is True
+    popt = np.asarray(popt, dtype=float)
+    # The result carries the per-angle layout; the averaged solve optimized [contrast, offset, *physics].
+    np.testing.assert_array_equal(popt[:4], popt[0])
+    np.testing.assert_array_equal(popt[4:8], popt[4])
+    return _fit_from_capture(captured, np.concatenate([popt[:1], popt[4:5], popt[8:]]), None)
+
+
+# The default 14-parameter two_component problem is degenerate (several near-equal local
+# minima, SciPy and the streaming solver settle in different ones). Holding the velocity and
+# offset parameters leaves five fitted parameters and a problem both solvers solve alike.
+_TWO_COMPONENT_FIXED = (
+    "D_offset_ref", "D_offset_sample", "v0", "v_beta", "v_offset", "f1", "f2", "f3", "phi0_het",
+)  # fmt: skip
+
+
+def _two_component_problem(n_phi: int, n_t: int) -> tuple[Any, np.ndarray, np.ndarray]:
+    from tests._instrument import template_config
+    from xpcsjax.config import ConfigManager
+    from xpcsjax.core.heterodyne_jax_backend import compute_c2_heterodyne
+    from xpcsjax.core.heterodyne_model_stateful import HeterodyneModel
+
+    config = template_config("two_component")
+    defaults = HeterodyneModel.from_config(ConfigManager(config_override=config).config)
+    names = config["initial_parameters"]["parameter_names"]
+    full = defaults.param_manager.get_full_values()
+    config["initial_parameters"]["fixed_parameters"] = {
+        name: float(full[names.index(name)]) for name in _TWO_COMPONENT_FIXED
+    }
+    model = HeterodyneModel.from_config(ConfigManager(config_override=config).config)
+    model.sync_time_axis(np.arange(1, n_t + 1, dtype=np.float64) * model.dt)
+    phi = np.linspace(-5.0, 5.0, n_phi).astype(np.float64)
+    values = jnp.asarray(model.param_manager.get_full_values(), dtype=jnp.float64)
+    contrast, offset = model.scaling.get_for_angle(0)
+    c2 = np.stack(
+        [
+            np.asarray(
+                compute_c2_heterodyne(
+                    values, model.t, model.q, model.dt, float(p), contrast, offset
+                )
+            )
+            for p in phi
+        ]
+    )
+    return model, c2, phi
+
+
+def _two_component_streaming_args(outliers: bool) -> dict[str, Any]:
+    model, c2, phi = _two_component_problem(n_phi=2, n_t=8)
+    c2 = c2 + np.random.default_rng(20261201).normal(0.0, 1e-3, size=c2.shape)
+    if outliers:  # 4 of the 84 fitted pixels, beyond f_scale = 1
+        t1, t2 = np.meshgrid(np.arange(8), np.arange(8), indexing="ij")
+        fitted = np.argwhere((t1 != t2) & (t1 > 0) & (t2 > 0))
+        for k, (i, j) in enumerate(fitted[::11][:4]):
+            c2[k % 2, i, j] += 3.0
+    strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
+    lower, upper = model.param_manager.get_bounds()
+    start = np.asarray(model.param_manager.get_initial_values(), dtype=np.float64)
+    return {
+        "stratified_data": strat,
+        "model": model,
+        "physical_param_names": list(model.param_manager.varying_names),
+        "initial_params": start * np.where(np.arange(start.size) % 2 == 0, 1.03, 0.97),
+        "bounds": (np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
+        "hybrid_config": {"verbose": 0, "chunk_size": 64},
+        "anti_degeneracy_config": {"per_angle_mode": "constant"},
+    }
+
+
+def _run_two_component_streaming_real(monkeypatch, loss, outliers) -> Fit:
+    args = _two_component_streaming_args(outliers)
+    solve = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne
+    captured = _capture_linear_problem(lambda mode: solve(**args, loss=mode), heterodyne_streaming)
+    popt, pcov, info = solve(**args, loss=loss)
+    assert info["solve_applied_loss"] is True
+    assert len(popt) == len(captured["p0"])
+    return _fit_from_capture(captured, popt, pcov)
+
+
 # --- the two hybrid streaming routes whose real fits take minutes (check (a) only) -------------
 
 
@@ -386,6 +554,10 @@ def _assert_capture(lin: dict[str, Any], rob: dict[str, Any], loss: str) -> None
 
 # --- the matrix --------------------------------------------------------------------------------
 
+REAL_SOLVE_ROUTES: dict[str, Callable[..., Fit]] = {
+    "laminar_streaming": _run_laminar_streaming_real,
+    "two_component_streaming": _run_two_component_streaming_real,
+}
 ROUTES: dict[str, Callable[..., Fit]] = {
     "out_of_core": _run_out_of_core,
     "streaming_basic": _run_streaming_basic,
@@ -446,7 +618,11 @@ def test_matrix_subset(monkeypatch):
 @pytest.mark.parametrize("route", [_gated(r) for r in [*ROUTES, *CAPTURE_ROUTES]])
 def test_route_loss_matrix(monkeypatch, route, loss):
     if route in CAPTURE_ROUTES:
-        CAPTURE_ROUTES[route](monkeypatch, loss)  # check (a) only, see the module docstring
+        # Check (a), see the module docstring. Its patches (a fake optimizer) must not outlive it:
+        # the real solve below needs the real optimizer.
+        with pytest.MonkeyPatch.context() as capture_patch:
+            CAPTURE_ROUTES[route](capture_patch, loss)
+        check_reference(route, loss, REAL_SOLVE_ROUTES[route](monkeypatch, loss, True))
     else:
         check_reference(route, loss, ROUTES[route](monkeypatch, loss, True))
 
@@ -475,6 +651,7 @@ def test_the_matrices_cover_every_route():
     }
     assert stage1_routes <= set(stage1.ALL_ROUTES)
     assert not set(ROUTES) & set(CAPTURE_ROUTES)
+    assert set(REAL_SOLVE_ROUTES) == set(CAPTURE_ROUTES)  # each also has a real-solve reference
     assert set(ROUTES) | set(CAPTURE_ROUTES) == {
         "out_of_core",
         "streaming_basic",
