@@ -1282,7 +1282,16 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"), l2_observed)
     # The solver's success flag does not see a sum of squares that overflowed under a bounded loss
     # (``linear`` keeps main's behaviour: no such check).
-    _failure = None if loss == "linear" else nonfinite_fit_reason(info["ssr"], info.get("cost"))
+    _failure = (
+        None
+        if loss == "linear"
+        else nonfinite_fit_reason(info["ssr"], info.get("cost"))
+        or (
+            "no observations: every row is masked"
+            if info["n_data_points"] == 0  # every residual is zero: a zero SSR is not a fit
+            else None
+        )
+    )
     if _failure is not None:
         logger.warning("%s; not reporting convergence.", _failure)
         info["success"] = False

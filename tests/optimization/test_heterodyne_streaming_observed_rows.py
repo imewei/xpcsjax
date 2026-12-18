@@ -131,3 +131,14 @@ def test_robust_plain_solve_counts_the_rows_it_solved(
     # the fixture's business (its f0/f2 pair can be collinear at a short solve), not asserted here.
     assert np.isfinite(result.reduced_chi_squared)
     assert result.quality_flag != "unknown"
+
+
+def test_robust_layer2_with_no_observed_row_is_not_a_converged_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every sigma below the floor: layer 2 zeroes every residual, so the zero SSR is no fit."""
+    info, _, result, *_ = _fit("soft_l1", monkeypatch, mode="individual", uniform_sigma=1e-11)
+    assert info["n_data_points"] == 0
+    assert info["success"] is False
+    assert "no observations" in info["failure_reason"]
+    assert result.convergence_status != "converged"
