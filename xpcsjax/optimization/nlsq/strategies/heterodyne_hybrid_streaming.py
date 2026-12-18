@@ -30,6 +30,7 @@ from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance, hessian_covariance
 from xpcsjax.optimization.nlsq.data_prep import (
     observed_equal_sigma_rows,
+    observed_sigma_mask,
     sigma_in_sorted_phi_order,
 )
 from xpcsjax.optimization.nlsq.gradient_monitor import (
@@ -636,6 +637,10 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         held_contrast=float(_cb[0]) if _hold_c else None,
         held_offset=float(_ob[0]) if _hold_o else None,
     )
+    if loss != "linear" and meta["sigma"] is not None:
+        # The robust objective and covariance zero a row whose sigma is at or below SIGMA_FLOOR
+        # (``sigma_weighted_residuals``): it is not an observation. ``linear`` keeps its count.
+        meta["n_contributing_points"] = int(np.count_nonzero(observed_sigma_mask(meta["sigma"])))
     # Slots of the optimized scaling head that are held (empty head in constant mode), and the
     # value each one holds: the bound itself, never a mean of copies or a caller's start.
     _n_phi_head = meta["n_phi"]
