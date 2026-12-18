@@ -544,3 +544,19 @@ def test_every_hand_built_wrapper_config_passes_the_refinement_loss() -> None:
     assert len(sites) >= 3
     missing = [n.lineno for n in sites if "refinement_loss" not in {k.arg for k in n.keywords}]
     assert not missing, f"CMAESWrapperConfig literals without refinement_loss= at lines {missing}"
+
+
+def test_loss_fields_do_not_shift_the_positional_order_of_the_other_fields() -> None:
+    import dataclasses
+
+    names = [f.name for f in dataclasses.fields(CMAESWrapperConfig)]
+    # Field order on main (c99a24b) minus refinement_loss, which sat between them.
+    on_main = [
+        "preset", "max_generations", "popsize", "seed", "sigma", "sigma_warmstart", "tol_fun",
+        "tol_x", "restart_strategy", "max_restarts", "population_batch_size", "data_chunk_size",
+        "auto_memory", "memory_limit_gb", "refine_with_nlsq", "refinement_workflow",
+        "refinement_ftol", "refinement_xtol", "refinement_gtol", "refinement_max_nfev",
+        "normalize", "normalization_epsilon",
+    ]  # fmt: skip
+    assert names == [*on_main, "refinement_loss", "loss"]
+    assert names.index("normalize") == 20 and names.index("normalization_epsilon") == 21
