@@ -637,10 +637,6 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         held_contrast=float(_cb[0]) if _hold_c else None,
         held_offset=float(_ob[0]) if _hold_o else None,
     )
-    if loss != "linear" and meta["sigma"] is not None:
-        # The robust objective and covariance zero a row whose sigma is at or below SIGMA_FLOOR
-        # (``sigma_weighted_residuals``): it is not an observation. ``linear`` keeps its count.
-        meta["n_contributing_points"] = int(np.count_nonzero(observed_sigma_mask(meta["sigma"])))
     # Slots of the optimized scaling head that are held (empty head in constant mode), and the
     # value each one holds: the bound itself, never a mean of copies or a caller's start.
     _n_phi_head = meta["n_phi"]
@@ -915,6 +911,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     else:
         bounds_arg = None
 
+    # Rows the robust layer-2 objective uses (None: every route that is not robust layer 2).
+    l2_observed: np.ndarray | None = None
+
     # Held head slots leave the solver vector and come back at its boundary.
     vec_free = np.ones(len(p0_arr), dtype=bool)
     vec_free[: len(_head_held)] = ~_head_held
@@ -1036,6 +1035,11 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         # with max(..., 1), as laminar does.
         # Zero-weight pixels are not observations: use the contributing-row count.
         n_hier_data = int(meta.get("n_contributing_points", len(y_data)))
+        if loss != "linear" and meta["sigma"] is not None:
+            # The robust objective (``sigma_weighted_residuals``) zeroes a row whose sigma is at or
+            # below SIGMA_FLOOR: one mask for the count and the covariance.
+            l2_observed = observed_sigma_mask(meta["sigma"])
+            n_hier_data = int(np.count_nonzero(l2_observed))
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
         covariance_is_placeholder = False
         pcov_checked: np.ndarray | None
@@ -1245,7 +1249,11 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     info["held_scaling_slots"] = _head_held
 
     # Thread data-point count for reduced-chi dof (Finding 3)
-    info["n_data_points"] = meta.get("n_contributing_points", meta["n_data_points"])
+    info["n_data_points"] = (
+        meta.get("n_contributing_points", meta["n_data_points"])
+        if l2_observed is None
+        else int(np.count_nonzero(l2_observed))
+    )
     info["n_data_rows"] = meta["n_data_points"]  # masked rows included
     if (
         info["n_data_points"] <= n_params_effective
