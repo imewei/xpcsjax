@@ -22,8 +22,8 @@ the rendered documentation.
   - Under a non-linear loss, candidates and keep-better gates (layer 2/3 candidates, multistart
     starts, multistart escapes against the plain fit, fallback tiers) are ranked by the
     configured-loss cost over the data rows. A non-finite or incomplete candidate is ineligible
-    and ranks last. `chi_squared` stays the plain sum of squares. CMA-ES escapes still compare
-    the plain sum of squares (see below).
+    and ranks last. `chi_squared` stays the plain sum of squares. CMA-ES escapes
+    rank by the cost too (see the next entry).
   - Direct callers of the stratified least-squares solvers that pass no `loss` now get `soft_l1`.
   - A plain-dict config's `loss` is now honoured by the stratified least-squares route (it was
     resolved to `soft_l1`, so `loss: linear` no longer matched the previous fits for dict callers).
@@ -55,12 +55,11 @@ the rendered documentation.
     is `failed` only when both fits are ineligible. With
     the `two_component` STREAMING tier requested but the streaming backend unavailable, the fit
     ran with the configured loss and is now ranked by it.
-  - Still plain least squares, whatever the configured loss (loss-aware in a follow-up):
-    the `two_component` STREAMING tier (which now logs a warning), out-of-core,
-    hybrid streaming and CMA-ES. In a multistart, a start fitted by one of the first three
-    carries no configured-loss cost: it ranks below every start that does, and when no start
-    has one the winner is chosen by chi-squared with a warning. The keep-better of a
-    `two_component` multistart escape against its warm start or default fit also compares
+  - The solvers that cannot take `loss=` from nlsq are loss-aware too (see the next entry):
+    out-of-core, hybrid streaming, the `two_component` STREAMING tier and CMA-ES. A multistart
+    start that carries no configured-loss cost still ranks below every start that does, and
+    when no start has one the winner is chosen by chi-squared with a warning. The keep-better
+    of a `two_component` multistart escape against its warm start or default fit also compares
     chi-squared when either side carries no cost. When every start fails under a non-linear
     loss, a start that dropped chunks never displaces a complete start with a finite
     configured-loss cost (a complete start with an infinite cost, e.g. one that raised, can
@@ -79,10 +78,9 @@ the rendered documentation.
   - Under a non-linear loss, of two `two_component` fallback attempts in the same tier the one
     with the lower configured-loss cost is kept (a tie keeps the later one); `linear` still keeps
     the last attempt.
-  - Under a non-linear loss, a `two_component` fallback fit from the STREAMING tier (plain least
-    squares) ranks below every fallback fit that minimized the configured loss, across tiers and
-    among retries (STREAMING fits order among themselves by reduced chi-squared); `linear` keeps
-    the reduced chi-squared order.
+  - Under a non-linear loss, `two_component` fallback fits rank by the configured-loss cost across
+    tiers and among retries, the STREAMING tier included (it minimizes the configured loss now);
+    `linear` keeps the reduced chi-squared order.
   - Under a non-linear loss, when a `two_component` fallback tier stops on its evaluation budget,
     a strictly better poor fit from an earlier tier is returned instead (with its own status); the
     cascade still stops there. `linear` returns the budget stop as before.
@@ -96,6 +94,42 @@ the rendered documentation.
     blocked robust computation would otherwise have used different row sets for cost and
     curvature; the previous full-matrix product failed on the mismatch with a numpy error.
     `linear` is unchanged.
+
+- **The configured loss now also reaches the solvers that cannot take `loss=` from nlsq (Stage 2):
+  out-of-core, the streaming routes, streaming layer 2 and the CMA-ES search and polish.** Under
+  a non-linear loss fitted values and uncertainties change on these routes (the default is
+  `soft_l1`); `loss: linear` keeps the previous fits. `chi_squared` and `reduced_chi_squared`
+  stay the plain sum of squares everywhere.
+  - Out-of-core: each chunk's residual and Jacobian are reweighted the way nlsq does, steps are
+    accepted and the fit stops on the cost, and the covariance is the reweighted Gauss-Newton one.
+    Under a non-linear loss `info` carries `cost` and `loss`. On a synthetic fixture with strong
+    outliers, `huber`, `cauchy` and `arctan` can stop with `line_search_stalled` (reported as a
+    failure, not as converged) from starts about 1% off the optimum; `soft_l1` and `linear` did not.
+  - Streaming (homodyne hybrid streaming and its fallback, `two_component` hybrid streaming,
+    `StreamingExecutor`, the fallback chain's STREAMING tier): nlsq's optimizer minimizes the
+    sum of squares of `target - func`, so the model handed to it is `y - g(y - model)` with
+    `g(r)**2 == rho(r**2)`; the target stays the data. nlsq's residual weighting stays
+    warm-up only. Covariances come from a chunked reweighted Gauss-Newton product on the raw
+    residual, never from the optimizer's transformed Jacobian; where that is unknown the covariance
+    is NaN with `covariance_is_placeholder=True`. The `two_component` STREAMING tier no longer
+    warns that it ignores a robust loss.
+  - Streaming layer 2 minimizes `sum(rho(w * r**2))` (laminar: `w` the shear weight; `two_component`:
+    `w = 1`) plus the penalty on the cost, and its start/end guard compares costs. Under a
+    non-linear loss its covariance is the data-only reweighted Gauss-Newton one (the penalty is no
+    longer part of it); `linear` keeps the Hessian covariance.
+  - CMA-ES: the search runs on the transformed residual. The warm start always follows `loss`.
+    `refinement_loss` now defaults to unset (`None`), which makes the polish follow `loss`; an
+    explicit value applies to the polish only and logs one warning per CMA-ES wrapper when it differs from
+    `loss`. The three templates that set `refinement_loss: "linear"` no longer do. An unknown
+    `refinement_loss` now raises `ValueError` when the configuration is parsed (it used to pass
+    through). The polish-skip comparison, the warm-start/search keep-better and the multi-seed
+    keep-best compare the cost, so a kept candidate can have a higher `chi_squared` than the one
+    it beat. `CMAESResult` gains a `cost` field and `CMAESWrapper.fit` a `warmstart_cost`
+    argument; log messages of those comparisons say "cost" (also under `linear`).
+  - New route by loss matrix (`tests/optimization/test_unified_loss_matrix.py`) for the Stage 2
+    routes: the configured loss reached the solve (checked on the transformed objective), the cost
+    is within 1e-3 of `scipy.optimize.least_squares` with the same loss, and `soft_l1` stays within
+    noise of `linear` on noise-only data. Its full matrix is a `HEAVY_NODES` node.
 
 ### Fixed
 
