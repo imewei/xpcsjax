@@ -506,7 +506,7 @@ def fit_with_out_of_core_accumulation(
         log.info("No per-point sigma available - using unit weighting for OOC")
 
     def _accumulate_at(params: Any) -> tuple[Any, Any, float, int, float, float, Any]:
-        """Accumulate (J^T J, J^T r, cost, count, ssr, sum(f_scaled**2), metric) at ``params``.
+        """Accumulate (J^T J, J^T r, cost, count, ssr, stationary_sq, metric) at ``params``.
 
         Single source of truth for the per-chunk accumulate+reduce step, used
         both inside the L-M loop and to refresh the accumulators at whatever
@@ -515,9 +515,10 @@ def fit_with_out_of_core_accumulation(
 
         ``cost`` is ``sum(rho)`` under a robust ``loss`` (the plain sum of squares under
         ``linear``, where all three scalars are one value). ``J^T J`` and ``J^T r`` are the
-        loss-scaled normal equations, whose stationarity norm is ``sqrt(sum(f_scaled**2))``;
-        ``ssr`` is the plain sum of squares that ``chi_squared`` reports. ``metric`` (robust loss
-        only, else ``None``) is the per-parameter damping metric of ``chunk_normal_equations``.
+        loss-scaled normal equations; ``ssr`` is the plain sum of squares that ``chi_squared``
+        reports. ``metric`` (robust loss only, else ``None``) is the per-parameter damping metric
+        of ``chunk_normal_equations``; the stationarity test bounds the gradient scaled by
+        ``sqrt(metric)`` (by ``sqrt(diag(J^T J))`` under ``linear``) with ``sqrt(stationary_sq)``.
         """
         if ooc_pool is not None:
             chunk_results = ooc_pool.compute_accumulators(np.asarray(params))
@@ -564,18 +565,18 @@ def fit_with_out_of_core_accumulation(
         else:
             jtj_np, jtr_np, chi2_total, _ = accumulate_chunks_sequential(chunk_results)
         metric = None
-        if isinstance(chi2_total, np.ndarray):  # [cost, sum(f_scaled**2), ssr, *metric]
-            cost_total, scaled_sq, ssr_total = (float(v) for v in chi2_total[:3])
+        if isinstance(chi2_total, np.ndarray):  # [cost, stationary_sq, ssr, *metric]
+            cost_total, stationary_sq, ssr_total = (float(v) for v in chi2_total[:3])
             metric = jnp.asarray(chi2_total[3:])
         else:
-            cost_total = scaled_sq = ssr_total = float(chi2_total)
+            cost_total = stationary_sq = ssr_total = float(chi2_total)
         return (
             jnp.asarray(jtj_np),
             jnp.asarray(jtr_np),
             cost_total,
             acc_count,
             ssr_total,
-            scaled_sq,
+            stationary_sq,
             metric,
         )
 
@@ -671,9 +672,9 @@ def fit_with_out_of_core_accumulation(
             _iter_start = time.perf_counter()
 
             # total_chi2 is the cost the loss defines (the plain sum of squares under "linear"):
-            # it drives acceptance and the ftol ratio. scaled_sq is the norm of the residual the
-            # scaled J^T r belongs to, for the stationarity test.
-            total_JtJ, total_Jtr, total_chi2, count, _ssr, scaled_sq, metric = _accumulate_at(
+            # it drives acceptance and the ftol ratio. stationary_sq bounds the gradient for the
+            # stationarity test (Cauchy-Schwarz, see chunk_normal_equations).
+            total_JtJ, total_Jtr, total_chi2, count, _ssr, stationary_sq, metric = _accumulate_at(
                 params_curr
             )
 
@@ -733,14 +734,12 @@ def fit_with_out_of_core_accumulation(
             # unit-diagonal coordinates: a cutoff on the raw matrix drops D0.
             col_scale = jnp.sqrt(jnp.diag(active_JtJ))
             col_scale = jnp.where(col_scale > 0, col_scale, 1.0)
-            # The stationarity test pairs the scaled J^T r with the scaled diagonal.
-            stationary_gradient = gradient / col_scale
             if loss != "linear":
                 # A robust loss floors a large residual's curvature to eps, so where most rows
                 # are floored the scaled diagonal collapses and even the most damped step is huge.
                 # Scale and damp in the metric of damping_weights instead (rho' on floored rows):
                 # the model stays the scaled J^T J, the damping is a trust region that does not
-                # collapse with it.
+                # collapse with it. The stationarity test reads the gradient in the same metric.
                 active_metric = metric if free_idx is None else metric[jnp.asarray(free_idx)]
                 col_scale = jnp.sqrt(active_metric)
                 col_scale = jnp.where(col_scale > 0, col_scale, 1.0)
@@ -866,8 +865,8 @@ def fit_with_out_of_core_accumulation(
             if _early_result is not None:
                 break
             if not step_accepted and float(
-                jnp.max(jnp.abs(stationary_gradient))
-            ) <= _STATIONARY_COSINE * float(jnp.sqrt(scaled_sq)):
+                jnp.max(jnp.abs(unit_gradient))
+            ) <= _STATIONARY_COSINE * float(jnp.sqrt(stationary_sq)):
                 # No step lowers chi2 because there is nothing left to lower.
                 rel_change, cost_change = 0.0, 0.0
                 break

@@ -194,15 +194,15 @@ def test_per_chunk_scaling_uses_the_configured_loss(problem, loss):
     plain_accumulate, _ = problem.kernels("linear")
     edges = [0, 90, 200, g2.size]  # three uneven chunks
     jtj = jtr = 0.0
-    cost = scaled_sq = ssr = 0.0
+    cost = stationary_sq = ssr = 0.0
     metric = 0.0
     cost_only = 0.0
     for lo, hi in zip(edges[:-1], edges[1:], strict=True):
         args = (phi[lo:hi], t1[lo:hi], t2[lo:hi], g2[lo:hi], sigma[lo:hi])
         a, b, c = accumulate(p, *args)
         jtj, jtr = jtj + np.asarray(a), jtr + np.asarray(b)
-        cost, scaled_sq, ssr = (
-            x + float(y) for x, y in zip((cost, scaled_sq, ssr), c[:3], strict=True)
+        cost, stationary_sq, ssr = (
+            x + float(y) for x, y in zip((cost, stationary_sq, ssr), c[:3], strict=True)
         )
         metric = metric + np.asarray(c[3:])
         cost_only += float(chi2(p, *args))
@@ -216,13 +216,17 @@ def test_per_chunk_scaling_uses_the_configured_loss(problem, loss):
     # Sums over 300 rows of values near 1e3: summation order differs from numpy's at ~1e-11.
     np.testing.assert_allclose(cost, ref_cost, rtol=1e-9)
     np.testing.assert_allclose(cost_only, ref_cost, rtol=1e-9)
-    np.testing.assert_allclose(scaled_sq, np.sum(f_s * f_s), rtol=1e-9)
     np.testing.assert_allclose(ssr, np.sum(f * f), rtol=1e-9)
     # The damping metric: rho' + 2 rho'' z per row, rho' where robust_scale floors that to eps.
     _, rho1, rho2 = _rho(loss, f * f)
     curvature = rho1 + 2.0 * rho2 * f * f
-    weights = np.where(curvature < np.finfo(float).eps, rho1, curvature)
+    floored = curvature < np.finfo(float).eps
+    weights = np.where(floored, rho1, curvature)
     np.testing.assert_allclose(metric, weights @ (J * J), rtol=1e-9)
+    # Its stationarity partner sum((rho' f)**2 / w): sum(f_scaled**2) on the unfloored rows.
+    np.testing.assert_allclose(stationary_sq, np.sum((rho1 * f) ** 2 / weights), rtol=1e-9)
+    if not floored.any():
+        np.testing.assert_allclose(stationary_sq, np.sum(f_s * f_s), rtol=1e-9)
     # Not vacuous: the plain kernel gives different normal equations on the same rows.
     plain_jtj = sum(
         np.asarray(plain_accumulate(p, *(x[lo:hi] for x in (phi, t1, t2, g2, sigma)))[0])

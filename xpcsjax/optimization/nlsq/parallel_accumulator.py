@@ -103,7 +103,7 @@ def accumulate_chunks_sequential(
     """
     total_JtJ: np.ndarray | None = None
     total_Jtr: np.ndarray | None = None
-    # A float, or the array [cost, sum(f_scaled**2), ssr, *metric] of a robust loss (summed per item).
+    # A float, or the array [cost, stationary_sq, ssr, *metric] of a robust loss (summed per item).
     total_chi2: float | np.ndarray = 0.0
     count = 0
 
@@ -195,22 +195,34 @@ def chunk_normal_equations(r: Any, J: Any, loss: str) -> tuple[Any, Any, Any]:
     """``(JtJ, Jtr, chi2)`` of one chunk's residual ``r`` and Jacobian ``J`` (traceable).
 
     The per-chunk rule of ``create_ooc_kernels``' accumulator; ``loss`` is a Python string.
-    Under a non-linear loss ``chi2`` is ``[cost, sum(f_scaled**2), ssr, *metric]``, ``metric``
-    being the damping metric ``sum_i w_i J_ik**2`` (``robust_loss.damping_weights``).
+    Under a non-linear loss ``chi2`` is ``[cost, stationary_sq, ssr, *metric]``: ``metric`` is
+    the damping metric ``sum_i w_i J_ik**2`` (``w`` = ``robust_loss.damping_weights``) and
+    ``stationary_sq = sum_i (rho'_i r_i)**2 / w_i``, its Cauchy-Schwarz partner for the
+    gradient ``J^T (rho' r)``: ``|g_k| <= sqrt(metric_k * stationary_sq)``. (``sum(f_scaled**2)``
+    is not: a row whose curvature ``robust_scale`` floors to eps inflates it by ``1/eps``.)
     """
     import jax.numpy as jnp
 
-    from xpcsjax.optimization.nlsq.robust_loss import damping_weights, robust_scale
+    from xpcsjax.optimization.nlsq.robust_loss import (
+        _rho_derivatives,
+        damping_weights,
+        robust_scale,
+    )
 
     if loss == "linear":
         return J.T @ J, J.T @ r, jnp.sum(r**2)
     # Masked rows (r == 0, J row == 0) scale by 1 and add nothing to cost, JtJ or the metric.
     r_s, J_s, cost = robust_scale(r, J, loss)
-    metric = damping_weights(r, loss) @ (J * J)
+    w = damping_weights(r, loss)
+    metric = w @ (J * J)
+    # A row with w == 0 (rho' underflowed) has rho' r == 0: it adds nothing.
+    first = _rho_derivatives(loss, r * r)[0] * r
+    positive = w > 0
+    stationary_sq = jnp.sum(jnp.where(positive, first**2 / jnp.where(positive, w, 1.0), 0.0))
     return (
         J_s.T @ J_s,
         J_s.T @ r_s,
-        jnp.concatenate([jnp.stack([cost, jnp.sum(r_s**2), jnp.sum(r**2)]), metric]),
+        jnp.concatenate([jnp.stack([cost, stationary_sq, jnp.sum(r**2)]), metric]),
     )
 
 
@@ -256,10 +268,10 @@ def create_ooc_kernels(
     -------
     compute_chunk_accumulators : callable
         JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> (JtJ, Jtr, chi2)``. Under a
-        non-linear ``loss`` the third item is the array ``[cost, sum(f_scaled**2), ssr, *metric]``:
-        the cost drives step acceptance, ``sum(f_scaled**2)`` is the norm consistent with the
-        scaled ``Jtr`` (stationarity test), ``ssr`` is the plain sum of squares and ``metric``
-        (one entry per parameter) scales and damps the step (``chunk_normal_equations``).
+        non-linear ``loss`` the third item is the array ``[cost, stationary_sq, ssr, *metric]``:
+        the cost drives step acceptance, ``ssr`` is the plain sum of squares, ``metric`` (one
+        entry per parameter) scales and damps the step and, with ``stationary_sq``, bounds the
+        gradient for the stationarity test (``chunk_normal_equations``).
     compute_chunk_chi2 : callable
         JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> chi2`` (the cost under a robust loss).
     """
@@ -481,7 +493,7 @@ def _ooc_compute_chunk(
         jnp.asarray(sigma_c) if isinstance(sigma_c, np.ndarray) else sigma_c,
     )
     chi2_np = np.asarray(chi2)
-    # A robust loss returns [cost, sum(f_scaled**2), ssr, *metric]; plain least squares one float.
+    # A robust loss returns [cost, stationary_sq, ssr, *metric]; plain least squares one float.
     return np.asarray(JtJ), np.asarray(Jtr), chi2_np if chi2_np.ndim else float(chi2_np)
 
 
