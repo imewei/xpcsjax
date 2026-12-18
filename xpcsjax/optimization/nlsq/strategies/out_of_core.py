@@ -505,8 +505,8 @@ def fit_with_out_of_core_accumulation(
     if sigma_flat is None:
         log.info("No per-point sigma available - using unit weighting for OOC")
 
-    def _accumulate_at(params: Any) -> tuple[Any, Any, float, int, float, float]:
-        """Accumulate (J^T J, J^T r, cost, count, ssr, sum(f_scaled**2)) at ``params``.
+    def _accumulate_at(params: Any) -> tuple[Any, Any, float, int, float, float, Any]:
+        """Accumulate (J^T J, J^T r, cost, count, ssr, sum(f_scaled**2), metric) at ``params``.
 
         Single source of truth for the per-chunk accumulate+reduce step, used
         both inside the L-M loop and to refresh the accumulators at whatever
@@ -516,7 +516,8 @@ def fit_with_out_of_core_accumulation(
         ``cost`` is ``sum(rho)`` under a robust ``loss`` (the plain sum of squares under
         ``linear``, where all three scalars are one value). ``J^T J`` and ``J^T r`` are the
         loss-scaled normal equations, whose stationarity norm is ``sqrt(sum(f_scaled**2))``;
-        ``ssr`` is the plain sum of squares that ``chi_squared`` reports.
+        ``ssr`` is the plain sum of squares that ``chi_squared`` reports. ``metric`` (robust loss
+        only, else ``None``) is the per-parameter damping metric of ``chunk_normal_equations``.
         """
         if ooc_pool is not None:
             chunk_results = ooc_pool.compute_accumulators(np.asarray(params))
@@ -546,15 +547,26 @@ def fit_with_out_of_core_accumulation(
 
         acc_n_chunks = len(chunk_results)
         if acc_n_chunks == 0:
-            return jnp.zeros((n_params, n_params)), jnp.zeros(n_params), 0.0, acc_count, 0.0, 0.0
+            empty_metric = None if loss == "linear" else jnp.zeros(n_params)
+            return (
+                jnp.zeros((n_params, n_params)),
+                jnp.zeros(n_params),
+                0.0,
+                acc_count,
+                0.0,
+                0.0,
+                empty_metric,
+            )
         if should_use_parallel_accumulation(acc_n_chunks):
             jtj_np, jtr_np, chi2_total, _ = accumulate_chunks_parallel(
                 chunk_results, n_workers=max(1, min(4, acc_n_chunks // 4))
             )
         else:
             jtj_np, jtr_np, chi2_total, _ = accumulate_chunks_sequential(chunk_results)
-        if isinstance(chi2_total, np.ndarray):  # robust loss: [cost, sum(f_scaled**2), ssr]
-            cost_total, scaled_sq, ssr_total = (float(v) for v in chi2_total)
+        metric = None
+        if isinstance(chi2_total, np.ndarray):  # [cost, sum(f_scaled**2), ssr, *metric]
+            cost_total, scaled_sq, ssr_total = (float(v) for v in chi2_total[:3])
+            metric = jnp.asarray(chi2_total[3:])
         else:
             cost_total = scaled_sq = ssr_total = float(chi2_total)
         return (
@@ -564,6 +576,7 @@ def fit_with_out_of_core_accumulation(
             acc_count,
             ssr_total,
             scaled_sq,
+            metric,
         )
 
     def _loss_info(cost: float) -> dict[str, Any]:
@@ -639,7 +652,7 @@ def fit_with_out_of_core_accumulation(
     # inside the try (before the finally's ooc_pool.shutdown()) so the
     # post-loop covariance build never calls back into an already-shut-down
     # pool.
-    _final_accum: tuple[Any, Any, float, int, float, float] | None = None
+    _final_accum: tuple[Any, Any, float, int, float, float, Any] | None = None
 
     # Seed loop-carried accumulators so the post-loop summary stays well-defined
     # even when max_iter <= 0 (loop body never runs).
@@ -660,7 +673,9 @@ def fit_with_out_of_core_accumulation(
             # total_chi2 is the cost the loss defines (the plain sum of squares under "linear"):
             # it drives acceptance and the ftol ratio. scaled_sq is the norm of the residual the
             # scaled J^T r belongs to, for the stationarity test.
-            total_JtJ, total_Jtr, total_chi2, count, _ssr, scaled_sq = _accumulate_at(params_curr)
+            total_JtJ, total_Jtr, total_chi2, count, _ssr, scaled_sq, metric = _accumulate_at(
+                params_curr
+            )
 
             # Robust Levenberg-Marquardt Step Loop
             step_accepted = False
@@ -718,15 +733,28 @@ def fit_with_out_of_core_accumulation(
             # unit-diagonal coordinates: a cutoff on the raw matrix drops D0.
             col_scale = jnp.sqrt(jnp.diag(active_JtJ))
             col_scale = jnp.where(col_scale > 0, col_scale, 1.0)
+            # The stationarity test pairs the scaled J^T r with the scaled diagonal.
+            stationary_gradient = gradient / col_scale
+            if loss != "linear":
+                # A robust loss floors a large residual's curvature to eps, so where most rows
+                # are floored the scaled diagonal collapses and even the most damped step is huge.
+                # Scale and damp in the metric of damping_weights instead (rho' on floored rows):
+                # the model stays the scaled J^T J, the damping is a trust region that does not
+                # collapse with it.
+                active_metric = metric if free_idx is None else metric[jnp.asarray(free_idx)]
+                col_scale = jnp.sqrt(active_metric)
+                col_scale = jnp.where(col_scale > 0, col_scale, 1.0)
             unit_gradient = gradient / col_scale
             unit_JtJ = jnp.where(
                 jnp.outer(movable, movable),
                 active_JtJ / jnp.outer(col_scale, col_scale),
                 jnp.diag(jnp.where(movable, 0.0, 1.0)),
             )
+            # Marquardt damping on the unit diagonal (linear); identity in the metric (robust).
+            damping = jnp.diag(unit_JtJ) if loss == "linear" else jnp.ones_like(unit_gradient)
 
             for _lm_iter in range(10):  # Max dampings per iter
-                solver_matrix = unit_JtJ.at[diag_idx].add(lm_lambda * jnp.diag(unit_JtJ))
+                solver_matrix = unit_JtJ.at[diag_idx].add(lm_lambda * damping)
 
                 try:
                     # use lstsq for robustness against singular matrices
@@ -804,7 +832,7 @@ def fit_with_out_of_core_accumulation(
                         # top-of-loop accumulation, so pairing it with the
                         # post-step chi2_new/params_curr would report a
                         # covariance for a point it wasn't computed at.
-                        conv_JtJ, _conv_Jtr, conv_chi2, conv_count, conv_ssr, _ = _accumulate_at(
+                        conv_JtJ, _conv_Jtr, conv_chi2, conv_count, conv_ssr, _, _ = _accumulate_at(
                             params_curr
                         )
                         conv_active_JtJ, _ = _active_jtj_jtr(conv_JtJ, _conv_Jtr)
@@ -838,7 +866,7 @@ def fit_with_out_of_core_accumulation(
             if _early_result is not None:
                 break
             if not step_accepted and float(
-                jnp.max(jnp.abs(unit_gradient))
+                jnp.max(jnp.abs(stationary_gradient))
             ) <= _STATIONARY_COSINE * float(jnp.sqrt(scaled_sq)):
                 # No step lowers chi2 because there is nothing left to lower.
                 rel_change, cost_change = 0.0, 0.0
@@ -874,7 +902,7 @@ def fit_with_out_of_core_accumulation(
         return _early_result
 
     assert _final_accum is not None
-    total_JtJ, _total_Jtr, total_chi2, count, final_ssr, _ = _final_accum
+    total_JtJ, _total_Jtr, total_chi2, count, final_ssr, _, _ = _final_accum
 
     # Determine final status (rel_change initialized to inf before loop).
     # A break_reason set above means the loop exited via a numerical-

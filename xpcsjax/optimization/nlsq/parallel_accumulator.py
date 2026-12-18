@@ -103,7 +103,7 @@ def accumulate_chunks_sequential(
     """
     total_JtJ: np.ndarray | None = None
     total_Jtr: np.ndarray | None = None
-    # A float, or the array [cost, sum(f_scaled**2), ssr] a robust loss carries (summed per item).
+    # A float, or the array [cost, sum(f_scaled**2), ssr, *metric] of a robust loss (summed per item).
     total_chi2: float | np.ndarray = 0.0
     count = 0
 
@@ -191,6 +191,29 @@ def should_use_parallel_compute(n_chunks: int) -> bool:
     return n_chunks >= _MIN_CHUNKS_FOR_PARALLEL_COMPUTE
 
 
+def chunk_normal_equations(r: Any, J: Any, loss: str) -> tuple[Any, Any, Any]:
+    """``(JtJ, Jtr, chi2)`` of one chunk's residual ``r`` and Jacobian ``J`` (traceable).
+
+    The per-chunk rule of ``create_ooc_kernels``' accumulator; ``loss`` is a Python string.
+    Under a non-linear loss ``chi2`` is ``[cost, sum(f_scaled**2), ssr, *metric]``, ``metric``
+    being the damping metric ``sum_i w_i J_ik**2`` (``robust_loss.damping_weights``).
+    """
+    import jax.numpy as jnp
+
+    from xpcsjax.optimization.nlsq.robust_loss import damping_weights, robust_scale
+
+    if loss == "linear":
+        return J.T @ J, J.T @ r, jnp.sum(r**2)
+    # Masked rows (r == 0, J row == 0) scale by 1 and add nothing to cost, JtJ or the metric.
+    r_s, J_s, cost = robust_scale(r, J, loss)
+    metric = damping_weights(r, loss) @ (J * J)
+    return (
+        J_s.T @ J_s,
+        J_s.T @ r_s,
+        jnp.concatenate([jnp.stack([cost, jnp.sum(r_s**2), jnp.sum(r**2)]), metric]),
+    )
+
+
 def create_ooc_kernels(
     per_angle_scaling: bool,
     n_phi: int,
@@ -233,9 +256,10 @@ def create_ooc_kernels(
     -------
     compute_chunk_accumulators : callable
         JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> (JtJ, Jtr, chi2)``. Under a
-        non-linear ``loss`` the third item is the array ``[cost, sum(f_scaled**2), ssr]``:
+        non-linear ``loss`` the third item is the array ``[cost, sum(f_scaled**2), ssr, *metric]``:
         the cost drives step acceptance, ``sum(f_scaled**2)`` is the norm consistent with the
-        scaled ``Jtr`` (stationarity test), and ``ssr`` is the plain sum of squares.
+        scaled ``Jtr`` (stationarity test), ``ssr`` is the plain sum of squares and ``metric``
+        (one entry per parameter) scales and damps the step (``chunk_normal_equations``).
     compute_chunk_chi2 : callable
         JIT kernel: ``(p, phi_c, t1_c, t2_c, g2_c, sigma) -> chi2`` (the cost under a robust loss).
     """
@@ -246,7 +270,7 @@ def create_ooc_kernels(
     from xpcsjax.core.physics_utils import PI
     from xpcsjax.optimization.exceptions import NLSQTimeAxisError
     from xpcsjax.optimization.nlsq.data_prep import same_time_axis
-    from xpcsjax.optimization.nlsq.robust_loss import robust_cost, robust_scale
+    from xpcsjax.optimization.nlsq.robust_loss import robust_cost
 
     if loss not in ("linear", "soft_l1", "huber", "cauchy", "arctan"):
         raise ValueError(f"unknown robust loss {loss!r}")
@@ -304,12 +328,7 @@ def create_ooc_kernels(
             return residual_fn(curr_p, phi_c, t1_c, t2_c, g2_c, sigma)
 
         r = chunk_residual(p)
-        J = jax.jacfwd(chunk_residual)(p)
-        if loss == "linear":
-            return J.T @ J, J.T @ r, jnp.sum(r**2)
-        # Masked rows (r == 0, J row == 0) scale by 1 and add nothing to cost or JtJ.
-        r_s, J_s, cost = robust_scale(r, J, loss)
-        return J_s.T @ J_s, J_s.T @ r_s, jnp.stack([cost, jnp.sum(r_s**2), jnp.sum(r**2)])
+        return chunk_normal_equations(r, jax.jacfwd(chunk_residual)(p), loss)
 
     @jax.jit
     def compute_chunk_chi2(p: Any, phi_c: Any, t1_c: Any, t2_c: Any, g2_c: Any, sigma: Any) -> Any:
@@ -462,7 +481,7 @@ def _ooc_compute_chunk(
         jnp.asarray(sigma_c) if isinstance(sigma_c, np.ndarray) else sigma_c,
     )
     chi2_np = np.asarray(chi2)
-    # A robust loss returns [cost, sum(f_scaled**2), ssr]; plain least squares one float.
+    # A robust loss returns [cost, sum(f_scaled**2), ssr, *metric]; plain least squares one float.
     return np.asarray(JtJ), np.asarray(Jtr), chi2_np if chi2_np.ndim else float(chi2_np)
 
 

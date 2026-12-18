@@ -118,6 +118,19 @@ def robust_scale(
     return f * rho1 / j_scale, J * j_scale[:, None], jnp.sum(rho(loss, f))
 
 
+def damping_weights(f: jnp.ndarray, loss: str) -> jnp.ndarray:
+    """Per-row weights of the out-of-core damping metric ``sum_i w_i J_ik**2`` (non-linear loss).
+
+    ``rho' + 2 rho'' z``, the curvature ``robust_scale`` puts in ``J_scaled``, where that is at
+    least the floor; ``rho'`` (always positive) where ``robust_scale`` floors it to ``_EPS``
+    (huber, cauchy and arctan on large residuals), so the metric does not collapse with ``J^T J``.
+    """
+    z = f * f
+    rho1, rho2 = _rho_derivatives(loss, z)
+    curvature = rho1 + 2.0 * rho2 * z
+    return jnp.where(curvature < _EPS, rho1, curvature)
+
+
 def with_row_ids(x: np.ndarray) -> np.ndarray:
     """Return ``x`` (2-D grid indices) with a trailing column of row ids ``0 .. n-1``.
 
