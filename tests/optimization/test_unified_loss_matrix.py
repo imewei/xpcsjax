@@ -313,7 +313,7 @@ def _cma_model(x: Any, a: Any, b: Any) -> Any:
     return a * jnp.exp(-b * x)
 
 
-def _run_cmaes_polish(monkeypatch, loss, outliers) -> Fit:
+def _run_cmaes(monkeypatch, loss, outliers, *, polish: bool) -> Fit:
     import nlsq.global_optimization as nlsq_go
 
     from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESWrapperConfig, fit_with_cmaes
@@ -340,19 +340,23 @@ def _run_cmaes_polish(monkeypatch, loss, outliers) -> Fit:
         max_generations=80,
         restart_strategy="none",
         max_restarts=0,
-        refine_with_nlsq=True,
+        refine_with_nlsq=polish,
         refinement_workflow="standard",
         auto_memory=False,
         normalize=False,  # the fitness then takes the physical parameters, as the probe does
         sigma=0.3,
+        **({} if polish else {"tol_fun": 1e-14, "tol_x": 1e-12}),
     )
     result = fit_with_cmaes(_cma_model, x, y, _CMA_START, _CMA_BOUNDS, config=config)
 
     def raw(p: np.ndarray) -> np.ndarray:
         return y - np.asarray(_cma_model(x, *p))
 
-    assert result.nlsq_refined and polishes, "the polish did not run"
-    assert set(polishes) == {loss}, f"the polish solved {polishes}, not {loss!r}"
+    if polish:
+        assert result.nlsq_refined and polishes, "the polish did not run"
+        assert set(polishes) == {loss}, f"the polish solved {polishes}, not {loss!r}"
+    else:
+        assert not result.nlsq_refined and not polishes, "the search was polished"
     # The search fitness is the sum of squares of g(r): the configured cost of the raw residual.
     (call,) = searches
     for p in _probe_points(result.parameters, _CMA_START):
@@ -364,6 +368,15 @@ def _run_cmaes_polish(monkeypatch, loss, outliers) -> Fit:
     )
     sigma = None if result.covariance is None else _sigma(result.covariance)
     return Fit(np.asarray(result.parameters, dtype=float), sigma, raw, _CMA_START, _CMA_BOUNDS)
+
+
+def _run_cmaes_polish(monkeypatch, loss, outliers) -> Fit:
+    return _run_cmaes(monkeypatch, loss, outliers, polish=True)
+
+
+def _run_cmaes_search(monkeypatch, loss, outliers) -> Fit:
+    """The CMA-ES search alone (no polish): its own result must reach the reference."""
+    return _run_cmaes(monkeypatch, loss, outliers, polish=False)
 
 
 # --- the two hybrid streaming routes: a real solve on a small outlier fixture ------------------
@@ -625,6 +638,12 @@ def test_route_loss_matrix(monkeypatch, route, loss):
         check_reference(route, loss, REAL_SOLVE_ROUTES[route](monkeypatch, loss, True))
     else:
         check_reference(route, loss, ROUTES[route](monkeypatch, loss, True))
+
+
+@pytest.mark.skipif(not _HAS_EVOSAX, reason="evosax is not installed")
+@pytest.mark.parametrize("loss", LOSSES)
+def test_unpolished_cmaes_search_reaches_the_reference(monkeypatch, loss):
+    check_reference("cmaes_search", loss, _run_cmaes_search(monkeypatch, loss, True))
 
 
 @pytest.mark.parametrize("route", [_gated(r) for r in ROUTES])
