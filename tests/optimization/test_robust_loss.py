@@ -207,3 +207,54 @@ def test_robust_scale_linear_returns_the_inputs_and_plain_ssr():
     f_s, J_s, cost = robust_scale(f, J, "linear")
     assert f_s is f and J_s is J
     assert float(cost) == 14.0
+
+
+@pytest.mark.parametrize("extreme", [1e100, 1e154, 1.3e154, -1e154])
+@pytest.mark.parametrize("loss", LOSSES)
+def test_one_extreme_row_leaves_the_ordinary_rows_normal_equations(loss, extreme):
+    """A finite row of magnitude ~1e154 (``z`` near the float64 maximum) must not poison the sums.
+
+    Its curvature is floored, so ``J^T J`` equals the ordinary rows' to round-off; for ``cauchy``
+    and ``arctan`` ``rho' * r`` vanishes too, so the gradient does as well.
+    """
+    from xpcsjax.optimization.nlsq.parallel_accumulator import chunk_normal_equations
+    from xpcsjax.optimization.nlsq.robust_loss import damping_weights
+
+    rng = np.random.default_rng(11)
+    r, J = 0.5 * rng.normal(size=20), rng.normal(size=(20, 2))
+    r_all, J_all = np.concatenate([[extreme], r]), np.vstack([[1.0, 1.0], J])
+    base = chunk_normal_equations(jnp.asarray(r), jnp.asarray(J), loss)
+    full = chunk_normal_equations(jnp.asarray(r_all), jnp.asarray(J_all), loss)
+    for part in full[:2]:
+        assert np.isfinite(np.asarray(part)).all()
+    assert np.isfinite(np.asarray(full[2])).all()
+    assert np.isfinite(np.asarray(damping_weights(jnp.asarray(r_all), loss))).all()
+    np.testing.assert_allclose(np.asarray(full[0]), np.asarray(base[0]), rtol=1e-9)
+    if loss in ("cauchy", "arctan"):
+        np.testing.assert_allclose(np.asarray(full[1]), np.asarray(base[1]), rtol=1e-9, atol=1e-12)
+    # the host mirror agrees and is finite too
+    f_h, J_h, _ = robust_scale_residual_jacobian(r_all, J_all, loss=loss)
+    assert np.isfinite(f_h).all() and np.isfinite(J_h).all()
+    f_s, J_s, _ = robust_scale(jnp.asarray(r_all), jnp.asarray(J_all), loss)
+    # XLA flushes the subnormal ``rho'`` of the extreme row to zero where numpy keeps ~1e-146.
+    np.testing.assert_allclose(np.asarray(J_s), J_h, rtol=1e-12, atol=1e-120)
+    np.testing.assert_allclose(np.asarray(f_s), f_h, rtol=1e-12, atol=1e-120)
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_streaming_covariance_is_finite_with_one_extreme_row(loss):
+    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_whitened import data_covariance
+
+    rng = np.random.default_rng(5)
+    y = np.concatenate([[1e154], 1.0 + 0.3 * rng.normal(size=30)])
+    x = np.arange(y.size, dtype=np.float64)
+    cov, why = data_covariance(
+        lambda rows, p: p * jnp.ones(rows.shape[0]),
+        x,
+        y,
+        np.array([1.0]),
+        n_params_effective=1,
+        chunk_size=8,
+        loss=loss,
+    )
+    assert why is None and np.isfinite(cov).all()

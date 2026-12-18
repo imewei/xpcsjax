@@ -95,7 +95,14 @@ def _rho_derivatives(loss: str, z: jnp.ndarray) -> tuple[Any, Any]:
         return t**-0.5, -0.5 * t**-1.5
     if loss == "cauchy":
         return 1.0 / (1.0 + z), -1.0 / (1.0 + z) ** 2
-    return 1.0 / (1.0 + z**2), -2.0 * z / (1.0 + z**2) ** 2  # arctan
+    # arctan. For z > 1 use u = 1 / z: z**2 and 2 * z overflow near the float64 maximum, and
+    # inf / inf is nan, which would bypass the curvature floor.
+    big = z > 1.0
+    u = 1.0 / jnp.where(big, z, 1.0)
+    zs = jnp.where(big, 1.0, z)
+    rho1 = jnp.where(big, u**2 / (1.0 + u**2), 1.0 / (1.0 + zs**2))
+    rho2 = jnp.where(big, -2.0 * u**3 / (1.0 + u**2) ** 2, -2.0 * zs / (1.0 + zs**2) ** 2)
+    return rho1, rho2
 
 
 def robust_scale(
