@@ -58,14 +58,22 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _observed_ssr(y: np.ndarray, pred: np.ndarray, sigma: np.ndarray | None) -> float:
+def _observed_ssr(
+    y: np.ndarray,
+    pred: np.ndarray,
+    sigma: np.ndarray | None,
+    observed: np.ndarray | None = None,
+) -> float:
     """Raw sum of squared errors over the pixels that are observations.
 
     A masked pixel (``sigma`` non-finite or non-positive) is not counted in the
     dof, so its error must not enter the chi-squared numerator either.
+    ``observed`` is the route's own mask (robust layer 2: ``sigma`` above the floor).
     Unweighted otherwise, as this path has always reported.
     """
     sq = (np.asarray(y) - np.asarray(pred)) ** 2
+    if observed is not None:
+        return float(np.sum(sq[observed]))
     if sigma is None:
         return float(np.sum(sq))
     s = np.asarray(sigma)
@@ -1037,7 +1045,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         n_hier_data = int(meta.get("n_contributing_points", len(y_data)))
         if loss != "linear" and meta["sigma"] is not None:
             # The robust objective (``sigma_weighted_residuals``) zeroes a row whose sigma is at or
-            # below SIGMA_FLOOR: one mask for the count and the covariance.
+            # below SIGMA_FLOOR: one mask for the count, the covariance and the reported SSR.
             l2_observed = observed_sigma_mask(meta["sigma"])
             n_hier_data = int(np.count_nonzero(l2_observed))
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
@@ -1271,7 +1279,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # SSR + frozen baseline (Task 2)
     # ------------------------------------------------------------------
     pred = np.asarray(model_fn(x_data, *popt))
-    info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"))
+    info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"), l2_observed)
     # The solver's success flag does not see a sum of squares that overflowed under a bounded loss
     # (``linear`` keeps main's behaviour: no such check).
     _failure = None if loss == "linear" else nonfinite_fit_reason(info["ssr"], info.get("cost"))
@@ -1303,7 +1311,9 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         frozen = frozen_head + list(popt[n_scal:])
         if len(frozen) == len(popt):
             pred0 = np.asarray(model_fn(x_data, *frozen))
-            info["ssr_frozen_baseline"] = _observed_ssr(y_data, pred0, meta.get("sigma"))
+            info["ssr_frozen_baseline"] = _observed_ssr(
+                y_data, pred0, meta.get("sigma"), l2_observed
+            )
         else:
             # Mismatch guard: fall back to current SSR (no meaningful baseline)
             info["ssr_frozen_baseline"] = info["ssr"]

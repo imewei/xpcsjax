@@ -16,6 +16,7 @@ import pytest
 
 from tests.optimization.test_heterodyne_hybrid_streaming import _make_synthetic_heterodyne
 from tests.optimization.test_unified_loss_matrix import _two_component_problem
+from xpcsjax.optimization.nlsq.data_prep import observed_sigma_mask
 from xpcsjax.optimization.nlsq.heterodyne_result_builder import build_hybrid_streaming_result
 from xpcsjax.optimization.nlsq.heterodyne_stratified_data import build_heterodyne_stratified_data
 from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as hs
@@ -87,6 +88,24 @@ def test_robust_layer2_counts_rows_the_objective_uses(monkeypatch: pytest.Monkey
     info, seen, *_ = _fit("soft_l1", monkeypatch)
     assert info["n_data_points"] < info["n_data_rows"]  # the sigma = 1e-11 row(s) are not counted
     assert seen == [info["n_data_points"]]
+
+
+def test_robust_layer2_ssr_sums_the_rows_the_objective_uses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The numerator (SSR, fitted and frozen baseline) leaves out the dropped row too."""
+    info, _, _, strat, popt, (model, names, mode) = _fit("soft_l1", monkeypatch, spike=0.5)
+    model_fn, x_data, y_data, _, meta = hs.build_heterodyne_pointwise_model(
+        stratified_data=strat, model=model, physical_param_names=names, per_angle_mode=mode
+    )
+    keep = observed_sigma_mask(meta["sigma"])
+    assert not keep.all()
+    pred = np.asarray(model_fn(x_data, *popt))
+    sq = (np.asarray(y_data) - pred) ** 2
+    np.testing.assert_allclose(info["ssr"], sq[keep].sum(), rtol=1e-12)
+    assert sq[~keep].sum() > 0.2  # the dropped row's spike would have shown up in a full sum
+    assert info["ssr_frozen_baseline"] >= 0.0
+    assert info["n_data_points"] == int(keep.sum())
 
 
 def test_linear_counts_every_positive_sigma_row(monkeypatch: pytest.MonkeyPatch) -> None:
