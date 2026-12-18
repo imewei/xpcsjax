@@ -1429,11 +1429,22 @@ class CMAESWrapper:
                 if "duration_s" in refinement_result:
                     diagnostics["refinement_time_s"] = refinement_result["duration_s"]
 
-                logger.info(
-                    f"[CMA-ES] Refinement improved chi2: "
-                    f"{cmaes_chi_squared:.4e} -> {best_chi_squared:.4e} "
-                    f"({improvement:.2%} improvement)"
-                )
+                if self.config.loss != "linear" and None not in (_ref_cost, cmaes_cost):
+                    # Adopted on the configured-loss cost; the SSR may have risen.
+                    cost_gain = (
+                        (_rank_cmaes - _rank_ref) / _rank_cmaes if _rank_cmaes > 0.0 else 0.0
+                    )
+                    logger.info(
+                        f"[CMA-ES] Refinement improved the {self.config.loss} cost: "
+                        f"{_rank_cmaes:.4e} -> {_rank_ref:.4e} ({cost_gain:.2%} improvement); "
+                        f"chi2 {cmaes_chi_squared:.4e} -> {best_chi_squared:.4e}"
+                    )
+                else:
+                    logger.info(
+                        f"[CMA-ES] Refinement improved chi2: "
+                        f"{cmaes_chi_squared:.4e} -> {best_chi_squared:.4e} "
+                        f"({improvement:.2%} improvement)"
+                    )
             else:
                 # Refinement failed or regressed; keep the CMA-ES result.
                 if refinement_result["adoptable"]:

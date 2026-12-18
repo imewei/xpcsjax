@@ -106,6 +106,29 @@ def test_polish_adoption_ranks_by_the_cost_under_a_robust_loss(
     assert _fit_with_polish("linear", monkeypatch, chi2, cost).nlsq_refined is adopted_linear
 
 
+def test_adoption_log_names_the_cost_that_decided_it_and_reports_the_ssr_apart(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    res = _fit_with_polish("soft_l1", monkeypatch, 1e12, 0.0)  # the SSR rises, the cost falls
+    assert res.nlsq_refined is True
+    (line,) = [r.getMessage() for r in caplog.records if "Refinement improved" in r.getMessage()]
+    assert "soft_l1 cost" in line and "0.0000e+00" in line
+    assert "chi2" in line and "1.0000e+12" in line  # the SSR is reported, separately
+    assert "improved chi2" not in line  # not presented as an SSR improvement
+
+
+def test_linear_adoption_log_wording_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    res = _fit_with_polish("linear", monkeypatch, 0.0, 0.0)
+    assert res.nlsq_refined is True
+    (line,) = [r.getMessage() for r in caplog.records if "Refinement improved" in r.getMessage()]
+    assert line.startswith("[CMA-ES] Refinement improved chi2: ")
+    assert line.endswith("% improvement)")
+
+
 def test_a_polish_that_pulls_the_fit_back_toward_the_outliers_is_not_adopted() -> None:
     """Real run: a plain-SSR polish lowers the sum of squares but raises the robust cost."""
     x, y = _outlier_data()
