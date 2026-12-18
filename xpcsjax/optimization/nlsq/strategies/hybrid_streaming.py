@@ -49,6 +49,7 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.robust_loss import (
     robust_cost,
     robust_streaming_model,
+    streaming_fit_failure,
     with_row_ids,
 )
 from xpcsjax.optimization.nlsq.shear_weighting import (
@@ -350,6 +351,21 @@ def fit_with_hybrid_streaming_optimizer(
         pcov, perr, _ph = finalize_covariance(
             None if _raw is None else np.asarray(_raw, dtype=np.float64), len(popt)
         )
+        # A bounded loss keeps the cost finite where the sum of squares overflows; nlsq's own
+        # success flag says nothing about that.
+        _failure = (
+            None
+            if loss == "linear"
+            else streaming_fit_failure(
+                model_fn,
+                row_ids,
+                np.asarray(ydata, dtype=np.float64),
+                popt,
+                chunk_size=int(config.chunk_size),
+                loss=loss,
+            )
+        )
+
         # Build info dict with phase diagnostics
         info = {
             "success": result.get("success", False),
@@ -362,6 +378,9 @@ def fit_with_hybrid_streaming_optimizer(
             .get("final_cost"),
             "phase_timings": result.get("streaming_diagnostics", {}).get("phase_timings", {}),
         }
+        if _failure is not None:
+            info["success"] = False
+            info["failure_reason"] = _failure
         if attempt > 0:
             info["recovery_attempt"] = attempt
 

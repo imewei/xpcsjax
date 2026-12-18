@@ -183,6 +183,30 @@ def nonfinite_fit_reason(ssr: float, cost: float | None = None) -> str | None:
     return f"non-finite cost or sum of squares (cost={cost}, ssr={float(ssr)})"
 
 
+def streaming_fit_failure(
+    model_fn: Callable[..., Any],
+    x: np.ndarray,
+    y: np.ndarray,
+    params: np.ndarray,
+    *,
+    chunk_size: int,
+    loss: str,
+) -> str | None:
+    """:func:`nonfinite_fit_reason` of ``y - model_fn(x, *params)``, summed over chunks.
+
+    Rows are streamed ``chunk_size`` at a time, so the residual vector is never held whole.
+    """
+    ssr = cost = 0.0
+    for lo in range(0, len(y), chunk_size):
+        r = np.asarray(y[lo : lo + chunk_size], dtype=np.float64) - np.ravel(
+            np.asarray(model_fn(x[lo : lo + chunk_size], *params), dtype=np.float64)
+        )
+        with np.errstate(over="ignore"):  # an overflowing sum is the finding, not a warning
+            ssr += float(r @ r)
+        cost += host_cost(r, loss)
+    return nonfinite_fit_reason(ssr, cost)
+
+
 def host_cost(r: Any, loss: str) -> float:
     """``float(robust_cost(r, loss))``; for ``linear`` the plain ``sum(r**2)`` (no JAX round trip)."""
     r = np.asarray(r, dtype=np.float64)

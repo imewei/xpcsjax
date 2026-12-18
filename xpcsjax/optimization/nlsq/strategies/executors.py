@@ -35,7 +35,10 @@ from xpcsjax.optimization.nlsq.chunked_gls import (  # noqa: E402
     flag_chunked_gls,
 )
 from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks  # noqa: E402
-from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model  # noqa: E402
+from xpcsjax.optimization.nlsq.robust_loss import (  # noqa: E402
+    robust_streaming_model,
+    streaming_fit_failure,
+)
 
 # Try importing AdaptiveHybridStreamingOptimizer (available in recent NLSQ)
 # The old StreamingOptimizer was removed in a recent NLSQ release
@@ -491,12 +494,35 @@ class StreamingExecutor(OptimizationExecutor):
             else:
                 pcov = np.asarray(result["pcov"])
 
+            # A bounded loss keeps the cost finite where the sum of squares overflows.
+            failure = (
+                None
+                if loss_name == "linear"
+                else streaming_fit_failure(
+                    model_fn,
+                    row_ids,
+                    np.asarray(ydata, dtype=np.float64),
+                    popt,
+                    chunk_size=int(self.checkpoint_config.get("chunk_size", 10000)),
+                    loss=loss_name,
+                )
+            )
+            if failure is not None:
+                info["success"] = False
+                info["failure_reason"] = failure
+
             return ExecutionResult(
                 popt=popt,
                 pcov=np.asarray(pcov),
                 info=info,
                 recovery_actions=[],
-                convergence_status="converged" if info["success"] else "partial",
+                convergence_status=(
+                    "failed"
+                    if failure is not None
+                    else "converged"
+                    if info["success"]
+                    else "partial"
+                ),
             )
 
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:

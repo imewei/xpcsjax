@@ -469,7 +469,13 @@ def execute_optimization_with_fallback(
                     **_robust_kw,
                 )
                 recovery_actions = info.get("recovery_actions", [])
-                convergence_status = "converged" if info.get("success", False) else "partial"
+                convergence_status = (
+                    "failed"
+                    if info.get("failure_reason")
+                    else "converged"
+                    if info.get("success", False)
+                    else "partial"
+                )
                 if _is_soft_failure(convergence_status):
                     raise RuntimeError(
                         f"STREAMING strategy completed without converging "
