@@ -601,6 +601,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     # resolver requires a resolved token.
     from xpcsjax.optimization.nlsq.per_angle_mode import (
         DEFAULT_CONSTANT_SCALING_THRESHOLD,
+        effective_constrained_dof,
         resolve_per_angle_mode,
     )
 
@@ -641,6 +642,18 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     _head_held = np.repeat([_hold_c, _hold_o], _n_per_block)
     _head_pin = np.repeat([float(_cb[0]), float(_ob[0])], _n_per_block)
     _any_head_held = bool(_head_held.any())
+    # The constrained model's parameter count, once: the covariance, its placeholder and the
+    # result builder's reduced chi-squared all read it. ``averaged`` fits two scalars but the
+    # model consumes ``2 * n_phi`` scaling values; held slots are not parameters.
+    _n_held_scaling = _n_phi_head * (int(_hold_c) + int(_hold_o)) if meta["n_scaling"] else 0
+    _expanded_params = effective_constrained_dof(
+        mode_actual, n_phi=_n_phi_head, n_physical=meta["n_physics_varying"]
+    )
+    n_params_effective = (
+        meta["n_scaling"] + meta["n_physics_varying"]
+        if _expanded_params is None
+        else _expanded_params
+    ) - _n_held_scaling
     # Layers 2-4 address the full per-angle head; they are skipped while a slot is held.
     if _any_head_held:
         logger.info("Held scaling slot(s): layers 2-4 are skipped on this route.")
@@ -1029,7 +1042,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                     x_data,
                     np.asarray(y_data),
                     popt,
-                    n_params_effective=n,
+                    n_params_effective=n_params_effective,
                     chunk_size=int(cfg.chunk_size),
                     loss=loss,
                     sigma=sigma,
@@ -1169,7 +1182,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                 x_fit,
                 y_fit,
                 popt,
-                n_params_effective=n,
+                n_params_effective=n_params_effective,
                 chunk_size=int(cfg.chunk_size),
                 loss=loss,
             )
@@ -1209,14 +1222,16 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
 
     # Held slots are not parameters: the result builder takes them out of the DOF and
     # reports their uncertainty as exactly zero.
-    info["n_held_scaling"] = _n_phi_head * (int(_hold_c) + int(_hold_o)) if meta["n_scaling"] else 0
+    info["n_held_scaling"] = _n_held_scaling
+    info["n_params_effective"] = n_params_effective
     info["held_scaling_slots"] = _head_held
 
     # Thread data-point count for reduced-chi dof (Finding 3)
     info["n_data_points"] = meta.get("n_contributing_points", meta["n_data_points"])
     info["n_data_rows"] = meta["n_data_points"]  # masked rows included
-    if info["n_data_points"] != info["n_data_rows"] and info["n_data_points"] <= len(popt):
-        # Masked down to no data dof: the optimizer's covariance describes nothing.
+    if info["n_data_points"] <= n_params_effective:
+        # No data dof left (masked down, or fewer rows than parameters): the optimizer's
+        # covariance describes nothing.
         pcov = np.full_like(np.asarray(pcov, dtype=np.float64), np.nan)
         info["covariance_is_placeholder"] = True
         # The nested streaming block was recorded before this check; keep it consistent.
