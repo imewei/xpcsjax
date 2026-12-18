@@ -2797,8 +2797,12 @@ def fit_nlsq_cmaes(
             else phi_indices
         )
 
-        def model_for_cmaes(xdata_unused: Any, *params: Any) -> Any:
+        def model_for_cmaes(xdata_rows: Any, *params: Any) -> Any:
             """JAX-traceable model function wrapper for CMA-ES.
+
+            ``xdata_rows`` holds the row indices (into the flattened data) to evaluate: nlsq
+            hands the model one ``data_chunk_size`` block at a time, and the prediction must
+            have one entry per row of that block.
 
             Uses pure JAX operations to allow JIT compilation by NLSQ's CMAESOptimizer.
             Element-wise mode is triggered automatically when len(t1) > 2000.
@@ -2808,6 +2812,7 @@ def fit_nlsq_cmaes(
             - constant: 7 parameters [*physical] (scaling from fixed arrays)
             """
             params_array = jnp.asarray(params)
+            rows = jnp.asarray(xdata_rows).astype(jnp.result_type(int))
 
             # Extract per-angle scaling and physical params using JAX operations
             # Four modes:
@@ -2842,8 +2847,8 @@ def fit_nlsq_cmaes(
             # frozen (constant) arrays were already remapped to data-row order above, and
             # averaged scaling is a broadcast scalar.
             _slot_idx = scaling_slot_indices if effective_per_angle_scaling else phi_indices
-            contrast_per_point = contrasts[_slot_idx]
-            offset_per_point = offsets[_slot_idx]
+            contrast_per_point = contrasts[_slot_idx[rows]]
+            offset_per_point = offsets[_slot_idx[rows]]
 
             # Use element-wise g1 computation (triggered when len > 2000)
             # This is a pure JAX function that can be JIT-traced.
@@ -2852,9 +2857,9 @@ def fit_nlsq_cmaes(
             # hardcoded 10001-point fallback grid (see docstring above).
             g1_all = _compute_g1_total_core(
                 physical,
-                t1_all,
-                t2_all,
-                phi_values,
+                t1_all[rows],
+                t2_all[rows],
+                phi_values[rows],
                 wavevector_q_squared_half_dt,
                 sinc_prefactor,
                 dt_val,
@@ -2870,17 +2875,18 @@ def fit_nlsq_cmaes(
             _base_model_for_cmaes = model_for_cmaes
             _n_full_cmaes = int(_cmaes_free_mask.size)
 
-            def model_for_cmaes(xdata_unused: Any, *params: Any) -> Any:
+            def model_for_cmaes(xdata_rows: Any, *params: Any) -> Any:
                 full_params = restore_by_mask_jax(
                     jnp.stack(params), _cmaes_full_values, _cmaes_free_mask
                 )
                 return _base_model_for_cmaes(
-                    xdata_unused, *[full_params[i] for i in range(_n_full_cmaes)]
+                    xdata_rows, *[full_params[i] for i in range(_n_full_cmaes)]
                 )
 
-        # Create xdata placeholder (model_for_cmaes ignores it)
-        # Use 1D array to match NLSQ curve_fit's expected shape for refinement
-        xdata = np.zeros(n_data)
+        # xdata is the row index of each observation: the model evaluates only the rows it is
+        # given, so a chunked search (cmaes.data_chunk_size) sees one prediction per target.
+        # 1D to match NLSQ curve_fit's expected shape for refinement.
+        xdata = np.arange(n_data, dtype=np.float64)
 
         # ======================================================================
         # PHASE 1: NLSQ WARM-START
