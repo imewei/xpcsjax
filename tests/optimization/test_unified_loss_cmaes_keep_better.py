@@ -106,6 +106,60 @@ def test_polish_adoption_ranks_by_the_cost_under_a_robust_loss(
     assert _fit_with_polish("linear", monkeypatch, chi2, cost).nlsq_refined is adopted_linear
 
 
+def _penalized_rows(a: Any) -> Any:
+    """Residual rows ``[data, penalty]``: the search region (``a <= 1``) has data residual 1 and
+    penalty 3, the polished point (``a > 1``) data residual 2 and penalty 0."""
+    inside = a <= 1.0
+    return jnp.stack([jnp.where(inside, 1.0, 2.0), jnp.where(inside, 3.0, 0.0)])
+
+
+def _penalized_fit(monkeypatch: pytest.MonkeyPatch, loss: str, *, ranked_by_data: bool) -> Any:
+    def refine(self: Any, **kwargs: Any) -> dict[str, Any]:
+        full = np.asarray(_penalized_rows(2.0))  # the polish ends at a = 2: rows [2, 0]
+        return {
+            "adoptable": True,
+            "success": True,
+            "popt": np.array([2.0]),
+            "pcov": None,
+            "chi_squared": float(np.sum(full**2)),
+            "cost": host_cost(full, loss),
+            "mesg": "crafted",
+        }
+
+    monkeypatch.setattr(CMAESWrapper, "_run_nlsq_refinement", refine)
+    rank = (lambda p: np.asarray(_penalized_rows(p[0]))[:1]) if ranked_by_data else None
+    return fit_with_cmaes(
+        lambda x, a: _penalized_rows(a),
+        np.arange(2.0),
+        np.zeros(2),
+        np.array([0.5]),
+        (np.array([0.0]), np.array([1.0])),
+        config=_cfg(loss, refine_with_nlsq=True),
+        rank_residual_fn=rank,
+    )
+
+
+def test_polish_gate_ranks_by_the_data_rows_not_the_penalty_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Huber: the search scores 1 + 5 = 6 with its penalty row, the polish 3 + 0 = 3, but on the
+    data rows alone the search costs 1 and the polish 3: the polish is not adopted."""
+    assert host_cost(np.asarray(_penalized_rows(0.5)), "huber") == pytest.approx(6.0)
+    assert host_cost(np.asarray(_penalized_rows(2.0)), "huber") == pytest.approx(3.0)
+    assert (
+        _penalized_fit(monkeypatch, "huber", ranked_by_data=False).nlsq_refined is True
+    )  # premise
+    assert _penalized_fit(monkeypatch, "huber", ranked_by_data=True).nlsq_refined is False
+
+
+def test_a_data_scorer_does_not_change_the_linear_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``linear`` ranks as it always did (the scorer is a robust-loss feature)."""
+    res = _penalized_fit(monkeypatch, "linear", ranked_by_data=True)
+    assert (
+        res.nlsq_refined is _penalized_fit(monkeypatch, "linear", ranked_by_data=False).nlsq_refined
+    )
+
+
 def test_adoption_log_names_the_cost_that_decided_it_and_reports_the_ssr_apart(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

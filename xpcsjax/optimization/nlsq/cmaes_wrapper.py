@@ -1026,6 +1026,7 @@ class CMAESWrapper:
         sigma: np.ndarray | None = None,
         warmstart_chi2: float | None = None,
         warmstart_cost: float | None = None,
+        rank_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     ) -> CMAESResult:
         """Run CMA-ES global optimization.
 
@@ -1053,6 +1054,11 @@ class CMAESWrapper:
             the refinement skip compares the CMA-ES cost to this value (the ratio is
             unchanged); without it no skip is decided, since a cost and a sum of squares
             must not be compared. ``linear`` ignores it and keeps comparing ``warmstart_chi2``.
+        rank_residual_fn : Callable | None
+            Maps a parameter vector to the data-only residual (the model residual without any
+            penalty rows). Under a non-linear loss the polish gate and the refinement skip rank
+            by its cost, so a penalty row does not decide which point is the better fit; both
+            solves still include the penalty rows. ``None``, and ``linear``, rank as before.
 
         Returns
         -------
@@ -1326,6 +1332,16 @@ class CMAESWrapper:
         cmaes_chi_squared = float(np.sum(residuals**2))
         # Judged by the configured loss, reported as the plain sum of squares.
         cmaes_cost = _configured_cost(residuals, cmaes_chi_squared, self.config.loss)
+
+        def _rank_point(point: np.ndarray, chi2: float, cost: float | None) -> tuple[float, Any]:
+            """(chi2, cost) the gates rank a point by: its data-only residual when one is given."""
+            if rank_residual_fn is None or self.config.loss == "linear":
+                return chi2, cost
+            data = np.asarray(rank_residual_fn(np.asarray(point)), dtype=np.float64)
+            data_chi2 = float(np.sum(data**2))
+            return data_chi2, _configured_cost(data, data_chi2, self.config.loss)
+
+        _search_chi2, _search_cost = _rank_point(cmaes_params, cmaes_chi_squared, cmaes_cost)
         # nlsq also ends a run whose every candidate failed with "ftol"; the
         # point it returns then was never evaluated and may be finite here. It
         # judges candidates by residuals only, so check the point itself too.
@@ -1356,7 +1372,7 @@ class CMAESWrapper:
         if self.config.loss == "linear":
             skip_label, skip_value, skip_base = "chi2", cmaes_chi_squared, warmstart_chi2
         else:
-            skip_label, skip_value, skip_base = "cost", cmaes_cost, warmstart_cost
+            skip_label, skip_value, skip_base = "cost", _search_cost, warmstart_cost
         if skip_base is not None and skip_value > _REFINEMENT_SKIP_CHI2_RATIO * skip_base:
             skip_refinement = True
             logger.warning(
@@ -1393,8 +1409,18 @@ class CMAESWrapper:
             # ``linear``): a polish that lowers the SSR but raises the cost is a regression.
             _ref_cost = refinement_result.get("cost")
             _ref_cost = None if _ref_cost is None else float(_ref_cost)
+            if refinement_result["adoptable"] and np.isfinite(_ref_chi2):
+                _ref_rank_chi2, _ref_rank_cost = _rank_point(
+                    refinement_result["popt"], _ref_chi2, _ref_cost
+                )
+            else:
+                _ref_rank_chi2, _ref_rank_cost = _ref_chi2, _ref_cost
             _rank_ref, _rank_cmaes = ranked_pair(
-                self.config.loss, _ref_chi2, _ref_cost, cmaes_chi_squared, cmaes_cost
+                self.config.loss,
+                _ref_rank_chi2,
+                _ref_rank_cost,
+                _search_chi2,
+                _search_cost,
             )
             if (
                 refinement_result["adoptable"]
@@ -1546,6 +1572,7 @@ def fit_with_cmaes(
     bounds: tuple[np.ndarray, np.ndarray],
     sigma: np.ndarray | None = None,
     config: CMAESWrapperConfig | None = None,
+    rank_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> CMAESResult:
     """Run CMA-ES optimization with default wrapper configuration.
 
@@ -1565,6 +1592,9 @@ def fit_with_cmaes(
         Data uncertainties (optional).
     config : CMAESWrapperConfig | None
         Configuration. Uses defaults if None.
+    rank_residual_fn : Callable | None
+        Data-only residual of a parameter vector, for the polish gate (see
+        :meth:`CMAESWrapper.fit`).
 
     Returns
     -------
@@ -1577,4 +1607,6 @@ def fit_with_cmaes(
     >>> print(f"Best params: {result.parameters}")
     """
     wrapper = CMAESWrapper(config)
-    return wrapper.fit(model_func, xdata, ydata, p0, bounds, sigma)
+    return wrapper.fit(
+        model_func, xdata, ydata, p0, bounds, sigma, rank_residual_fn=rank_residual_fn
+    )

@@ -2412,6 +2412,8 @@ def _fit_joint_cmaes_multi_phi(
                 bounds=(prob.lb, prob.ub),
                 sigma=None,
                 config=cfg_cmaes,
+                # Penalty rows steer both solves; the polish gate ranks by the data rows only.
+                rank_residual_fn=base_residual_fn,
             )
 
         if n_seeds > 1:
@@ -2773,6 +2775,7 @@ def _fit_with_cmaes_held(
     bounds: tuple[np.ndarray, np.ndarray],
     sigma: Any,
     config: Any,
+    rank_residual_fn: Any = None,
 ) -> Any:
     """:func:`fit_with_cmaes` that holds the slots whose bounds are equal.
 
@@ -2783,10 +2786,11 @@ def _fit_with_cmaes_held(
     assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
     lb, ub = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
     held = lb == ub
+    _rank = {} if rank_residual_fn is None else {"rank_residual_fn": rank_residual_fn}
     if not held.any():
         return fit_with_cmaes(
             model_func=model_func, xdata=xdata, ydata=ydata, p0=p0, bounds=bounds,
-            sigma=sigma, config=config,
+            sigma=sigma, config=config, **_rank,
         )  # fmt: skip
     idx = np.flatnonzero(~held)
     full = np.where(held, lb, np.asarray(p0, dtype=np.float64))
@@ -2794,6 +2798,11 @@ def _fit_with_cmaes_held(
     def reduced_model(_x: np.ndarray, *params: Any) -> Any:
         x_full = jnp.asarray(full).at[idx].set(jnp.stack(params).astype(jnp.float64))
         return model_func(_x, *[x_full[i] for i in range(full.size)])
+
+    def reduced_rank(q: np.ndarray) -> np.ndarray:
+        x_full = full.copy()
+        x_full[idx] = np.asarray(q, dtype=np.float64)
+        return np.asarray(rank_residual_fn(x_full))
 
     res = fit_with_cmaes(
         model_func=reduced_model,
@@ -2803,6 +2812,7 @@ def _fit_with_cmaes_held(
         bounds=(lb[idx], ub[idx]),
         sigma=sigma,
         config=config,
+        **({} if rank_residual_fn is None else {"rank_residual_fn": reduced_rank}),
     )
     if res.parameters is not None:
         params = full.copy()
