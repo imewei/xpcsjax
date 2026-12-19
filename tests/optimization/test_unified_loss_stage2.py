@@ -1149,6 +1149,67 @@ def test_laminar_layer2_returns_a_candidate_that_costs_no_more() -> None:
     np.testing.assert_allclose(np.asarray(spy.result[0]), p0)
 
 
+def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Public fit: sigma 1e-11 on one of four angles; covariance and chi-squared share 270 rows."""
+    from xpcsjax.optimization.nlsq import wrapper as wrapper_module
+    from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+    from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
+
+    n_phi, n_t = 4, 10
+    forced = StrategyDecision(
+        strategy=NLSQStrategy.HYBRID_STREAMING,
+        threshold_gb=1000.0,
+        index_memory_gb=0.001,
+        peak_memory_gb=0.001,
+        reason="forced",
+    )
+    monkeypatch.setattr(wrapper_module, "select_nlsq_strategy", lambda *a, **k: forced)
+    monkeypatch.setattr(wrapper_module, "STRATIFIED_LS_MIN_POINTS", 1)  # a small fixture
+    raw = helpers._synthetic_data("static_isotropic", n_t=n_t, n_phi=n_phi)
+    t = np.arange(1, n_t + 1) * helpers.DT
+    t1, t2 = np.meshgrid(t, t, indexing="ij")
+    sigma = np.ones((n_phi, n_t, n_t))
+    sigma[0] = 1e-11  # below SIGMA_FLOOR: the layer-2 objective zeroes the angle's rows
+
+    def stratify(self: Any, *args: Any, **kwargs: Any) -> Any:
+        return types.SimpleNamespace(
+            phi_flat=np.repeat(raw["phi"], n_t * n_t),
+            t1_flat=np.tile(t1.ravel(), n_phi),
+            t2_flat=np.tile(t2.ravel(), n_phi),
+            g2_flat=np.concatenate([raw["g2"][i].ravel() for i in range(n_phi)]),
+            sigma=sigma,
+            q=helpers.Q,
+            L=helpers.L,
+            dt=helpers.DT,
+        )
+
+    monkeypatch.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", stratify)
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", _solver_at_start)
+    nlsq_block = {
+        "use_streaming": True,
+        "loss": "soft_l1",
+        "hybrid_streaming": {"enable": True, "chunk_size": 100_000},
+        "anti_degeneracy": {
+            "per_angle_mode": "individual",
+            "hierarchical": {"enable": True, "max_outer_iterations": 1},
+        },
+    }
+    config = ConfigManager(
+        config_override=helpers._config(
+            "static_isotropic", extra_top={"optimization": {"nlsq": nlsq_block}}
+        )
+    )
+    result = fit_nlsq_jax(raw, config, use_adapter=False)
+
+    assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
+    n_observed, n_params = 3 * n_t * (n_t - 1), 2 * n_phi + 3  # 270 observed rows
+    assert result.reduced_chi_squared == pytest.approx(
+        result.chi_squared / (n_observed - n_params), rel=1e-9
+    )
+
+
 def test_laminar_layer2_keeps_the_reweighted_covariance_it_computed() -> None:
     spy = _laminar_layer2("soft_l1", stub="known")
     assert spy.result is not None

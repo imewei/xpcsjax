@@ -473,6 +473,9 @@ def run_stratified_ls_route(
                 n_observed = _laminar_observed_rows(
                     analysis_mode, stratified_data, chunked_data, info
                 )
+                if n_observed is None and analysis_mode != AnalysisMode.LAMINAR_FLOW:
+                    # A robust static layer-2 fit publishes the rows its objective observed.
+                    n_observed = info.get("n_observed")
 
                 # Get execution time
                 execution_time = time.time() - start_time

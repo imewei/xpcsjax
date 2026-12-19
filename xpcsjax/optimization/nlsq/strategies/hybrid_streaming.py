@@ -1533,6 +1533,7 @@ def fit_with_stratified_hybrid_streaming(
     start_cost = end_cost = float("nan")
     solve_applied_loss = False  # set where the plain solve below ran with the loss applied
     no_observed_rows = False  # set where layer 2 finds every row masked
+    n_static_observed: int | None = None  # a robust static layer-2 fit's observed-row count
     covariance_unknown_reason: str | None = None
     if whitened_route:
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
@@ -1722,6 +1723,8 @@ def fit_with_stratified_hybrid_streaming(
             n_hier_data = int(np.count_nonzero(observed_sigma_mask(sigma)))
         n_hier_params = len(hier_result.x)
         no_observed_dof = counts_observed and n_hier_data <= n_hier_params
+        if counts_observed and not is_laminar_flow:
+            n_static_observed = n_hier_data  # published: the public chi-squared divides by it
         # Every residual is zero: a zero cost is no fit (robust loss only; ``linear`` is as before).
         no_observed_rows = loss != "linear" and n_hier_data == 0
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
@@ -2126,6 +2129,8 @@ def fit_with_stratified_hybrid_streaming(
         "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
     info["solve_applied_loss"] = solve_applied_loss
+    if n_static_observed is not None:
+        info["n_observed"] = n_static_observed
     if no_observed_rows:
         info["success"] = False
         info["failure_reason"] = "no observations: every row is masked"
