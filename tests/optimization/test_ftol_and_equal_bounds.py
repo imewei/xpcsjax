@@ -113,7 +113,7 @@ def test_search_that_never_found_a_finite_fitness_is_not_converged(monkeypatch):
     [("ftol", "good", "converged"), ("non_finite_fitness", "marginal", "failed")],
 )
 def test_kept_cmaes_vector_is_reported_by_its_end_reason(monkeypatch, reason, quality, status):
-    def fake(model_func, xdata, ydata, p0, bounds, sigma=None, config=None):
+    def fake(model_func, xdata, ydata, p0, bounds, sigma=None, config=None, rank_residual_fn=None):
         return CMAESResult(
             parameters=np.asarray(p0, dtype=np.float64),
             covariance=None,
@@ -650,7 +650,7 @@ def test_refined_values_carry_the_refinement_verdict(monkeypatch, reason, max_nf
 @pytest.mark.skipif(not hc.HAS_CMAES, reason="cmaes backend not importable")
 @pytest.mark.parametrize(("per_angle_mode", "n_phi"), [("individual", 2), ("auto", 3)])
 def test_joint_search_needs_its_refinement_to_converge_too(monkeypatch, per_angle_mode, n_phi):
-    def fake(model_func, xdata, ydata, p0, bounds, sigma=None, config=None):
+    def fake(model_func, xdata, ydata, p0, bounds, sigma=None, config=None, rank_residual_fn=None):
         return CMAESResult(
             parameters=np.asarray(p0, dtype=np.float64),
             covariance=None,
