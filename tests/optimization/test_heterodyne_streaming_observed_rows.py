@@ -109,6 +109,29 @@ def test_robust_layer2_ssr_sums_the_rows_the_objective_uses(
     assert info["n_data_points"] == int(keep.sum())
 
 
+@pytest.mark.parametrize("hold_contrast", [False, True], ids=["plain", "held"])
+def test_robust_plain_solve_counts_and_sums_the_rows_it_solved_with_one_sub_floor_row(
+    monkeypatch: pytest.MonkeyPatch, hold_contrast: bool
+) -> None:
+    """One sigma of 1e-11 among sigma 1: the plain solve drops that row, so the observation count,
+    the covariance divisor, the SSR and the frozen baseline must drop it too."""
+    info, seen, _, strat, popt, (model, names, mode) = _fit(
+        "soft_l1", monkeypatch, mode="averaged", hold_contrast=hold_contrast, spike=0.5,
+        well_posed=True,
+    )  # fmt: skip
+    model_fn, x_data, y_data, _, meta = hs.build_heterodyne_pointwise_model(
+        stratified_data=strat, model=model, physical_param_names=names, per_angle_mode=mode
+    )
+    keep = observed_sigma_mask(meta["sigma"])
+    assert not keep.all()
+    assert info["n_data_points"] == int(keep.sum()) < info["n_data_rows"]
+    assert seen and set(seen) == {info["n_data_points"]}  # the covariance divisor
+    sq = (np.asarray(y_data) - np.asarray(model_fn(x_data, *popt))) ** 2
+    np.testing.assert_allclose(info["ssr"], sq[keep].sum(), rtol=1e-12)
+    assert sq[~keep].sum() > 0.2  # the dropped row's spike would have shown up in a full sum
+    assert info["ssr_frozen_baseline"] >= 0.0
+
+
 def test_linear_counts_every_positive_sigma_row(monkeypatch: pytest.MonkeyPatch) -> None:
     info, *_ = _fit("linear", monkeypatch)
     assert info["n_data_points"] == info["n_data_rows"]

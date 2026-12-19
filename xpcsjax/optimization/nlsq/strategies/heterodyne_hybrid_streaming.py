@@ -924,8 +924,13 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     else:
         bounds_arg = None
 
-    # Rows the robust layer-2 objective uses (None: every route that is not robust layer 2).
-    l2_observed: np.ndarray | None = None
+    # The rows a robust solve uses, plain or layer 2 (sigma above the floor): one mask for the
+    # observation count, the covariance and the reported SSR (None: ``linear``, or no sigma).
+    l2_observed: np.ndarray | None = (
+        observed_sigma_mask(meta["sigma"])
+        if loss != "linear" and meta.get("sigma") is not None
+        else None
+    )
 
     # Held head slots leave the solver vector and come back at its boundary.
     vec_free = np.ones(len(p0_arr), dtype=bool)
@@ -1216,6 +1221,8 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                 n_params_effective=n_params_effective,
                 chunk_size=int(cfg.chunk_size),
                 loss=loss,
+                # The solved rows are the observed ones: the same mask as the count and the SSR.
+                n_observations=None if l2_observed is None else int(np.count_nonzero(l2_observed)),
             )
         pcov, _, _plain_cov_placeholder = finalize_covariance(
             None if _raw_pcov is None else np.asarray(_raw_pcov, dtype=np.float64), n
