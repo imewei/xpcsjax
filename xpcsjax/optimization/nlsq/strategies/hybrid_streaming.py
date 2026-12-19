@@ -9,6 +9,7 @@ This module provides:
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from typing import Any, cast
@@ -1686,6 +1687,28 @@ def fit_with_stratified_hybrid_streaming(
             bounds=fit_bounds,
             outer_iteration_callback=shear_weight_update_callback,
         )
+
+        if loss != "linear":
+            # The block stages carry no descent guarantee across outer iterations (and the L5
+            # weights move between them): return the start unless the result costs no more, both
+            # on the final weights, the penalty included. ``linear`` is as before.
+            _weights = _current_shear_weights()
+            _start_cost = float(objective.value_and_grad(fit_initial_params, _weights)[0])
+            _end_cost = float(objective.value_and_grad(hier_result.x, _weights)[0])
+            if np.isfinite(_start_cost) and not (
+                np.isfinite(_end_cost) and _end_cost <= _start_cost * (1 + whitened._COST_RTOL)
+            ):
+                logger.warning(
+                    f"Layer 2 cost {_end_cost:.6e} exceeds the start's {_start_cost:.6e}; "
+                    "keeping the start."
+                )
+                hier_result = dataclasses.replace(
+                    hier_result,
+                    x=np.asarray(fit_initial_params, dtype=np.float64).copy(),
+                    fun=_start_cost,
+                    success=False,
+                    message="Layer 2 raised the cost; kept the start",
+                )
 
         # Compute covariance from Hessian of loss function (BUG-15 fix)
         # Gauss-Newton approximation: H ≈ 2 * J^T J for least-squares loss

@@ -1089,6 +1089,66 @@ def test_static_layer2_with_every_row_masked_is_no_fit() -> None:
     assert np.all(np.isnan(pcov)) and info["covariance_is_placeholder"] is True
 
 
+def _layer2_returning(shift: float) -> tuple[_Layer2Spy, np.ndarray]:
+    """A laminar robust layer-2 fit whose solver returns its start moved by ``shift`` (all slots)."""
+    spy = _Layer2Spy()
+    data, n_phi = _small._laminar_dataset()
+    p0 = np.concatenate([np.full(n_phi, 0.3), np.full(n_phi, 1.0), _PHYSICS])
+
+    def solver(self: Any, **kwargs: Any) -> HierarchicalResult:
+        x = (
+            np.asarray(kwargs["p0"], dtype=np.float64)
+            + shift * np.r_[np.ones(2 * n_phi), np.zeros(7)]
+        )
+        return HierarchicalResult(
+            x=x, fun=float(kwargs["loss_fn"](x)), success=True, n_outer_iterations=1
+        )
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HierarchicalOptimizer, "fit", solver)
+        mp.setattr(hs, "ChunkedObjective", _spy_objective(spy, hs.ChunkedObjective))
+        spy.result = hs.fit_with_stratified_hybrid_streaming(
+            stratified_data=data,
+            per_angle_scaling=True,
+            physical_param_names=_small._PHYSICAL_NAMES,
+            initial_params=p0,
+            bounds=(
+                np.concatenate([np.zeros(n_phi), np.full(n_phi, 0.5), _LOWER]),
+                np.concatenate([np.ones(n_phi) + 1, np.full(n_phi, 1.5) + 1, _UPPER]),
+            ),
+            logger=logging.getLogger(__name__),
+            hybrid_config={"verbose": 0},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": {"enable": True, "max_outer_iterations": 1},
+                "regularization": {"enable": False},
+                "gradient_monitoring": {"enable": False},
+            },
+            loss="soft_l1",
+        )
+    return spy, p0
+
+
+def test_laminar_layer2_keeps_its_start_when_the_returned_vector_costs_more() -> None:
+    spy, p0 = _layer2_returning(0.6)
+    objective = spy.objectives[0]
+
+    def cost_at(q: np.ndarray) -> float:
+        return float(objective.value_and_grad(np.asarray(q), objective.aux)[0])
+
+    moved = p0 + 0.6 * np.r_[np.ones(8), np.zeros(7)]
+    assert cost_at(moved) > cost_at(p0)  # the candidate really is worse
+    assert spy.result is not None
+    np.testing.assert_allclose(np.asarray(spy.result[0]), p0)
+    assert spy.result[2]["success"] is False
+
+
+def test_laminar_layer2_returns_a_candidate_that_costs_no_more() -> None:
+    spy, p0 = _layer2_returning(0.0)  # the start itself: equal cost
+    assert spy.result is not None
+    np.testing.assert_allclose(np.asarray(spy.result[0]), p0)
+
+
 def test_laminar_layer2_keeps_the_reweighted_covariance_it_computed() -> None:
     spy = _laminar_layer2("soft_l1", stub="known")
     assert spy.result is not None
