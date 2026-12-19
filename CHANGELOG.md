@@ -124,8 +124,11 @@ the rendered documentation.
     `refinement_loss` now raises `ValueError` when the configuration is parsed (it used to pass
     through). The polish-skip comparison, the warm-start/search keep-better and the multi-seed
     keep-best compare the cost, so a kept candidate can have a higher `chi_squared` than the one
-    it beat. `CMAESResult` gains a `cost` field and `CMAESWrapper.fit` a `warmstart_cost`
-    argument; log messages of those comparisons say "cost" (also under `linear`).
+    it beat. `CMAESResult` keeps its fields; the cost the comparisons rank by is in
+    `diagnostics["ranking_cost"]` (set by `CMAESWrapper.fit`; `None` when none was computed).
+    `CMAESWrapper.fit` gains `warmstart_cost` and `rank_residual_fn` arguments (the latter ranks
+    the polish by the data rows only, for fits whose residual carries penalty rows). Log messages
+    of those comparisons say "cost" (also under `linear`).
   - New route by loss matrix (`tests/optimization/test_unified_loss_matrix.py`) for the Stage 2
     routes: the configured loss reached the solve (checked on the transformed objective), the cost
     is within 1e-3 of `scipy.optimize.least_squares` with the same loss, and `soft_l1` stays within
