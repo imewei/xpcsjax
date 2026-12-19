@@ -1041,6 +1041,54 @@ def test_laminar_layer2_covariance_is_the_reweighted_one_over_the_observed_rows(
     np.testing.assert_allclose(call["shear_weights"], rob.objectives[0].aux)
 
 
+def _static_layer2(masked_phi: tuple[int, ...]) -> _Layer2Spy:
+    """A static_isotropic individual layer-2 fit whose sigma is below the floor at ``masked_phi``."""
+    spy = _Layer2Spy()
+    data, n_phi = _small._laminar_dataset()
+    sigma = np.ones((n_phi, 5, 5))
+    sigma[list(masked_phi)] = 1e-11  # below SIGMA_FLOOR: the objective zeroes those rows
+    data.sigma = sigma
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HierarchicalOptimizer, "fit", _solver_at_start)
+        mp.setattr(hs, "ChunkedObjective", _spy_objective(spy, hs.ChunkedObjective))
+        _spy_covariance(spy, mp, hs, None)
+        spy.result = hs.fit_with_stratified_hybrid_streaming(
+            stratified_data=data,
+            per_angle_scaling=True,
+            physical_param_names=_small._PHYSICAL_NAMES[:3],
+            initial_params=np.concatenate([np.full(n_phi, 0.3), np.full(n_phi, 1.0), _PHYSICS[:3]]),
+            bounds=(
+                np.concatenate([np.zeros(n_phi), np.full(n_phi, 0.5), _LOWER[:3]]),
+                np.concatenate([np.ones(n_phi), np.full(n_phi, 1.5), _UPPER[:3]]),
+            ),
+            logger=logging.getLogger(__name__),
+            hybrid_config={"verbose": 0},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": {"enable": True, "max_outer_iterations": 1},
+                "regularization": {"enable": False},
+                "gradient_monitoring": {"enable": False},
+            },
+            loss="soft_l1",
+        )
+    return spy
+
+
+def test_static_layer2_counts_the_rows_its_objective_observes() -> None:
+    spy = _static_layer2((0,))  # one angle of four: 20 of 80 rows masked
+    (call,) = spy.covariance_calls
+    assert call["n_observations"] == 60  # the observed rows, not all 80
+    assert spy.result is not None and spy.result[2]["success"] is True
+
+
+def test_static_layer2_with_every_row_masked_is_no_fit() -> None:
+    spy = _static_layer2((0, 1, 2, 3))
+    assert spy.result is not None
+    _, pcov, info = spy.result
+    assert info["success"] is False and "no observations" in info["failure_reason"]
+    assert np.all(np.isnan(pcov)) and info["covariance_is_placeholder"] is True
+
+
 def test_laminar_layer2_keeps_the_reweighted_covariance_it_computed() -> None:
     spy = _laminar_layer2("soft_l1", stub="known")
     assert spy.result is not None

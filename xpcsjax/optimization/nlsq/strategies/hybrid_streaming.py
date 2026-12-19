@@ -1691,14 +1691,16 @@ def fit_with_stratified_hybrid_streaming(
         # Gauss-Newton approximation: H ≈ 2 * J^T J for least-squares loss
         # So pcov = s² * inv(J^T J) ≈ 2 * s² * inv(H)
         # laminar_flow counts the observed rows: the diagonal is already
-        # filtered out, and a masked sigma adds nothing to the loss.
+        # filtered out, and a masked sigma adds nothing to the loss. A robust loss does so in
+        # every mode (the objective masks the same rows); ``linear`` static keeps its row count.
+        counts_observed = is_laminar_flow or loss != "linear"
         n_hier_data = len(y_data)
-        if is_laminar_flow and sigma is not None:
+        if counts_observed and sigma is not None:
             n_hier_data = int(np.count_nonzero(observed_sigma_mask(sigma)))
         n_hier_params = len(hier_result.x)
-        no_observed_dof = is_laminar_flow and n_hier_data <= n_hier_params
+        no_observed_dof = counts_observed and n_hier_data <= n_hier_params
         # Every residual is zero: a zero cost is no fit (robust loss only; ``linear`` is as before).
-        no_observed_rows = loss != "linear" and is_laminar_flow and n_hier_data == 0
+        no_observed_rows = loss != "linear" and n_hier_data == 0
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
         # A robust loss: the Hessian of rho is not the normal matrix nlsq reports, so the
         # covariance is the reweighted Gauss-Newton one (below); ``linear`` keeps the Hessian.
