@@ -391,10 +391,12 @@ def stamp_accumulated_cost(
     """Attach an already accumulated ``cost`` (the out-of-core route has no residual vector).
 
     Same rules as :func:`stamp_cost`: ``inf`` marks a non-finite cost or a sum of squares
-    ``ssr`` (the published chi-squared) that overflowed; a no-op under ``linear``, outside
-    :func:`ranking_costs` or when the producing solve was not ``loss_aware``.
+    ``ssr`` (the published chi-squared) that overflowed; a no-op under ``linear`` or when the
+    producing solve was not ``loss_aware``. Unlike :func:`stamp_fit` it does not look at
+    :func:`ranking_costs`: its caller passes a loss only when the wrapper was asked to rank
+    (``_rank_cost``), the same explicit request :func:`stamp_cost` honours.
     """
-    if loss_aware and loss != "linear" and _RANKING.get():
+    if loss_aware and loss != "linear":
         ok = math.isfinite(cost) and math.isfinite(ssr)
         result.__dict__[COST_ATTR] = float(cost) if ok else math.inf
 

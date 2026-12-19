@@ -467,7 +467,9 @@ def test_the_route_carries_the_accumulated_cost_for_ranking():
         assert take_cost(_route(fit, loss_name="soft_l1", rank_loss="soft_l1")) == 77.5
         # Nobody asked to rank: no cost is attached (and linear never attaches one).
         assert take_cost(_route(fit, loss_name="soft_l1")) is None
-    assert take_cost(_route(fit, loss_name="soft_l1", rank_loss="soft_l1")) is None
+    # The explicit ``rank_loss`` is the request, as for every other homodyne route: a multistart
+    # worker passes ``_rank_cost=True`` without entering ``ranking_costs()``.
+    assert take_cost(_route(fit, loss_name="soft_l1", rank_loss="soft_l1")) == 77.5
     fit, _ = _canned()  # a linear accumulator reports no cost
     with ranking_costs():
         assert take_cost(_route(fit, rank_loss="soft_l1")) is None
@@ -517,6 +519,37 @@ def test_the_wrapper_fits_the_configured_loss_out_of_core(monkeypatch, optimizat
 
     assert result.recovery_actions == ["out_of_core_delegation"]
     assert losses == [expected]
+
+
+def test_a_multistart_worker_ranks_an_out_of_core_start_by_its_cost(monkeypatch):
+    """The worker asks for the cost itself (``_rank_cost=True``), outside any ``ranking_costs()``
+    block: the out-of-core start must still arrive scored, not ranked by chi-squared."""
+    from tests.optimization.test_homodyne_covariance_contract import _force_strategy
+    from xpcsjax.optimization.nlsq import core
+
+    _force_strategy(monkeypatch, "OUT_OF_CORE")
+    optimization = {"max_iterations": 3, "nlsq": {"max_iterations": 3, "loss": "soft_l1"}}
+    config = ConfigManager(
+        config_override=helpers._config(
+            "static_isotropic", extra_top={"optimization": optimization}
+        )
+    )
+    worker = core._SingleFitWorker(config, True, "static_isotropic")
+    values = dict(
+        zip(
+            config.config["initial_parameters"]["parameter_names"],
+            config.config["initial_parameters"]["values"],
+            strict=True,
+        )
+    )
+    start = np.array(
+        [
+            values.get(n, 0.5 if n == "contrast" else 1.0)
+            for n in core._get_param_names("static_isotropic")
+        ]
+    )
+    out = worker(helpers._synthetic_data("static_isotropic"), start)
+    assert out.data_cost is not None and np.isfinite(out.data_cost)
 
 
 def test_both_out_of_core_call_sites_pass_the_loss_and_the_ranking_loss():
