@@ -1030,11 +1030,7 @@ def fit_with_stratified_hybrid_streaming(
     # Prepare residual weighting for NLSQ optimizer (Layer 5 of Anti-Degeneracy)
     # Homodyne computes shear-sensitivity weights and passes them to NLSQ
     # as generic residual weights - NLSQ doesn't need to know about XPCS physics
-    # A non-linear loss takes the weights inside the residual instead (``rho(w * r**2)``, layer 2's
-    # objective): nlsq would apply them to the already transformed model (``w * rho(r**2)``) and
-    # only in its warm-up. ``linear`` keeps the backend weighting as before.
-    _fold_shear_weights = loss != "linear" and shear_weighter is not None and not use_hierarchical
-    enable_residual_weighting = shear_weighter is not None and not _fold_shear_weights
+    enable_residual_weighting = shear_weighter is not None
     residual_weights_list = None
     if enable_residual_weighting:
         # Compute shear-sensitivity weights in xpcsjax, pass to NLSQ as generic weights
@@ -1532,19 +1528,6 @@ def fit_with_stratified_hybrid_streaming(
 
     if _whiten_held:
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
-    if _fold_shear_weights:
-        assert shear_weighter is not None  # guarded by _fold_shear_weights
-        # The residual is multiplied by sqrt(w) of its angle (column 0): model and data, so the
-        # solve, the guard and the covariance all see ``sqrt(w) * (y - model)``.
-        _root_w = jnp.sqrt(jnp.asarray(shear_weighter.get_weights(), dtype=jnp.float64))
-        _unweighted_fn = active_model_fn
-
-        def active_model_fn(x_batch: Any, *params: Any) -> Any:
-            model = _unweighted_fn(x_batch, *params)
-            angle = jnp.asarray(x_batch)[..., 0].astype(jnp.int32)
-            return model * _root_w[angle].reshape(jnp.shape(model))
-
-        y_data = y_data * np.asarray(_root_w)[x_data[:, 0].astype(np.int64)]
     used_least_squares_start = False
     start_cost = end_cost = float("nan")
     solve_applied_loss = False  # set where the plain solve below ran with the loss applied
