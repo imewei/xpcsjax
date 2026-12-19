@@ -1229,6 +1229,62 @@ def _heterodyne_layer2_cached(loss: str, weighted: bool, stub: bool | str) -> _L
     return spy
 
 
+def _heterodyne_layer2_returning(shift: float) -> tuple[_Layer2Spy, np.ndarray, np.ndarray]:
+    """A robust two_component layer-2 fit whose solver returns its start, scaling head moved.
+
+    Returns the spy, the native start vector the solver was given and the vector it returned.
+    """
+    spy = _Layer2Spy()
+    model, strat = _het_l2._dataset()
+    lower, upper = model.param_manager.get_bounds()
+    seen: dict[str, np.ndarray] = {}
+
+    def solver(self: Any, **kwargs: Any) -> HierarchicalResult:
+        p0 = np.asarray(kwargs["p0"], dtype=np.float64)
+        n_scaling = len(p0) - 14
+        x = p0 + shift * np.r_[np.ones(n_scaling), np.zeros(14)]
+        seen["p0"], seen["x"] = p0, x
+        return HierarchicalResult(
+            x=x, fun=float(kwargs["loss_fn"](x)), success=True, n_outer_iterations=1
+        )
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HierarchicalOptimizer, "fit", solver)
+        mp.setattr(
+            heterodyne_streaming,
+            "ChunkedObjective",
+            _spy_objective(spy, heterodyne_streaming.ChunkedObjective),
+        )
+        spy.result = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne(
+            stratified_data=strat,
+            model=model,
+            physical_param_names=list(model.param_manager.varying_names),
+            initial_params=np.asarray(model.param_manager.get_initial_values(), dtype=np.float64),
+            bounds=(np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
+            hybrid_config={"verbose": 0, "chunk_size": 32},
+            anti_degeneracy_config={
+                "per_angle_mode": "individual",
+                "hierarchical": _het_l2._HIERARCHICAL,
+                "regularization": {"enable": False},
+            },
+            loss="soft_l1",
+        )
+    return spy, seen["p0"], seen["x"]
+
+
+def test_two_component_layer2_keeps_its_start_when_the_returned_vector_costs_more() -> None:
+    spy, p0, moved = _heterodyne_layer2_returning(0.6)
+    objective = spy.objectives[0]
+
+    def cost_at(q: np.ndarray) -> float:
+        return float(objective.value_and_grad(np.asarray(q))[0])
+
+    assert cost_at(moved) > cost_at(p0)  # the candidate really is worse
+    assert spy.result is not None
+    np.testing.assert_allclose(np.asarray(spy.result[0]), p0)
+    assert spy.result[2]["success"] is False
+
+
 @pytest.mark.parametrize("loss", ["soft_l1", "cauchy"])
 def test_two_component_layer2_data_term_is_rho_of_the_sigma_divided_residual(loss: str) -> None:
     lin, rob = _heterodyne_layer2("linear", True), _heterodyne_layer2(loss, True)

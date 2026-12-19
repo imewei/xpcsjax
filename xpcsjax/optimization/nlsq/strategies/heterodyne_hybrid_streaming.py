@@ -15,6 +15,7 @@ fit_with_stratified_hybrid_streaming_heterodyne(*, stratified_data, model,
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING, Any
 
 import jax
@@ -1035,6 +1036,26 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             bounds=(bounds_arg[0], bounds_arg[1]),
             outer_iteration_callback=None,  # no shear update for heterodyne
         )
+
+        if loss != "linear":
+            # The block stages carry no descent guarantee: return the start unless the result
+            # costs no more on the same objective (L3 penalty included). ``linear`` is as before.
+            _start_cost = _hier_loss(np.asarray(p0_arr, dtype=np.float64))
+            _end_cost = _hier_loss(np.asarray(hier_result.x, dtype=np.float64))
+            if np.isfinite(_start_cost) and not (
+                np.isfinite(_end_cost) and _end_cost <= _start_cost * (1 + whitened._COST_RTOL)
+            ):
+                logger.warning(
+                    f"Layer 2 cost {_end_cost:.6e} exceeds the start's {_start_cost:.6e}; "
+                    "keeping the start."
+                )
+                hier_result = dataclasses.replace(
+                    hier_result,
+                    x=np.asarray(p0_arr, dtype=np.float64).copy(),
+                    fun=_start_cost,
+                    success=False,
+                    message="Layer 2 raised the cost; kept the start",
+                )
 
         popt = np.asarray(hier_result.x, dtype=np.float64)
         n = len(popt)
