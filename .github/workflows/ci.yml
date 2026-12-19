@@ -185,6 +185,8 @@ jobs:
             --deselect "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
             --deselect "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
             --deselect "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective" \
             --splits 4 --group ${{ matrix.shard }}
           if [ "${{ matrix.shard }}" = "1" ]; then
             uv run pytest -v -p no:xdist \
@@ -194,7 +196,9 @@ jobs:
               "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
               "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
               "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
-              "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix"
+              "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+              "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+              "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective"
           fi
       # Retry the entire Test step once if the runner-side cancellation was
       # the cause. CI infra occasionally cancels jobs in-flight with no test
@@ -261,6 +265,8 @@ jobs:
             --deselect "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
             --deselect "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
             --deselect "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective" \
             --splits 4 --group ${{ matrix.shard }}
           if [ "${{ matrix.shard }}" = "1" ]; then
             uv run pytest -v -p no:xdist \
@@ -270,7 +276,9 @@ jobs:
               "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
               "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
               "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
-              "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix"
+              "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+              "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+              "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective"
           fi
 
   # macos-latest/windows-latest: never observed hit by the runner-shutdown
@@ -357,7 +365,9 @@ jobs:
             --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
             --deselect "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
             --deselect "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
-            --deselect "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix"
+            --deselect "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective"
           uv run pytest -v -p no:xdist \
             "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
@@ -365,7 +375,9 @@ jobs:
             "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
             "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
             "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
-            "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix"
+            "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+            "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+            "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective"
       # See test-ubuntu's "Retry Test on runner-cancel flake" step above
       # for the full rationale (why `cancelled()` is required, and why this
       # is scoped to `push` events only) -- identical logic applies here.
@@ -388,7 +400,9 @@ jobs:
             --deselect "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
             --deselect "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
             --deselect "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
-            --deselect "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix"
+            --deselect "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+            --deselect "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective"
           uv run pytest -v -p no:xdist \
             "tests/optimization/test_heterodyne_joint_escapes.py::test_individual_cmaes_escape_returns_scaling_first" \
             "tests/gui/test_worker_handle.py::test_handle_synthesizes_died_on_abnormal_exit" \
@@ -396,4 +410,6 @@ jobs:
             "tests/optimization/test_multistart_stalled_worker.py::test_stalled_workers_are_terminated_on_timeout" \
             "tests/optimization/test_unified_loss_reference.py::test_reference_matrix" \
             "tests/optimization/test_unified_loss_reference.py::test_noise_only_soft_l1_stays_within_noise_of_linear" \
-            "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix"
+            "tests/optimization/test_unified_loss_matrix.py::test_route_loss_matrix" \
+            "tests/optimization/test_unified_loss_stage2.py::test_real_laminar_layer2_reaches_the_direct_minimum_of_its_objective" \
+            "tests/optimization/test_unified_loss_stage2.py::test_real_two_component_layer2_reaches_the_direct_minimum_of_its_objective"
