@@ -2989,9 +2989,9 @@ def fit_nlsq_cmaes(
                 parameters=nlsq_warmstart_params,
                 covariance=nlsq_warmstart_cov,
                 chi_squared=nlsq_warmstart_chi2,
-                cost=nlsq_warmstart_cost,
                 success=True,
                 diagnostics={
+                    "ranking_cost": nlsq_warmstart_cost,
                     "selected": "nlsq_warmstart_auto_skip",
                     "converged": nlsq_warmstart_converged,
                     "warmstart_reduced_chi2": warmstart_reduced_chi2,
@@ -3035,7 +3035,11 @@ def fit_nlsq_cmaes(
         _loss = wrapper.config.loss
         _cmaes_chi2 = float(cmaes_result.chi_squared)
         _rank_warm, _rank_cmaes = ranked_pair(
-            _loss, nlsq_warmstart_chi2, nlsq_warmstart_cost, _cmaes_chi2, cmaes_result.cost
+            _loss,
+            nlsq_warmstart_chi2,
+            nlsq_warmstart_cost,
+            _cmaes_chi2,
+            cmaes_result.diagnostics.get("ranking_cost"),
         )
         _cmaes_wins = (
             np.isfinite(_cmaes_chi2) and np.isfinite(_rank_cmaes) and not (_rank_warm < _rank_cmaes)
@@ -3052,10 +3056,10 @@ def fit_nlsq_cmaes(
                 parameters=nlsq_warmstart_params,
                 covariance=nlsq_warmstart_cov,
                 chi_squared=nlsq_warmstart_chi2,
-                cost=nlsq_warmstart_cost,
                 success=True,
                 diagnostics={
                     **cmaes_result.diagnostics,
+                    "ranking_cost": nlsq_warmstart_cost,
                     "selected": "nlsq_warmstart",
                     "converged": nlsq_warmstart_converged,
                     "cmaes_chi_squared": cmaes_result.chi_squared,
@@ -3069,7 +3073,7 @@ def fit_nlsq_cmaes(
                         "chi-squared"
                         if _loss == "linear"
                         or nlsq_warmstart_cost is None
-                        or cmaes_result.cost is None
+                        or cmaes_result.diagnostics.get("ranking_cost") is None
                         else f"{_loss} cost"
                     )
                     + ")"
@@ -3105,7 +3109,11 @@ def fit_nlsq_cmaes(
             if not np.isfinite(start_cost):
                 start_cost = float("inf")  # an ineligible start: the guard does not apply
             _rank_start, _rank_search = ranked_pair(
-                _loss, start_chi2, start_cost, cmaes_result.chi_squared, cmaes_result.cost
+                _loss,
+                start_chi2,
+                start_cost,
+                cmaes_result.chi_squared,
+                cmaes_result.diagnostics.get("ranking_cost"),
             )
             if (
                 np.isfinite(start_chi2)
@@ -3121,10 +3129,10 @@ def fit_nlsq_cmaes(
                     parameters=x0_start,
                     covariance=None,
                     chi_squared=start_chi2,
-                    cost=start_cost,
                     success=False,
                     diagnostics={
                         **cmaes_result.diagnostics,
+                        "ranking_cost": start_cost,
                         "selected": "start",
                         "converged": False,
                         "cmaes_chi_squared": cmaes_result.chi_squared,

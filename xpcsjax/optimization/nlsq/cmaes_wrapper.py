@@ -582,12 +582,6 @@ class CMAESResult:
         Whether result was refined with NLSQ L-M.
     message : str
         Convergence message.
-    cost : float | None
-        Cost of the configured ``loss`` at ``parameters`` (``sum(rho(r**2))`` of the
-        sigma-weighted raw residual), the unit every keep-better comparison ranks by.
-        Equals ``chi_squared`` under ``linear``. ``None`` when the producer did not
-        compute one; a comparison then falls back to ``chi_squared`` on both sides.
-        ``chi_squared`` itself stays the plain sum of squares.
     """
 
     parameters: np.ndarray
@@ -598,7 +592,6 @@ class CMAESResult:
     method_used: str = "cmaes"
     nlsq_refined: bool = False
     message: str = ""
-    cost: float | None = None
 
 
 class CMAESWrapper:
@@ -1551,11 +1544,15 @@ class CMAESWrapper:
         else:
             message = f"CMA-ES did not converge (reason={convergence_reason})"
 
+        # The cost of the configured loss at the result, the unit every keep-better comparison
+        # ranks by (``chi_squared`` stays the plain sum of squares); ``None``: none was computed.
+        diagnostics["ranking_cost"] = (
+            best_chi_squared if self.config.loss == "linear" else best_cost
+        )
         return CMAESResult(
             parameters=best_params,
             covariance=best_covariance,
             chi_squared=best_chi_squared,
-            cost=best_chi_squared if self.config.loss == "linear" else best_cost,
             success=success,
             diagnostics=diagnostics,
             method_used="cmaes",

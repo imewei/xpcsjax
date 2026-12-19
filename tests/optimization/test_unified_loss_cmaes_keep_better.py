@@ -56,15 +56,31 @@ def test_the_synthetic_pair_ranks_oppositely_by_ssr_and_by_cost() -> None:
 # --- cmaes_wrapper: the result carries the cost, the polish is judged on it -----------------
 
 
+def test_cmaes_result_has_no_new_public_field() -> None:
+    """The ranking cost rides in ``diagnostics``; the dataclass keeps the fields it had on main."""
+    from dataclasses import fields
+
+    assert [f.name for f in fields(CMAESResult)] == [
+        "parameters",
+        "covariance",
+        "chi_squared",
+        "success",
+        "diagnostics",
+        "method_used",
+        "nlsq_refined",
+        "message",
+    ]
+
+
 @pytest.mark.parametrize("loss", ["linear", "soft_l1"])
 def test_result_cost_is_the_configured_loss_cost_of_the_raw_residual(loss: str) -> None:
     x, y = _outlier_data()
     res = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=_cfg(loss))
     raw = y - np.asarray(_model(x, *res.parameters))
     assert res.chi_squared == pytest.approx(float(np.sum(raw**2)))
-    assert res.cost == pytest.approx(host_cost(raw, loss))
+    assert res.diagnostics["ranking_cost"] == pytest.approx(host_cost(raw, loss))
     if loss == "linear":
-        assert res.cost == res.chi_squared
+        assert res.diagnostics["ranking_cost"] == res.chi_squared
 
 
 def _crafted_refinement(chi_squared: float, cost: float) -> Any:
@@ -196,7 +212,7 @@ def test_a_polish_that_pulls_the_fit_back_toward_the_outliers_is_not_adopted() -
     res = fit_with_cmaes(_model, x, y, _P0, _BOUNDS, config=cfg)
     polish = CMAESWrapper(cfg)._run_nlsq_refinement(_model, x, y, res.parameters, _BOUNDS)
     assert polish["chi_squared"] < res.chi_squared  # the premise: SSR improves ...
-    assert polish["cost"] > res.cost  # ... while the robust cost gets worse
+    assert polish["cost"] > res.diagnostics["ranking_cost"]  # ... while the robust cost gets worse
     assert res.nlsq_refined is False
     assert res.diagnostics.get("refinement_rejected") is True
     # the search's robust answer is kept: nearer the truth than the polish
@@ -265,10 +281,9 @@ def _search(parameters: Any, chi2: float, cost: float | None) -> CMAESResult:
         covariance=None,
         chi_squared=chi2,
         success=True,
-        diagnostics={"convergence_reason": "ftol", "converged": True},
+        diagnostics={"convergence_reason": "ftol", "converged": True, "ranking_cost": cost},
         method_used="cmaes",
         nlsq_refined=True,
-        cost=cost,
     )
 
 
@@ -665,6 +680,7 @@ def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
         prob.meta["base_residual_fn"] = lambda x: _two_scale(
             (x[0] - x0[0]) / _U, (x[1] - x0[1]) / _U, n_rows
         )
+        seen["data_only"] = prob.meta["base_residual_fn"]
         return prob
 
     def at(point: tuple[float, float]) -> np.ndarray:
@@ -692,19 +708,22 @@ def test_joint_escape_keeps_the_candidate_with_the_lower_cost(
 
     monkeypatch.setattr(heterodyne_core, "_build_joint_problem", build)
     monkeypatch.setattr(heterodyne_core, "_fit_joint_multi_phi", fake_warm)
-    monkeypatch.setattr(
-        heterodyne_core,
-        "_fit_with_cmaes_held",
-        lambda **kw: CMAESResult(
+
+    def held(**kw: Any) -> CMAESResult:
+        seen["rank_residual_fn"] = kw.get("rank_residual_fn")
+        return CMAESResult(
             parameters=at(_BIG),
             covariance=None,
             chi_squared=0.0,
             success=True,
             diagnostics={"converged": True, "convergence_reason": "ftol"},
-        ),
-    )
+        )
+
+    monkeypatch.setattr(heterodyne_core, "_fit_with_cmaes_held", held)
     with caplog.at_level(logging.INFO, logger=heterodyne_core.logger.name):
         heterodyne_core._fit_joint_cmaes_multi_phi(model, c2, phi, config, None)
+    # the polish gate ranks by the data rows (no penalty rows) under every loss it is given
+    assert seen["rank_residual_fn"] is seen["data_only"]
     kept = [r.getMessage() for r in caplog.records if "Joint CMA-ES escape: warm" in r.getMessage()]
     assert len(kept) == 1 and f"kept {tag} " in kept[0]
     (seed_line,) = [r.getMessage() for r in caplog.records if "kept seed=" in r.getMessage()]
