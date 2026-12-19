@@ -16,6 +16,7 @@ import pytest
 
 from tests.optimization.test_heterodyne_hybrid_streaming import _make_synthetic_heterodyne
 from tests.optimization.test_unified_loss_matrix import _two_component_problem
+from xpcsjax.optimization.exceptions import NLSQNoObservationsError
 from xpcsjax.optimization.nlsq.data_prep import observed_sigma_mask
 from xpcsjax.optimization.nlsq.heterodyne_result_builder import build_hybrid_streaming_result
 from xpcsjax.optimization.nlsq.heterodyne_stratified_data import build_heterodyne_stratified_data
@@ -117,12 +118,12 @@ def test_linear_counts_every_positive_sigma_row(monkeypatch: pytest.MonkeyPatch)
 def test_robust_plain_solve_counts_the_rows_it_solved(
     monkeypatch: pytest.MonkeyPatch, hold_contrast: bool
 ) -> None:
-    """Uniform sigma below the floor: the plain solve keeps every row, so does the count."""
+    """Uniform sigma above the floor: the plain solve keeps every row, so does the count."""
     info, _, result, *_ = _fit(
         "soft_l1",
         monkeypatch,
         mode="averaged",
-        uniform_sigma=1e-11,
+        uniform_sigma=1e-3,
         hold_contrast=hold_contrast,
         well_posed=True,
     )
@@ -131,6 +132,23 @@ def test_robust_plain_solve_counts_the_rows_it_solved(
     # the fixture's business (its f0/f2 pair can be collinear at a short solve), not asserted here.
     assert np.isfinite(result.reduced_chi_squared)
     assert result.quality_flag != "unknown"
+
+
+@pytest.mark.parametrize("hold_contrast", [False, True], ids=["plain", "held"])
+def test_robust_plain_solve_with_sub_floor_sigma_has_no_observation(
+    monkeypatch: pytest.MonkeyPatch, hold_contrast: bool
+) -> None:
+    """Uniform sigma below the floor is not an observation: whitening by it would put the target
+    at 1e11 and the bounded loss would round away, so the plain solve declines."""
+    with pytest.raises((ValueError, NLSQNoObservationsError), match="no observations"):
+        _fit(
+            "soft_l1",
+            monkeypatch,
+            mode="averaged",
+            uniform_sigma=1e-11,
+            hold_contrast=hold_contrast,
+            well_posed=True,
+        )
 
 
 def test_robust_layer2_with_no_observed_row_is_not_a_converged_fit(

@@ -899,6 +899,11 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     sigma: np.ndarray | None = None
     if meta.get("sigma") is not None:
         sigma_sel = np.asarray(meta["sigma"], dtype=np.float64)
+        if loss != "linear":
+            # A sigma at or below the floor is not an observation (data_prep.SIGMA_FLOOR): dividing
+            # by it would put the whitened target at 1e10 or more, where the bounded loss rounds
+            # away. Mask it like a non-finite sigma, as the robust layer-2 objective does.
+            sigma_sel = np.where(observed_sigma_mask(sigma_sel), sigma_sel, np.nan)
         if np.all(sigma_sel == 1.0):
             sigma = None  # uniform — let optimizer use default
         else:

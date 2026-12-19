@@ -581,6 +581,41 @@ def _run_two_component_streaming_real(monkeypatch, loss, outliers) -> Fit:
     return _fit_from_capture(captured, popt, pcov)
 
 
+def _uniform_sigma_args(sigma: float) -> dict[str, Any]:
+    args = _two_component_streaming_args(True)
+    strat = args["stratified_data"]
+    strat.sigma = np.full((2, 8, 8), sigma)
+    return args
+
+
+@pytest.mark.parametrize("sigma", [1e-18, 1e-10])
+def test_sub_floor_sigma_is_not_an_observation_on_the_plain_two_component_route(sigma):
+    """At or below ``SIGMA_FLOOR`` the whitened target would be 1e10 or more and the bounded
+    loss would round away: before, the backend got a 1e18 target and reported success."""
+    solve = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne
+    with pytest.raises(ValueError, match="no observations"):
+        solve(**_uniform_sigma_args(sigma), loss="arctan")
+
+
+@pytest.mark.parametrize("sigma", [1e-3])
+def test_uniform_sigma_above_the_floor_reaches_the_reference_on_the_plain_route(sigma):
+    args = _uniform_sigma_args(sigma)
+    solve = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne
+    captured = _capture_linear_problem(lambda mode: solve(**args, loss=mode), heterodyne_streaming)
+    raw = _fit_from_capture(captured, captured["p0"], None)
+    popt, _, info = solve(**args, loss="arctan")
+    assert info["solve_applied_loss"] is True
+    weighted = Fit(
+        np.asarray(popt, dtype=float),
+        None,
+        lambda p: raw.residual(p) / sigma,
+        raw.p0,
+        raw.bounds,
+        lambda p: np.asarray(raw.jac(p)) / sigma,  # type: ignore[misc]
+    )
+    check_reference(f"two_component_streaming_sigma_{sigma:g}", "arctan", weighted)
+
+
 # --- the two hybrid streaming routes whose real fits take minutes (check (a) only) -------------
 
 
