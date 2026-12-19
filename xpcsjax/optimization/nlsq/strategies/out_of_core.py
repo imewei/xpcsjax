@@ -921,15 +921,16 @@ def fit_with_out_of_core_accumulation(
     # exhaustion -- report that distinctly so a caller branching on
     # convergence_status doesn't mistake one for the other.
     converged = rel_change < xtol and cost_change < ftol
-    failure_reason: str | None = None
     final_active_JtJ, _ = _active_jtj_jtr(total_JtJ, _total_Jtr)
-    if break_reason is not None:
+    # The refreshed cost and sum of squares decide first, whatever way the loop ended (robust only;
+    # ``linear`` has no reason and keeps its status).
+    failure_reason = _nonfinite_reason(total_chi2, final_ssr)
+    if failure_reason is not None:
+        convergence_status = "failed"
+    elif break_reason is not None:
         convergence_status = break_reason
     elif converged:
         convergence_status = _converged_status(final_active_JtJ)
-        failure_reason = _nonfinite_reason(total_chi2, final_ssr)
-        if failure_reason is not None:
-            convergence_status = "failed"
     else:
         convergence_status = "max_iter"
     info = {

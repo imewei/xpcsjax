@@ -28,7 +28,7 @@ _CANCELLING = np.where(np.arange(_N_ROWS) % 2 == 0, 1e154, -1e154)
 _OUTLIERS = np.concatenate([np.tile([1.0, 4.0], (_N_ROWS - 2) // 2), [1e154, -1e154]])
 
 
-def _fit(monkeypatch, loss: str, targets: np.ndarray):
+def _fit(monkeypatch, loss: str, targets: np.ndarray, max_iterations: int = 20):
     """One parameter p, residual ``target - p`` on every row, started at 0."""
 
     def residual(p):
@@ -66,7 +66,7 @@ def _fit(monkeypatch, loss: str, targets: np.ndarray):
         np.zeros(1),
         None,
         _LOG,
-        {"analyzer_parameters": {"dt": 1.0}, "optimization": {"max_iterations": 20}},
+        {"analyzer_parameters": {"dt": 1.0}, "optimization": {"max_iterations": max_iterations}},
         loss=loss,
     )
 
@@ -97,4 +97,19 @@ def test_xtol_ftol_exit_with_a_nonfinite_ssr_is_not_converged(monkeypatch):
 def test_finite_inputs_still_converge(monkeypatch):
     _, _, info = _fit(monkeypatch, "huber", np.full(_N_ROWS, 2.0))
     assert info["convergence_status"] == "converged"
+    assert "failure_reason" not in info
+
+
+def test_budget_exit_with_a_nonfinite_ssr_is_not_a_plain_max_iter(monkeypatch):
+    """One iteration is not convergence, yet the overflowed sum of squares is still named."""
+    _, _, info = _fit(monkeypatch, "cauchy", _OUTLIERS, max_iterations=1)
+    assert info["iterations"] == 1
+    assert info["chi_squared"] == np.inf
+    assert info["convergence_status"] == "failed"
+    assert "non-finite" in info["failure_reason"]
+
+
+def test_budget_exit_with_a_finite_ssr_is_still_max_iter(monkeypatch):
+    _, _, info = _fit(monkeypatch, "cauchy", np.tile([1.0, 4.0], _N_ROWS // 2), max_iterations=1)
+    assert info["convergence_status"] == "max_iter"
     assert "failure_reason" not in info

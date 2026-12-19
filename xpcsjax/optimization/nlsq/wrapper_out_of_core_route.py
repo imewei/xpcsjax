@@ -168,6 +168,8 @@ def run_out_of_core_route(
         nlsq_diagnostics={
             **_laminar_anti_degeneracy_block(None),
             "covariance_is_placeholder": bool(is_placeholder),
+            # Why a robust fit is not converged (a non-finite cost or sum of squares), if it is not.
+            **({"failure_reason": info["failure_reason"]} if "failure_reason" in info else {}),
         },
     )
     # The accumulator minimized the loss (linear: nothing to rank), so the cost it accumulated at

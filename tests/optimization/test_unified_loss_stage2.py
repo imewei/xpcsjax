@@ -475,6 +475,16 @@ def test_the_route_carries_the_accumulated_cost_for_ranking():
         assert take_cost(_route(fit, rank_loss="soft_l1")) is None
 
 
+def test_the_route_publishes_the_failure_reason_of_a_failed_fit():
+    reason = "non-finite cost or sum of squares (cost=1.0, ssr=inf)"
+    fit, _ = _canned(convergence_status="failed", failure_reason=reason)
+    result = _route(fit, loss_name="cauchy")
+    assert result.convergence_status == "failed"
+    assert result.nlsq_diagnostics["failure_reason"] == reason
+    fit, _ = _canned()
+    assert "failure_reason" not in _route(fit, loss_name="cauchy").nlsq_diagnostics
+
+
 @pytest.mark.parametrize(
     ("cost", "ssr"), [(float("nan"), 130.0), (float("inf"), 130.0), (77.5, float("inf"))]
 )
