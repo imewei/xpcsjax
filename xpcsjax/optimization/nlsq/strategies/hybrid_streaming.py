@@ -2129,6 +2129,8 @@ def fit_with_stratified_hybrid_streaming(
         "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
     info["solve_applied_loss"] = solve_applied_loss
+    if n_static_observed is None and _whiten_held and not is_laminar_flow and loss != "linear":
+        n_static_observed = len(y_data)  # the plain robust solve's rows, after the sigma mask
     if n_static_observed is not None:
         info["n_observed"] = n_static_observed
     if no_observed_rows:

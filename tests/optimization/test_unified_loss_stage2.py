@@ -1159,10 +1159,15 @@ def test_laminar_layer2_returns_a_candidate_that_costs_no_more() -> None:
     np.testing.assert_allclose(np.asarray(spy.result[0]), p0)
 
 
+@pytest.mark.parametrize("layer2", [True, False], ids=["layer2", "plain"])
 def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, layer2: bool
 ) -> None:
-    """Public fit: sigma 1e-11 on one of four angles; covariance and chi-squared share 270 rows."""
+    """Public fit: sigma 1e-11 on one of four angles; covariance and chi-squared share 270 rows.
+
+    ``plain`` is the individual-mode solve without layer 2 (the optimizer is stubbed to return its
+    start); ``layer2`` stubs the hierarchical solver the same way.
+    """
     from xpcsjax.optimization.nlsq import wrapper as wrapper_module
     from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
     from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
@@ -1197,13 +1202,14 @@ def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed
 
     monkeypatch.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", stratify)
     monkeypatch.setattr(HierarchicalOptimizer, "fit", _solver_at_start)
+    _fake_optimizer(monkeypatch, _echo())
     nlsq_block = {
         "use_streaming": True,
         "loss": "soft_l1",
         "hybrid_streaming": {"enable": True, "chunk_size": 100_000},
         "anti_degeneracy": {
             "per_angle_mode": "individual",
-            "hierarchical": {"enable": True, "max_outer_iterations": 1},
+            "hierarchical": {"enable": layer2, "max_outer_iterations": 1},
         },
     }
     config = ConfigManager(
