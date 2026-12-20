@@ -427,6 +427,28 @@ def test_core_start_guard_ranks_by_the_cost(
         assert result.chi_squared < 1e29  # reported as the plain sum of squares of the start
 
 
+@pytest.mark.parametrize(
+    "warm",
+    [
+        (float("inf"), 5.0),  # a bounded loss: finite cost, overflowed sum of squares
+        (10.0, float("inf")),
+        (10.0, float("nan")),
+        (10.0, None),  # a robust warm start with no cost cannot be ranked by it
+    ],
+)
+def test_core_ineligible_robust_warm_start_neither_seeds_nor_wins(
+    monkeypatch: pytest.MonkeyPatch, warm: tuple[float, float | None]
+) -> None:
+    """An ineligible warm start is dropped; with an ineligible search too, the start guard runs."""
+    seen: dict[str, Any] = {}
+    result = _core_fit(
+        monkeypatch, "soft_l1", search=(float("inf"), float("inf")), warm=warm, seen=seen
+    )
+    assert seen["warmstart_chi2"] == float("inf") and seen["warmstart_cost"] is None
+    assert result.convergence_status == "failed"  # the starting values, marked failed
+    assert np.isfinite(result.chi_squared)
+
+
 def test_core_without_a_cost_falls_back_to_the_sum_of_squares_on_both_sides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

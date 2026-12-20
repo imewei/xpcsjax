@@ -2915,7 +2915,22 @@ def fit_nlsq_cmaes(
                     sigma=sigma_flat,
                     loss=wrapper.config.loss,  # the warm start always follows `loss`
                 )
-                if warmstart_result["adoptable"] and warmstart_result["chi_squared"] is not None:
+                # A bounded loss keeps its cost finite where the sum of squares overflows: a robust
+                # warm start seeds or wins the search only with finite parameters, chi-squared and
+                # configured-loss cost (``linear``: as before).
+                _warm_cost = warmstart_result.get("cost")
+                _warm_eligible = wrapper.config.loss == "linear" or (
+                    warmstart_result["chi_squared"] is not None
+                    and _warm_cost is not None
+                    and bool(np.all(np.isfinite(np.asarray(warmstart_result["popt"]))))
+                    and bool(np.isfinite(warmstart_result["chi_squared"]))
+                    and bool(np.isfinite(_warm_cost))
+                )
+                if (
+                    warmstart_result["adoptable"]
+                    and warmstart_result["chi_squared"] is not None
+                    and _warm_eligible
+                ):
                     nlsq_warmstart_chi2 = warmstart_result["chi_squared"]
                     nlsq_warmstart_cost = warmstart_result.get("cost")
                     nlsq_warmstart_params = warmstart_result["popt"]
