@@ -18,7 +18,13 @@ from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
 from xpcsjax.optimization.nlsq.heterodyne_memory import NLSQStrategy
 
 
-def _stream(monkeypatch: pytest.MonkeyPatch, loss: str, end: tuple[float, float]) -> Any:
+def _stream(
+    monkeypatch: pytest.MonkeyPatch,
+    loss: str,
+    end: tuple[float, float],
+    start: tuple[float, float] = (4.0, 0.0),
+    rank: Any = None,
+) -> Any:
     class _Stub:
         def fit(self, **kwargs: Any) -> dict[str, Any]:
             return {
@@ -37,13 +43,14 @@ def _stream(monkeypatch: pytest.MonkeyPatch, loss: str, end: tuple[float, float]
         wrapped_fn=lambda x, a, b: jnp.stack([a, b]),  # the residual, a zero target
         xdata=np.arange(2.0),
         ydata=np.zeros(2),
-        p0=np.array([4.0, 0.0]),
+        p0=np.array(start),
         lower_bounds=np.full(2, -10.0),
         upper_bounds=np.full(2, 10.0),
         n_data=2,
         n_params=2,
         method="trf",
         loss=loss,
+        rank_residual_fn=rank,
     )
 
 
@@ -93,3 +100,16 @@ def test_the_wrapper_reports_the_restored_start_as_failed_not_budget_limited(
     np.testing.assert_allclose(result.parameters, [4.0, 0.0])
     assert result.success is False
     assert result.convergence_reason != "max_iter"
+
+
+def test_the_streaming_guard_ranks_by_the_data_rows_not_the_penalty_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Huber residuals ``[data, penalty]``: the start ``[0, 4]`` costs 7 in total, the backend's
+    ``[2, 0]`` costs 3, but the data row alone goes from 0 to 3: the start is kept."""
+    out = _stream(monkeypatch, "huber", (2.0, 0.0), start=(0.0, 4.0), rank=lambda p: p[:1])
+    np.testing.assert_allclose(out["x"], [0.0, 4.0])
+    assert out["success"] is False
+    # without a data-only scorer the total cost decides (the premise: 7 -> 3 passes)
+    kept = _stream(monkeypatch, "huber", (2.0, 0.0), start=(0.0, 4.0))
+    np.testing.assert_allclose(kept["x"], [2.0, 0.0])

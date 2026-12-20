@@ -1202,6 +1202,7 @@ class NLSQWrapper(NLSQAdapterBase):
                         method=method,
                         loss=loss,
                         config=config,
+                        rank_residual_fn=rank_residual_fn,
                     )
                 wall_time = time.perf_counter() - start_time
                 metadata: dict[str, Any] = {"strategy": tier.value, "attempt": attempt}
@@ -1400,6 +1401,7 @@ class NLSQWrapper(NLSQAdapterBase):
         method: str,
         loss: str,
         config: NLSQConfig | None = None,
+        rank_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     ) -> Any:
         """Dispatch a single call to the appropriate nlsq function/class.
 
@@ -1449,7 +1451,11 @@ class NLSQWrapper(NLSQAdapterBase):
                 solved,
                 p0,
                 (lower_bounds, upper_bounds),
-                lambda q: weighted_cost(
+                # Ranked by the data rows when the caller has them: penalty rows steer the solve
+                # but a result is not better for satisfying them.
+                (lambda q: _data_cost(q, None, rank_residual_fn, loss))
+                if rank_residual_fn is not None
+                else lambda q: weighted_cost(
                     wrapped_fn, xdata, ydata, q, chunk_size=_STREAMING_COVARIANCE_CHUNK, loss=loss
                 ),
             )
