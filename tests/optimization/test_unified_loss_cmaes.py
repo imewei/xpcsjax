@@ -569,40 +569,210 @@ def test_fields_keep_their_positions_from_main_and_loss_is_last() -> None:
     assert config.loss == "linear"
 
 
-def _declared_fields(source: str, class_name: str) -> list[str]:
-    tree = ast.parse(source)
-    (cls,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name]
-    return [
-        b.target.id
-        for b in cls.body
-        if isinstance(b, ast.AnnAssign)
-        and isinstance(b.target, ast.Name)
-        and "ClassVar" not in ast.unparse(b.annotation)
-    ]
+# Declared field order of the two config dataclasses before the unified loss (commit c99a24b),
+# pinned literally so the check needs no git history. A new field must be appended, not inserted.
+_HETERODYNE_CONFIG_FIELDS_BEFORE = [
+    "max_iterations",
+    "tolerance",
+    "method",
+    "multistart",
+    "multistart_n",
+    "verbose",
+    "use_jac",
+    "x_scale",
+    "ftol",
+    "xtol",
+    "gtol",
+    "loss",
+    "diff_step",
+    "max_nfev",
+    "chunk_size",
+    "workflow",
+    "goal",
+    "enable_streaming",
+    "streaming_chunk_size",
+    "enable_stratified",
+    "target_chunk_size",
+    "enable_recovery",
+    "max_recovery_attempts",
+    "recovery_config",
+    "enable_diagnostics",
+    "enable_anti_degeneracy",
+    "x_scale_map",
+    "loss_weights",
+    "loss_scale",
+    "tr_solver",
+    "step_bound",
+    "per_angle_mode",
+    "enable_hierarchical",
+    "execute_layers",
+    "hierarchical_max_outer_iterations",
+    "hierarchical_inner_tolerance",
+    "hierarchical_outer_tolerance",
+    "regularization_mode",
+    "group_variance_lambda",
+    "regularization_target_cv",
+    "enable_gradient_monitoring",
+    "gradient_ratio_threshold",
+    "gradient_consecutive_triggers",
+    "enable_cmaes",
+    "cmaes_sigma0",
+    "cmaes_max_iterations",
+    "cmaes_population_size",
+    "cmaes_tolx",
+    "cmaes_tolfun",
+    "cmaes_diagonal_filtering",
+    "cmaes_anti_degeneracy",
+    "cmaes_warmstart_auto_skip",
+    "cmaes_warmstart_skip_threshold",
+    "cmaes_restart_strategy",
+    "cmaes_max_restarts",
+    "cmaes_n_seeds",
+    "hybrid_enable",
+    "hybrid_warmup_fraction",
+    "hybrid_normalization",
+    "hybrid_method",
+    "hybrid_lbfgs_memory",
+    "hybrid_convergence_window",
+    "hybrid_convergence_threshold",
+    "hybrid_max_phases",
+    "sampling_strategy",
+    "screen_keep_fraction",
+    "refine_top_k",
+    "constant_scaling_threshold",
+    "use_nlsq_library",
+    "n_params",
+    "analysis_mode",
+    "nlsq_stability",
+    "nlsq_rescale_data",
+    "nlsq_x_scale",
+    "nlsq_memory_fraction",
+    "nlsq_memory_fallback_gb",
+    "validation",
+]
 
-
-def _main_source(path: str) -> str:
-    import subprocess
-
-    try:
-        return subprocess.check_output(
-            ["git", "show", f"c99a24b:{path}"], text=True, stderr=subprocess.DEVNULL
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pytest.skip("c99a24b (main before Stage 2) is not available in this checkout")
+_HOMODYNE_CONFIG_FIELDS_BEFORE = [
+    "workflow",
+    "goal",
+    "loss",
+    "trust_region_scale",
+    "max_iterations",
+    "ftol",
+    "xtol",
+    "gtol",
+    "x_scale",
+    "x_scale_map",
+    "enable_diagnostics",
+    "enable_streaming",
+    "streaming_chunk_size",
+    "enable_stratified",
+    "target_chunk_size",
+    "enable_recovery",
+    "max_recovery_attempts",
+    "enable_progress_bar",
+    "verbose",
+    "log_iteration_interval",
+    "enable_hybrid_streaming",
+    "hybrid_normalize",
+    "hybrid_normalization_strategy",
+    "hybrid_warmup_iterations",
+    "hybrid_max_warmup_iterations",
+    "hybrid_warmup_learning_rate",
+    "hybrid_gauss_newton_max_iterations",
+    "hybrid_gauss_newton_tol",
+    "hybrid_chunk_size",
+    "hybrid_trust_region_initial",
+    "hybrid_regularization_factor",
+    "hybrid_enable_checkpoints",
+    "hybrid_checkpoint_frequency",
+    "hybrid_validate_numerics",
+    "hybrid_enable_warm_start_detection",
+    "hybrid_warm_start_threshold",
+    "hybrid_enable_adaptive_warmup_lr",
+    "hybrid_warmup_lr_refinement",
+    "hybrid_warmup_lr_careful",
+    "hybrid_enable_cost_guard",
+    "hybrid_cost_increase_tolerance",
+    "hybrid_enable_step_clipping",
+    "hybrid_max_warmup_step_size",
+    "enable_multi_start",
+    "multi_start_n_starts",
+    "multi_start_seed",
+    "multi_start_sampling_strategy",
+    "multi_start_n_workers",
+    "multi_start_use_screening",
+    "multi_start_screen_keep_fraction",
+    "multi_start_refine_top_k",
+    "multi_start_refinement_ftol",
+    "multi_start_degeneracy_threshold",
+    "per_angle_mode",
+    "constant_scaling_threshold",
+    "enable_hierarchical",
+    "execute_layers",
+    "hierarchical_max_outer_iterations",
+    "hierarchical_outer_tolerance",
+    "hierarchical_physical_max_iterations",
+    "hierarchical_per_angle_max_iterations",
+    "regularization_mode",
+    "group_variance_lambda",
+    "regularization_target_cv",
+    "regularization_target_contribution",
+    "regularization_max_cv",
+    "regularization_auto_tune_lambda",
+    "enable_gradient_monitoring",
+    "gradient_ratio_threshold",
+    "gradient_consecutive_triggers",
+    "gradient_collapse_response",
+    "enable_cmaes",
+    "cmaes_preset",
+    "cmaes_max_generations",
+    "cmaes_popsize",
+    "cmaes_seed",
+    "cmaes_sigma",
+    "cmaes_sigma_warmstart",
+    "cmaes_warmstart_auto_skip",
+    "cmaes_warmstart_skip_threshold",
+    "cmaes_tol_fun",
+    "cmaes_tol_x",
+    "cmaes_restart_strategy",
+    "cmaes_max_restarts",
+    "cmaes_n_seeds",
+    "cmaes_population_batch_size",
+    "cmaes_data_chunk_size",
+    "cmaes_refine_with_nlsq",
+    "cmaes_auto_select",
+    "cmaes_scale_threshold",
+    "cmaes_memory_limit_gb",
+    "cmaes_refinement_workflow",
+    "cmaes_refinement_ftol",
+    "cmaes_refinement_xtol",
+    "cmaes_refinement_gtol",
+    "cmaes_refinement_max_nfev",
+    "cmaes_refinement_loss",
+    "cmaes_normalize",
+    "cmaes_normalization_epsilon",
+    "enable_quality_validation",
+    "quality_reduced_chi_squared_threshold",
+    "quality_warn_on_max_restarts",
+    "quality_warn_on_bounds_hit",
+    "quality_warn_on_convergence_failure",
+    "quality_bounds_tolerance",
+    "_validation_errors",
+]
 
 
 def test_heterodyne_config_field_order_is_main_plus_refinement_loss_last() -> None:
     import dataclasses
 
-    path = "xpcsjax/optimization/nlsq/heterodyne_config.py"
-    on_main = _declared_fields(_main_source(path), "NLSQConfig")
-    assert [f.name for f in dataclasses.fields(NLSQConfig)] == [*on_main, "cmaes_refinement_loss"]
+    assert [f.name for f in dataclasses.fields(NLSQConfig)] == [
+        *_HETERODYNE_CONFIG_FIELDS_BEFORE,
+        "cmaes_refinement_loss",
+    ]
 
 
 def test_homodyne_config_field_order_is_unchanged_from_main() -> None:
     import dataclasses
 
-    path = "xpcsjax/optimization/nlsq/config.py"
-    on_main = _declared_fields(_main_source(path), "NLSQConfig")
-    assert [f.name for f in dataclasses.fields(HomodyneNLSQConfig)] == on_main
+    assert [
+        f.name for f in dataclasses.fields(HomodyneNLSQConfig)
+    ] == _HOMODYNE_CONFIG_FIELDS_BEFORE
