@@ -600,6 +600,36 @@ def test_held_slot_streaming_under_linear_keeps_nlsqs_warmup_weights(monkeypatch
     assert "_create_warmup_loss_fn" not in vars(optimizer)  # nlsq's own warm-up loss
 
 
+def test_weighted_individual_streaming_keeps_the_start_when_the_solver_raises_the_cost(
+    monkeypatch,
+):
+    """Sigma-weighted, ``individual``, layer 2 off, robust: the solve is whitened here, so the
+    start/end cost guard of the whitened route applies. A backend result that reports success
+    with a vector costing more than the start is replaced by the start, marked failed."""
+    args = _laminar_streaming_args(True)
+    data = args["stratified_data"]
+    data.sigma_rows = np.full(len(data.g2_flat), 0.05)
+    args["anti_degeneracy_config"] = {
+        **args["anti_degeneracy_config"],
+        "per_angle_mode": "individual",
+        "shear_weighting": {"enable": False},
+    }
+    seen: dict[str, Any] = {}
+
+    def worse(self, *a, **kw):
+        p0 = np.asarray(kw["p0"], dtype=float)
+        seen["p0"] = p0
+        x = p0 + np.where(np.arange(p0.size) >= 8, 0.3 * np.abs(p0) + 0.3, 0.0)
+        return {"x": x, "pcov": np.eye(p0.size), "success": True, "streaming_diagnostics": {}}
+
+    monkeypatch.setattr(hs.AdaptiveHybridStreamingOptimizer, "fit", worse)
+    popt, _, info = hs.fit_with_stratified_hybrid_streaming(**args, loss="huber")
+    assert info["solve_applied_loss"] is True
+    np.testing.assert_allclose(np.asarray(popt), seen["p0"])
+    assert info["success"] is False
+    assert "kept the start" in info["message"]
+
+
 # The default 14-parameter two_component problem is degenerate (several near-equal local
 # minima, SciPy and the streaming solver settle in different ones). Holding the velocity and
 # offset parameters leaves five fitted parameters and a problem both solvers solve alike.

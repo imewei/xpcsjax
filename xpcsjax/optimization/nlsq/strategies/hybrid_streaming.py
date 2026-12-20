@@ -1959,6 +1959,31 @@ def fit_with_stratified_hybrid_streaming(
         )
 
     elif _whiten_held:
+        if loss != "linear":
+            # The whitened route's start/end guard, but keeping the start rather than raising: a
+            # backend result with a worse (or non-finite) vector is reported as no success.
+            _start = np.asarray(fit_initial_params, dtype=np.float64)
+            _start = _start if fit_bounds is None else np.clip(_start, *fit_bounds)
+            _raw_x = np.asarray(result["x"], dtype=np.float64)
+            _end = _raw_x if fit_bounds is None else np.clip(_raw_x, *fit_bounds)
+            _held_costs = [
+                whitened.weighted_cost(
+                    active_model_fn, x_data, y_data, q, chunk_size=chunk_size, loss=loss
+                )
+                for q in (_start, _end)
+            ]
+            if np.isfinite(_held_costs[0]) and not (
+                np.isfinite(_raw_x).all()
+                and np.isfinite(_held_costs[1])
+                and _held_costs[1] <= _held_costs[0] * (1 + whitened._COST_RTOL)
+            ):
+                logger.warning(
+                    f"Streaming result cost {_held_costs[1]:.6e} exceeds the start's "
+                    f"{_held_costs[0]:.6e}; keeping the start."
+                )
+                result["x"] = _start
+                result["success"] = False
+                result["message"] = "The solve raised the cost; kept the start"
         # The solve was whitened here; NLSQ's covariance counts the reduced width, so recompute
         # it with the count the wrapper uses for reduced chi-squared.
         result["pcov"], covariance_unknown_reason = whitened.data_covariance(
