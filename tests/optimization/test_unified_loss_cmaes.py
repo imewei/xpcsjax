@@ -569,6 +569,42 @@ def test_fields_keep_their_positions_from_main_and_loss_is_last() -> None:
     assert config.loss == "linear"
 
 
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_a_scipy_layout_predictor_is_fitted_like_its_transpose(loss: str) -> None:
+    """xdata ``(k, n_observations)`` (SciPy's layout) reaches the model in that layout and fits
+    like the same data laid out ``(n_observations, k)``."""
+    n = 20
+    x = np.stack([np.linspace(0.0, 1.0, n), np.linspace(1.0, 2.0, n)])
+    y = 1.5 * x[0] - 0.5 * x[1] + 0.01 * np.random.default_rng(1).standard_normal(n)
+    seen: list[tuple[int, ...]] = []
+
+    def by_rows(xx: Any, a: Any, b: Any) -> Any:
+        return a * xx[:, 0] + b * xx[:, 1]
+
+    def by_columns(xx: Any, a: Any, b: Any) -> Any:
+        seen.append(tuple(xx.shape))
+        return a * xx[0] + b * xx[1]
+
+    args = (y, np.array([1.0, 0.0]), (np.array([-3.0, -3.0]), np.array([3.0, 3.0])))
+    cfg = _cfg(loss, max_generations=20, popsize=16)
+    columns = fit_with_cmaes(by_columns, x, *args, config=cfg)
+    rows = fit_with_cmaes(by_rows, x.T, *args, config=cfg)
+    assert all(shape[0] == 2 for shape in seen)
+    np.testing.assert_allclose(columns.parameters, rows.parameters, rtol=1e-6, atol=1e-8)
+
+
+def test_a_robust_search_still_rejects_xdata_without_a_sample_axis() -> None:
+    with pytest.raises(ValueError, match="leading or last axis"):
+        fit_with_cmaes(
+            _model,
+            np.zeros((3, 4)),
+            np.zeros(20),
+            _P0,
+            _BOUNDS,
+            config=_cfg("soft_l1"),
+        )
+
+
 # Declared field order of the two config dataclasses before the unified loss (commit c99a24b),
 # pinned literally so the check needs no git history. A new field must be appended, not inserted.
 _HETERODYNE_CONFIG_FIELDS_BEFORE = [

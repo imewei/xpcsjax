@@ -272,7 +272,8 @@ def _robust_search_problem(
 
     nlsq streams ``xdata`` in row blocks (``data_chunk_size``), and the model only sees the
     block, so each row carries its own index: ``xdata`` gets a trailing id column, the data
-    and sigma are looked up by it, and the wrapped model receives the original block back.
+    and sigma are looked up by it, and the wrapped model receives the original block back, in
+    the caller's layout (sample axis leading, or last as in SciPy's ``(k, n)``).
     ``loss == "linear"`` never reaches here (the caller branches in Python).
     """
     from xpcsjax.optimization.nlsq.config import resolve_loss_name
@@ -284,11 +285,17 @@ def _robust_search_problem(
     x = np.asarray(xdata)
     y = np.asarray(ydata, dtype=np.float64)
     n = y.shape[0]
-    if y.ndim != 1 or x.ndim == 0 or x.shape[0] != n:
+    # The sample axis is the leading one, or the last (SciPy's ``(k, n_observations)`` layout,
+    # which nlsq also takes and ``linear`` passes through untouched).
+    sample_axis = (
+        0 if x.ndim and x.shape[0] == n else x.ndim - 1 if x.ndim and x.shape[-1] == n else None
+    )
+    if y.ndim != 1 or sample_axis is None:
         raise ValueError(
-            f"a robust CMA-ES search needs xdata whose leading axis indexes the {n} rows of "
-            f"ydata; got xdata {x.shape} and ydata {y.shape}"
+            f"a robust CMA-ES search needs xdata whose leading or last axis indexes the {n} rows "
+            f"of ydata; got xdata {x.shape} and ydata {y.shape}"
         )
+    x_rows = np.moveaxis(x, sample_axis, 0)
     if sigma is None:
         weights = None
     else:
@@ -300,12 +307,15 @@ def _robust_search_problem(
             )
         weights = np.broadcast_to(weights, y.shape)
         y = y / weights
-    packed = np.column_stack([x.reshape(n, -1).astype(np.float64), np.arange(n, dtype=np.float64)])
-    block_shape = x.shape[1:]
+    packed = np.column_stack(
+        [x_rows.reshape(n, -1).astype(np.float64), np.arange(n, dtype=np.float64)]
+    )
+    block_shape = x_rows.shape[1:]
     weights_jax = None if weights is None else jnp.asarray(weights)
 
     def weighted_block(packed_block: Any, *params: Any) -> Any:
         block = packed_block[:, :-1].reshape((packed_block.shape[0], *block_shape))
+        block = jnp.moveaxis(block, 0, sample_axis)  # the caller's layout, one block wide
         out = jnp.ravel(model_func(block.astype(x.dtype), *params))
         if weights_jax is None:
             return out
