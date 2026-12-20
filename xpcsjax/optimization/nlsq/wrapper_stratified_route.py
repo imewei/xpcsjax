@@ -617,6 +617,8 @@ def run_stratified_ls_route(
                         str(rank_loss),
                         loss_aware=bool(info.get("solve_applied_loss"))
                         and str(rank_loss) == hybrid_loss,
+                        # A full objective that is not finite leaves nothing to rank by.
+                        native_cost=info.get("retained_objective"),
                     )
                 return result
 

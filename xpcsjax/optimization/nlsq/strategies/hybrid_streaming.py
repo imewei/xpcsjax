@@ -1722,6 +1722,7 @@ def fit_with_stratified_hybrid_streaming(
         )
 
         l2_failure: str | None = None
+        l2_retained_objective: float | None = None
         if loss != "linear":
             # The block stages carry no descent guarantee across outer iterations (and the L5
             # weights move between them): return the start unless the result costs no more, both
@@ -1744,6 +1745,7 @@ def fit_with_stratified_hybrid_streaming(
                     message="Layer 2 raised the cost; kept the start",
                 )
                 _end_cost = _start_cost  # the retained point is the start
+            l2_retained_objective = _end_cost
             if not np.isfinite(_end_cost):
                 # The full objective (penalty included) is not finite where the fit ends, so no
                 # descent comparison could reject it: a result with no valid objective is no fit.
@@ -1853,6 +1855,11 @@ def fit_with_stratified_hybrid_streaming(
             "function_evaluations": hier_result.n_outer_iterations * 150,  # Estimate
             "covariance_is_placeholder": covariance_is_placeholder,
             **({"failure_reason": l2_failure} if l2_failure is not None else {}),
+            **(
+                {"retained_objective": l2_retained_objective}
+                if l2_retained_objective is not None
+                else {}
+            ),
             "streaming_diagnostics": {
                 "phase_iterations": {
                     "phase1": 0,
@@ -2202,6 +2209,9 @@ def fit_with_stratified_hybrid_streaming(
         # The keep-the-start guard's reason, for the wrapper to publish beside ``success``.
         info["failure_reason"] = result["failure_reason"]
         info["convergence_reason"] = result.get("convergence_reason")
+    if loss != "linear" and "retained_objective" in result:
+        # The full objective (penalty included) where the fit ended: ranking's eligibility check.
+        info["retained_objective"] = result["retained_objective"]
     if (
         n_static_observed is None
         and not use_hierarchical
