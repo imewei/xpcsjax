@@ -1438,8 +1438,21 @@ class NLSQWrapper(NLSQAdapterBase):
             # for this loss, computed from the raw residual.
             from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_whitened import (
                 data_covariance,
+                keep_start_if_costlier,
+                weighted_cost,
             )
 
+            # The backend's success flag does not see the configured loss: a result costing more
+            # than the start is replaced by the start before the covariance and residual are read.
+            solved = dict(solved)
+            keep_start_if_costlier(
+                solved,
+                p0,
+                (lower_bounds, upper_bounds),
+                lambda q: weighted_cost(
+                    wrapped_fn, xdata, ydata, q, chunk_size=_STREAMING_COVARIANCE_CHUNK, loss=loss
+                ),
+            )
             popt = np.asarray(solved["x"], dtype=np.float64)
             pcov, _ = data_covariance(
                 wrapped_fn,
