@@ -181,6 +181,47 @@ def test_ranking_cost_is_the_data_only_cost_the_gates_ranked_the_point_by(
     assert full.diagnostics["ranking_cost"] == pytest.approx(3.0)
 
 
+def _overflowing_penalty_rows(a: Any) -> Any:
+    """Rows ``[data, penalty]``: the search region (``a <= 1``) has data residual 0 and a penalty of
+    1e155 (its sum of squares overflows), the polished point (``a > 1``) data residual 1, no penalty."""
+    inside = a <= 1.0
+    return jnp.stack([jnp.where(inside, 0.0, 1.0), jnp.where(inside, 1e155, 0.0)])
+
+
+@pytest.mark.parametrize("ranked_by_data", [True, False])
+def test_an_ineligible_search_point_does_not_veto_an_adoptable_polish(
+    monkeypatch: pytest.MonkeyPatch, ranked_by_data: bool
+) -> None:
+    """The search point's full residual overflows (infinite sum of squares), so it is not an
+    eligible point whatever its data rows cost (0 here). The finite polish is adopted."""
+
+    def refine(self: Any, **kwargs: Any) -> dict[str, Any]:
+        full = np.asarray(_overflowing_penalty_rows(2.0))  # the polish ends at a = 2: rows [1, 0]
+        return {
+            "adoptable": True,
+            "success": True,
+            "popt": np.array([2.0]),
+            "pcov": None,
+            "chi_squared": float(np.sum(full**2)),
+            "cost": host_cost(full, "huber"),
+            "mesg": "crafted",
+        }
+
+    monkeypatch.setattr(CMAESWrapper, "_run_nlsq_refinement", refine)
+    rank = (lambda p: np.asarray(_overflowing_penalty_rows(p[0]))[:1]) if ranked_by_data else None
+    res = fit_with_cmaes(
+        lambda x, a: _overflowing_penalty_rows(a),
+        np.arange(2.0),
+        np.zeros(2),
+        np.array([0.5]),
+        (np.array([0.0]), np.array([1.0])),
+        config=_cfg("huber", refine_with_nlsq=True),
+        rank_residual_fn=rank,
+    )
+    assert res.nlsq_refined is True
+    np.testing.assert_allclose(res.parameters, [2.0])
+
+
 @pytest.mark.parametrize(("loss", "adopted"), [("soft_l1", False), ("linear", True)])
 def test_a_polish_with_a_non_finite_parameter_is_not_adopted_under_a_robust_loss(
     monkeypatch: pytest.MonkeyPatch, loss: str, adopted: bool

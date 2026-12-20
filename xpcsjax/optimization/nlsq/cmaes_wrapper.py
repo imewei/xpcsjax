@@ -1355,6 +1355,11 @@ class CMAESWrapper:
         )
         if convergence_reason in CMAES_CONVERGED_REASONS and not finite:
             convergence_reason = diagnostics["convergence_reason"] = "non_finite_fitness"
+        # Under a robust loss a point whose full residual or fitness is not eligible ranks last,
+        # whatever its data-only rows cost; the refinement-skip test keeps the data-only cost.
+        _search_rank_cost = _search_cost
+        if self.config.loss != "linear" and not finite:
+            _search_rank_cost = float("inf")
 
         # Calculate evaluations per second for performance insight
         evals_per_sec = evaluations / search_phase.duration if search_phase.duration > 0 else 0
@@ -1429,7 +1434,7 @@ class CMAESWrapper:
                 _ref_rank_chi2,
                 _ref_rank_cost,
                 _search_chi2,
-                _search_cost,
+                _search_rank_cost,
             )
             if (
                 _ref_usable
@@ -1505,7 +1510,7 @@ class CMAESWrapper:
                 best_params = cmaes_params
                 best_covariance = cmaes_covariance
                 best_chi_squared = cmaes_chi_squared
-                best_rank_cost = _search_cost
+                best_rank_cost = _search_rank_cost
                 nlsq_refined = False
                 diagnostics["refinement_message"] = refinement_result["mesg"]
         else:
@@ -1513,7 +1518,7 @@ class CMAESWrapper:
             best_params = cmaes_params
             best_covariance = cmaes_covariance
             best_chi_squared = cmaes_chi_squared
-            best_rank_cost = _search_cost
+            best_rank_cost = _search_rank_cost
             nlsq_refined = False
             logger.debug("[CMA-ES] Post-refinement disabled, using global search result")
 
