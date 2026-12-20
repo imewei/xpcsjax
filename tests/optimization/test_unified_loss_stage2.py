@@ -1159,14 +1159,20 @@ def test_laminar_layer2_returns_a_candidate_that_costs_no_more() -> None:
     np.testing.assert_allclose(np.asarray(spy.result[0]), p0)
 
 
-@pytest.mark.parametrize("layer2", [True, False], ids=["layer2", "plain"])
+@pytest.mark.parametrize(
+    ("layer2", "weighted"),
+    [(True, True), (False, True), (False, False)],
+    ids=["layer2", "plain", "plain_unit_weights"],
+)
 def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed(
-    monkeypatch: pytest.MonkeyPatch, layer2: bool
+    monkeypatch: pytest.MonkeyPatch, layer2: bool, weighted: bool
 ) -> None:
-    """Public fit: sigma 1e-11 on one of four angles; covariance and chi-squared share 270 rows.
+    """Public fit: covariance and chi-squared share the rows the solve used.
 
-    ``plain`` is the individual-mode solve without layer 2 (the optimizer is stubbed to return its
-    start); ``layer2`` stubs the hierarchical solver the same way.
+    Weighted: sigma 1e-11 on one of four angles leaves 270 of 360 off-diagonal rows. Unit
+    weights (no sigma): all 360, the 40 diagonal rows being dropped. ``plain`` is the
+    individual-mode solve without layer 2 (the optimizer is stubbed to return its start);
+    ``layer2`` stubs the hierarchical solver the same way.
     """
     from xpcsjax.optimization.nlsq import wrapper as wrapper_module
     from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
@@ -1187,6 +1193,7 @@ def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed
     t1, t2 = np.meshgrid(t, t, indexing="ij")
     sigma = np.ones((n_phi, n_t, n_t))
     sigma[0] = 1e-11  # below SIGMA_FLOOR: the layer-2 objective zeroes the angle's rows
+    stratified_sigma = sigma if weighted else None
 
     def stratify(self: Any, *args: Any, **kwargs: Any) -> Any:
         return types.SimpleNamespace(
@@ -1194,7 +1201,7 @@ def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed
             t1_flat=np.tile(t1.ravel(), n_phi),
             t2_flat=np.tile(t2.ravel(), n_phi),
             g2_flat=np.concatenate([raw["g2"][i].ravel() for i in range(n_phi)]),
-            sigma=sigma,
+            sigma=stratified_sigma,
             q=helpers.Q,
             L=helpers.L,
             dt=helpers.DT,
@@ -1220,7 +1227,7 @@ def test_static_layer2_public_reduced_chi_squared_uses_the_rows_the_fit_observed
     result = fit_nlsq_jax(raw, config, use_adapter=False)
 
     assert result.recovery_actions == ["hybrid_streaming_optimizer_method"]
-    n_observed, n_params = 3 * n_t * (n_t - 1), 2 * n_phi + 3  # 270 observed rows
+    n_observed, n_params = (3 if weighted else 4) * n_t * (n_t - 1), 2 * n_phi + 3
     assert result.reduced_chi_squared == pytest.approx(
         result.chi_squared / (n_observed - n_params), rel=1e-9
     )
