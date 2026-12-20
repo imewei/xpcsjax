@@ -1040,29 +1040,42 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         l2_failure: str | None = None
         if loss != "linear":
             # The block stages carry no descent guarantee: return the start unless the result
-            # costs no more on the same objective (L3 penalty included). ``linear`` is as before.
-            _start_cost = _hier_loss(np.asarray(p0_arr, dtype=np.float64))
-            _end_cost = _hier_loss(np.asarray(hier_result.x, dtype=np.float64))
+            # costs no more DATA (the plan compares data rows only; the L3 penalty shapes the solve,
+            # not this comparison). ``linear`` is as before.
+            data_objective = (
+                objective
+                if adaptive_regularizer is None
+                else ChunkedObjective(
+                    _data_term, (x_data, np.asarray(y_data), sigma), chunk_size=int(cfg.chunk_size)
+                )
+            )
+            _start_cost = float(
+                data_objective.value_and_grad(np.asarray(p0_arr, dtype=np.float64))[0]
+            )
+            _end_cost = float(
+                data_objective.value_and_grad(np.asarray(hier_result.x, dtype=np.float64))[0]
+            )
             if np.isfinite(_start_cost) and not (
                 np.isfinite(_end_cost) and _end_cost <= _start_cost * (1 + whitened._COST_RTOL)
             ):
                 logger.warning(
-                    f"Layer 2 cost {_end_cost:.6e} exceeds the start's {_start_cost:.6e}; "
+                    f"Layer 2 data cost {_end_cost:.6e} exceeds the start's {_start_cost:.6e}; "
                     "keeping the start."
                 )
                 hier_result = dataclasses.replace(
                     hier_result,
                     x=np.asarray(p0_arr, dtype=np.float64).copy(),
-                    fun=_start_cost,
+                    fun=_hier_loss(np.asarray(p0_arr, dtype=np.float64)),
                     success=False,
                     message="Layer 2 raised the cost; kept the start",
                 )
-                _end_cost = _start_cost  # the retained point is the start
-            if not np.isfinite(_end_cost):
-                # The full objective (penalty included) is not finite where the fit ends, so the
-                # descent comparison above could not reject it: a result with no valid objective
-                # is no fit, whatever the solver reports.
-                l2_failure = f"non-finite layer-2 objective ({_end_cost}) at the returned point"
+            # The full objective (penalty included) must still be finite where the fit ends: a
+            # result with no valid objective is no fit, whatever the solver reports.
+            _end_objective = _hier_loss(np.asarray(hier_result.x, dtype=np.float64))
+            if not np.isfinite(_end_objective):
+                l2_failure = (
+                    f"non-finite layer-2 objective ({_end_objective}) at the returned point"
+                )
                 logger.warning("%s; not reporting convergence.", l2_failure)
                 hier_result = dataclasses.replace(hier_result, success=False, message=l2_failure)
 

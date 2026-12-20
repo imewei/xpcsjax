@@ -1745,31 +1745,39 @@ def fit_with_stratified_hybrid_streaming(
         l2_retained_objective: float | None = None
         if loss != "linear":
             # The block stages carry no descent guarantee across outer iterations (and the L5
-            # weights move between them): return the start unless the result costs no more, both
-            # on the final weights, the penalty included. ``linear`` is as before.
+            # weights move between them): return the start unless the result costs no more DATA on
+            # the final weights (the plan compares data rows only; the penalty shapes the solve,
+            # not this comparison). ``linear`` is as before.
             _weights = _current_shear_weights()
-            _start_cost = float(objective.value_and_grad(fit_initial_params, _weights)[0])
-            _end_cost = float(objective.value_and_grad(hier_result.x, _weights)[0])
+            data_objective = (
+                objective
+                if adaptive_regularizer is None
+                else ChunkedObjective(
+                    _data_term, (x_data, np.asarray(y_data), sigma), chunk_size=chunk_size
+                )
+            )
+            _start_cost = float(data_objective.value_and_grad(fit_initial_params, _weights)[0])
+            _end_cost = float(data_objective.value_and_grad(hier_result.x, _weights)[0])
             if np.isfinite(_start_cost) and not (
                 np.isfinite(_end_cost) and _end_cost <= _start_cost * (1 + whitened._COST_RTOL)
             ):
                 logger.warning(
-                    f"Layer 2 cost {_end_cost:.6e} exceeds the start's {_start_cost:.6e}; "
+                    f"Layer 2 data cost {_end_cost:.6e} exceeds the start's {_start_cost:.6e}; "
                     "keeping the start."
                 )
                 hier_result = dataclasses.replace(
                     hier_result,
                     x=np.asarray(fit_initial_params, dtype=np.float64).copy(),
-                    fun=_start_cost,
+                    fun=float(objective.value_and_grad(fit_initial_params, _weights)[0]),
                     success=False,
                     message="Layer 2 raised the cost; kept the start",
                 )
-                _end_cost = _start_cost  # the retained point is the start
-            l2_retained_objective = _end_cost
-            if not np.isfinite(_end_cost):
-                # The full objective (penalty included) is not finite where the fit ends, so no
-                # descent comparison could reject it: a result with no valid objective is no fit.
-                l2_failure = f"non-finite layer-2 objective ({_end_cost}) at the returned point"
+            # The full objective (penalty included) must still be finite where the fit ends.
+            l2_retained_objective = float(objective.value_and_grad(hier_result.x, _weights)[0])
+            if not np.isfinite(l2_retained_objective):
+                l2_failure = (
+                    f"non-finite layer-2 objective ({l2_retained_objective}) at the returned point"
+                )
                 logger.warning(f"{l2_failure}; not reporting convergence.")
                 hier_result = dataclasses.replace(hier_result, success=False, message=l2_failure)
 

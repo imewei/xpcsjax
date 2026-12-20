@@ -1,0 +1,139 @@
+"""The robust layer-2 descent guard compares DATA cost, not the penalised objective.
+
+Plan rule: the cost counts data rows only for comparisons; the layer-3 penalty gets the loss
+inside the solve. Start data cost 1 + penalty 1 (total 2) against an iterate with data cost 1.1
++ penalty 0 (total 1.1): the iterate costs more data, so the start is kept. The full objective
+must still be finite at the retained point.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import numpy as np
+import pytest
+
+from tests.optimization import _hybrid_streaming_fixtures as _small
+from tests.optimization import test_layer2_chunked_heterodyne as _het
+from tests.optimization.test_streaming_time_axes import _LOWER, _PHYSICS, _UPPER
+from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer, HierarchicalResult
+from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as het
+from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hom
+
+_REG = {"enable": True, "mode": "relative", "lambda": 1.0}
+
+
+def _table_objective(
+    real: type, start: dict[str, Any], table: dict[str, tuple[float, float]]
+) -> type:
+    """Value ``data + penalty`` from ``table[point] = (data, penalty)``; data alone without penalty."""
+
+    class Objective(real):  # type: ignore[valid-type, misc]
+        def value_and_grad(self, params: Any, aux: Any = None) -> Any:
+            _, grad = super().value_and_grad(params, aux)
+            data, penalty = table["start" if np.allclose(params, start["p0"]) else "iterate"]
+            return data + (penalty if self._penalty is not None else 0.0), grad
+
+    return Objective
+
+
+def _solver(seen: dict[str, Any]) -> Any:
+    """Return the start moved on slot 0; record the start the objective tables key on."""
+
+    def fit(self: Any, **kwargs: Any) -> HierarchicalResult:
+        seen["p0"] = np.asarray(kwargs["p0"], dtype=np.float64)
+        x = seen["p0"].copy()
+        x[0] += 1e-3
+        return HierarchicalResult(x=x, fun=0.0, success=True, n_outer_iterations=1)
+
+    return fit
+
+
+def _heterodyne(monkeypatch: pytest.MonkeyPatch, table: dict, loss: str) -> tuple[Any, Any, Any]:
+    model, strat = _het._dataset()
+    lo, hi = model.param_manager.get_bounds()
+    p0 = np.asarray(model.param_manager.get_initial_values(), dtype=np.float64)
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", _solver(seen))
+    monkeypatch.setattr(
+        het, "ChunkedObjective", _table_objective(het.ChunkedObjective, seen, table)
+    )
+    popt, _, info = het.fit_with_stratified_hybrid_streaming_heterodyne(
+        stratified_data=strat,
+        model=model,
+        physical_param_names=list(model.param_manager.varying_names),
+        initial_params=p0,
+        bounds=(np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)),
+        hybrid_config={"warmup_iterations": 5, "max_warmup_iterations": 10, "verbose": 0},
+        anti_degeneracy_config={
+            "per_angle_mode": "individual",
+            "hierarchical": _het._HIERARCHICAL,
+            "regularization": _REG,
+        },
+        loss=loss,
+    )
+    return popt, seen["p0"], info
+
+
+def _homodyne(monkeypatch: pytest.MonkeyPatch, table: dict, loss: str) -> tuple[Any, Any, Any]:
+    data, n_phi = _small._laminar_dataset()
+    p0 = np.concatenate([np.full(n_phi, 0.3), np.full(n_phi, 1.0), _PHYSICS])
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(HierarchicalOptimizer, "fit", _solver(seen))
+    monkeypatch.setattr(
+        hom, "ChunkedObjective", _table_objective(hom.ChunkedObjective, seen, table)
+    )
+    popt, _, info = hom.fit_with_stratified_hybrid_streaming(
+        stratified_data=data,
+        per_angle_scaling=True,
+        physical_param_names=_small._PHYSICAL_NAMES,
+        initial_params=p0,
+        bounds=(
+            np.concatenate([np.zeros(n_phi), np.full(n_phi, 0.5), _LOWER]),
+            np.concatenate([np.ones(n_phi), np.full(n_phi, 1.5), _UPPER]),
+        ),
+        logger=logging.getLogger(__name__),
+        hybrid_config={"verbose": 0},
+        anti_degeneracy_config={
+            "per_angle_mode": "individual",
+            "hierarchical": {"enable": True, "max_outer_iterations": 1},
+            "regularization": _REG,
+            "gradient_monitoring": {"enable": False},
+        },
+        loss=loss,
+    )
+    return popt, seen["p0"], info
+
+
+@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+def test_a_lower_penalty_does_not_buy_a_costlier_data_fit(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    popt, p0, info = run(monkeypatch, {"start": (1.0, 1.0), "iterate": (1.1, 0.0)}, "huber")
+    np.testing.assert_allclose(np.asarray(popt), p0)
+    assert info["success"] is False
+
+
+@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+def test_a_lower_data_cost_is_kept_whatever_the_penalty(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    popt, p0, info = run(monkeypatch, {"start": (1.0, 0.0), "iterate": (0.9, 5.0)}, "huber")
+    assert not np.allclose(np.asarray(popt), p0)
+
+
+@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+def test_a_non_finite_full_objective_is_still_no_fit(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    table = {"start": (1.0, 0.0), "iterate": (0.9, float("nan"))}
+    _, _, info = run(monkeypatch, table, "huber")
+    assert info["success"] is False
+    assert "non-finite" in info["failure_reason"]
+
+
+@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+def test_linear_is_unchanged(monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    popt, p0, info = run(monkeypatch, {"start": (1.0, 1.0), "iterate": (1.1, 0.0)}, "linear")
+    assert not np.allclose(np.asarray(popt), p0)
