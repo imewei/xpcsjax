@@ -64,3 +64,40 @@ def test_linear_is_returned_as_the_backend_gave_it(monkeypatch: pytest.MonkeyPat
     res = _run(monkeypatch, "linear", (2.5, 2.5))
     np.testing.assert_allclose(res.popt, [2.5, 2.5])
     assert res.convergence_status == "converged"
+
+
+def _generic(monkeypatch: pytest.MonkeyPatch, loss: str, end: tuple[float, float]):
+    """The generic fallback-chain streaming fit, with the same stub backend."""
+    from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
+
+    class _Stub:
+        def __init__(self, config: Any = None) -> None:
+            pass
+
+        def fit(self, **kwargs: Any) -> dict[str, Any]:
+            return {"x": np.array(end), "pcov": np.eye(2), "success": True}
+
+    monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _Stub)
+    return hs.fit_with_hybrid_streaming_optimizer(
+        _Residual(), np.arange(2.0), np.zeros(2), np.array([4.0, 0.0]), None, LOG, loss=loss
+    )
+
+
+def test_the_generic_streaming_fit_keeps_its_start_when_the_cost_rises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    popt, _, info = _generic(monkeypatch, "huber", (2.5, 2.5))
+    np.testing.assert_allclose(popt, [4.0, 0.0])
+    assert info["success"] is False
+    assert info["failure_reason"] == "cost_raised_kept_start"
+    popt, _, info = _generic(monkeypatch, "huber", (1.0, 1.0))
+    np.testing.assert_allclose(popt, [1.0, 1.0])
+    assert info["success"] is True
+
+
+def test_the_generic_streaming_fit_is_unchanged_under_linear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    popt, _, info = _generic(monkeypatch, "linear", (2.5, 2.5))
+    np.testing.assert_allclose(popt, [2.5, 2.5])
+    assert info["success"] is True

@@ -391,6 +391,24 @@ def fit_with_hybrid_streaming_optimizer(
             ) from e
 
         # Extract results
+        _kept_start = False
+        if loss != "linear" and np.all(np.isfinite(np.asarray(result["x"], dtype=np.float64))):
+            # The backend's success flag does not see the configured loss: a vector costing more
+            # than the start is replaced by the start (a non-finite one keeps its own reason).
+            result = dict(result)
+            _kept_start = whitened.keep_start_if_costlier(
+                result,
+                initial_params,
+                bounds,
+                lambda q: whitened.weighted_cost(
+                    model_fn,
+                    row_ids,
+                    np.asarray(ydata, dtype=np.float64),
+                    q,
+                    chunk_size=int(config.chunk_size),
+                    loss=loss,
+                ),
+            )
         popt = np.asarray(result["x"])
         _raw = result.get("pcov")
         if loss != "linear":
@@ -435,6 +453,8 @@ def fit_with_hybrid_streaming_optimizer(
             .get("final_cost"),
             "phase_timings": result.get("streaming_diagnostics", {}).get("phase_timings", {}),
         }
+        if _kept_start:
+            _failure = _failure or result["failure_reason"]
         if _failure is not None:
             info["success"] = False
             info["failure_reason"] = _failure
