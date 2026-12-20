@@ -745,6 +745,86 @@ def test_noise_only_soft_l1_stays_within_noise_of_linear(monkeypatch, route):
     check_noise_only(route, soft, linear)
 
 
+# --- noise-only runs of the paths the reference matrix reaches by other means --------------------
+# Both streaming layer-2 drivers run for real on their stage-2 fixtures (without the outliers), at
+# the iteration budget the layer-2 reference tests use; the unpolished CMA-ES search is the search
+# alone. The acceptance rule is ``check_noise_only``'s: no wider tolerance.
+
+
+def _layer2_fit(spy: stage2._Layer2Spy, plain: stage2._Layer2Spy) -> Fit:
+    """The layer-2 result, with the raw residual and Jacobian of the plain solver's problem."""
+    assert spy.result is not None
+    popt, pcov, _info = spy.result
+    assert len(popt) == len(plain.captured["p0"]), "layer 2 and the plain solve share one layout"
+    return _fit_from_capture(plain.captured, popt, pcov)
+
+
+# Not the reference tests' budget (4x the work): this fixture has the model's own data and starts
+# 3% from the truth, so the two solves only have to settle, not to reach a direct minimizer.
+_LAMINAR_NOISE_BUDGET = {
+    "max_outer_iterations": 10,
+    "physical_max_iterations": 100,
+    "per_angle_max_iterations": 60,
+}
+
+
+def _laminar_layer2_noise_args(layer2: bool) -> dict[str, Any]:
+    """The model-generated laminar fixture, individual scaling; layer 2 at the reference budget.
+
+    Without layer 2 (and without shear weighting, which switches layer 2 on by itself) the same
+    problem goes to a recorder, which gives the raw residual and Jacobian the check needs.
+    """
+    args = _laminar_streaming_args(False)
+    args["anti_degeneracy_config"] = {
+        "per_angle_mode": "individual",
+        "hierarchical": {"enable": layer2, **_LAMINAR_NOISE_BUDGET},
+        "regularization": {"enable": False},
+        "gradient_monitoring": {"enable": False},
+        **({} if layer2 else {"shear_weighting": {"enable": False}}),
+    }
+    return args
+
+
+def _run_laminar_layer2_noise(monkeypatch, loss: str) -> Fit:
+    plain = _laminar_layer2_noise_args(False)
+    captured = _capture_linear_problem(
+        lambda mode: hs.fit_with_stratified_hybrid_streaming(**plain, loss=mode), hs
+    )
+    popt, pcov, info = hs.fit_with_stratified_hybrid_streaming(
+        **_laminar_layer2_noise_args(True), loss=loss
+    )
+    assert info["solve_applied_loss"] is (loss != "linear")
+    assert len(popt) == len(captured["p0"]), "layer 2 and the plain solve share one layout"
+    return _fit_from_capture(captured, popt, pcov)
+
+
+def _run_two_component_layer2_noise(monkeypatch, loss: str) -> Fit:
+    budget = stage2._HETERODYNE_L2_BUDGET
+    return _layer2_fit(
+        stage2._real_heterodyne_layer2(loss, budget, False),
+        stage2._real_heterodyne_layer2("linear", (), False, True),
+    )
+
+
+NOISE_ONLY_EXTRA_ROUTES: dict[str, Callable[..., Fit]] = {
+    "laminar_layer2": _run_laminar_layer2_noise,
+    "two_component_layer2": _run_two_component_layer2_noise,
+}
+
+
+@pytest.mark.parametrize("route", list(NOISE_ONLY_EXTRA_ROUTES))
+def test_noise_only_streaming_layer2_stays_within_noise_of_linear(monkeypatch, route):
+    run = NOISE_ONLY_EXTRA_ROUTES[route]
+    check_noise_only(route, run(monkeypatch, "soft_l1"), run(monkeypatch, "linear"))
+
+
+@pytest.mark.skipif(not _HAS_EVOSAX, reason="evosax is not installed")
+def test_noise_only_unpolished_cmaes_search_stays_within_noise_of_linear(monkeypatch):
+    soft = _run_cmaes_search(monkeypatch, "soft_l1", False)
+    linear = _run_cmaes_search(monkeypatch, "linear", False)
+    check_noise_only("cmaes_search", soft, linear)
+
+
 def test_the_matrices_cover_every_route():
     """Stage 1 and Stage 2 matrices name every route of the spec's two stage tables."""
     stage1_routes = {

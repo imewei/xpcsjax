@@ -1534,7 +1534,13 @@ def _real_laminar_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ()) ->
 
 
 @functools.cache
-def _real_heterodyne_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ()) -> _Layer2Spy:
+def _real_heterodyne_layer2(
+    loss: str,
+    hier: tuple[tuple[str, float], ...] = (),
+    outliers: bool = True,
+    capture: bool = False,
+) -> _Layer2Spy:
+    """``capture``: no layer 2; a recorder replaces the plain solver and keeps its problem."""
     spy = _Layer2Spy()
     model, c2, phi = _make_synthetic_heterodyne(n_phi=4, n_t=8)
     c2 = c2 + np.random.default_rng(20261201).normal(0.0, 1e-3, size=c2.shape)
@@ -1542,7 +1548,7 @@ def _real_heterodyne_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ())
     # beyond f_scale = 1 so that the loss differs from the square there.
     t1, t2 = np.meshgrid(np.arange(8), np.arange(8), indexing="ij")
     fitted = np.argwhere((t1 != t2) & (t1 > 0) & (t2 > 0))
-    for k, (i, j) in enumerate(fitted[::9][:5]):
+    for k, (i, j) in enumerate(fitted[::9][:5] if outliers else []):
         c2[k % 4, i, j] += 3.0
     strat = build_heterodyne_stratified_data(model, c2, phi, weights=None)
     lower, upper = model.param_manager.get_bounds()
@@ -1554,6 +1560,7 @@ def _real_heterodyne_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ())
             "ChunkedObjective",
             _spy_objective(spy, heterodyne_streaming.ChunkedObjective),
         )
+        calls = _record(mp, heterodyne_streaming) if capture else []
         spy.result = heterodyne_streaming.fit_with_stratified_hybrid_streaming_heterodyne(
             stratified_data=strat,
             model=model,
@@ -1563,11 +1570,17 @@ def _real_heterodyne_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ())
             hybrid_config={"verbose": 0, "chunk_size": 64},
             anti_degeneracy_config={
                 "per_angle_mode": "individual",
-                "hierarchical": {**_het_l2._HIERARCHICAL, **dict(hier)},
+                "hierarchical": {
+                    **_het_l2._HIERARCHICAL,
+                    **dict(hier),
+                    **({"enable": False} if capture else {}),
+                },
                 "regularization": {"enable": False},
             },
             loss=loss,
         )
+    if capture:
+        spy.captured = calls[-1]
     return spy
 
 
