@@ -4762,6 +4762,17 @@ def _fit_cmaes(
     # ------------------------------------------------------------------
     nlsq_result: NLSQResult | None = None
     cmaes_x0 = initial_varying
+    loss = config.loss
+    cost_args = (param_manager, t, q, dt, phi_angle, c2_jax, weights_jax)
+
+    def _rank_of(params: np.ndarray, reported: float) -> float:
+        if loss == "linear":
+            return reported
+        return _off_diag_cost(params, *cost_args, contrast_val, offset_val, loss=loss)
+
+    # A warm start is used (seed, auto-skip, Phase 3 candidate) only if it converged and, under a
+    # robust loss, is eligible and costs no more than the original start in the configured loss.
+    warm_usable = False
 
     try:
         logger.info("CMA-ES Phase 1: NLSQ warm-start refinement")
@@ -4774,14 +4785,30 @@ def _fit_cmaes(
             use_nlsq_library=config.use_nlsq_library,
             angle_idx=angle_idx,
         )
-        if nlsq_result.success:
+        if nlsq_result.success and loss != "linear":
+            _warm_rank = _rank_of(nlsq_result.parameters, 0.0)
+            _start_rank = _rank_of(initial_varying, 0.0)
+            warm_usable = bool(np.isfinite(_warm_rank)) and (
+                not np.isfinite(_start_rank) or _warm_rank <= _start_rank * (1.0 + 1e-9)
+            )
+            if not warm_usable:
+                logger.warning(
+                    "NLSQ warm-start is not used: %s cost %.6e is ineligible or above the "
+                    "starting values' %.6e.",
+                    loss,
+                    _warm_rank,
+                    _start_rank,
+                )
+        else:
+            warm_usable = bool(nlsq_result.success)
+        if warm_usable:
             cmaes_x0 = nlsq_result.parameters.copy()
             logger.info(
                 "NLSQ warm-start succeeded: cost=%.6e, chi2_red=%.4f",
                 nlsq_result.final_cost or float("inf"),
                 nlsq_result.reduced_chi_squared or float("inf"),
             )
-        else:
+        elif not nlsq_result.success:
             logger.warning(
                 "NLSQ warm-start failed (%s), using raw initial params for CMA-ES",
                 nlsq_result.message,
@@ -4808,7 +4835,7 @@ def _fit_cmaes(
     if (
         warmstart_auto_skip
         and nlsq_result is not None
-        and nlsq_result.success
+        and warm_usable
         # no data dof left: the reduced chi² cannot judge the warm start
         and n_observed > param_manager.n_varying
         and nlsq_result.reduced_chi_squared is not None
@@ -4928,15 +4955,7 @@ def _fit_cmaes(
     # comparison itself ranks by the configured loss, the objective the search and the
     # polish minimized: a candidate with the higher SSR but the lower robust cost is the
     # better fit. ``*_rank`` equals the reported cost under ``linear``.
-    loss = config.loss
-    cost_args = (param_manager, t, q, dt, phi_angle, c2_jax, weights_jax)
-
-    def _rank_of(params: np.ndarray, reported: float) -> float:
-        if loss == "linear":
-            return reported
-        return _off_diag_cost(params, *cost_args, contrast_val, offset_val, loss=loss)
-
-    if nlsq_result is not None and nlsq_result.success and nlsq_result.parameters is not None:
+    if warm_usable and nlsq_result is not None and nlsq_result.parameters is not None:
         nlsq_cost = _off_diag_cost(
             nlsq_result.parameters,
             param_manager,
@@ -4969,7 +4988,7 @@ def _fit_cmaes(
         cmaes_cost = float("inf")
     nlsq_rank = (
         _rank_of(nlsq_result.parameters, nlsq_cost)
-        if nlsq_result is not None and nlsq_result.success and nlsq_result.parameters is not None
+        if warm_usable and nlsq_result is not None and nlsq_result.parameters is not None
         else float("inf")
     )
     cmaes_rank = (
@@ -4978,7 +4997,7 @@ def _fit_cmaes(
         else float("inf")
     )
 
-    if nlsq_rank <= cmaes_rank and nlsq_result is not None and nlsq_result.success:
+    if nlsq_rank <= cmaes_rank and nlsq_result is not None and warm_usable:
         result = nlsq_result
         winner = "nlsq"
         logger.info(
