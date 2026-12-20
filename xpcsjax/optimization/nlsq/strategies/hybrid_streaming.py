@@ -2189,6 +2189,10 @@ def fit_with_stratified_hybrid_streaming(
         "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
     info["solve_applied_loss"] = solve_applied_loss
+    if loss != "linear" and result.get("failure_reason"):
+        # The keep-the-start guard's reason, for the wrapper to publish beside ``success``.
+        info["failure_reason"] = result["failure_reason"]
+        info["convergence_reason"] = result.get("convergence_reason")
     if (
         n_static_observed is None
         and not use_hierarchical

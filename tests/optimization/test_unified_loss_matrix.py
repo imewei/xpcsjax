@@ -630,6 +630,7 @@ def test_plain_individual_streaming_keeps_the_start_when_the_solver_raises_the_c
     np.testing.assert_allclose(np.asarray(popt), seen["p0"])
     assert info["success"] is False
     assert "kept the start" in info["message"]
+    assert info["failure_reason"] == info["convergence_reason"] == "cost_raised_kept_start"
 
 
 # The default 14-parameter two_component problem is degenerate (several near-equal local

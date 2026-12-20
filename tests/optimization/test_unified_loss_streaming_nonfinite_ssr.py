@@ -107,3 +107,31 @@ def test_laminar_streaming_linear_is_not_checked_as_on_main(
     # main's own guard (``check_streaming_result``) already rejects the non-finite streaming
     # solve for linear and the fit falls back to another route, so none of it is streamed
     assert result.recovery_actions != laminar_route._STREAMED
+
+
+def test_laminar_streaming_publishes_the_keep_the_start_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain ``individual`` streaming: a backend vector that costs more than the start is replaced
+    by it, and the wrapper publishes the guard's reason beside the failed status."""
+    from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
+
+    def worse(self, *args, **kwargs):
+        p0 = np.asarray(kwargs["p0"], dtype=float)
+        x = p0 + np.where(np.arange(p0.size) >= 8, 0.3 * np.abs(p0) + 0.3, 0.0)
+        return {"x": x, "pcov": np.eye(p0.size), "success": True, "streaming_diagnostics": {}}
+
+    monkeypatch.setattr(hs.AdaptiveHybridStreamingOptimizer, "fit", worse)
+    result = laminar_route._fit(
+        monkeypatch,
+        laminar_route._uniform(3),
+        loss="huber",
+        anti_degeneracy={
+            "per_angle_mode": "individual",
+            "shear_weighting": {"enable": False},
+            "hierarchical": {"enable": False},
+        },
+    )
+    assert result.recovery_actions == laminar_route._STREAMED
+    assert result.convergence_status == "failed"
+    assert result.nlsq_diagnostics["failure_reason"] == "cost_raised_kept_start"
