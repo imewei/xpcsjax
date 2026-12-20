@@ -2306,7 +2306,7 @@ def _fit_joint_cmaes_multi_phi(
         def _ranked(x: np.ndarray) -> float:
             if not _scored:
                 return _data_ssr(x)
-            return _loss_data_cost(x, None, base_residual_fn, _loss)
+            return _loss_data_cost(x, None, base_residual_fn, _loss, prob.joint_residual_fn)
 
         # Phase 2 auto-skip — parity with laminar core.py:2354-2382 and the
         # heterodyne per-angle escape (:func:`_fit_cmaes`): when the warm-start
@@ -2588,7 +2588,7 @@ def _fit_joint_multistart(
         def _ranked(x: np.ndarray) -> float:
             if loss == "linear":
                 return _data_ssr(x)
-            return _loss_data_cost(x, None, base_residual_fn, loss)
+            return _loss_data_cost(x, None, base_residual_fn, loss, prob.joint_residual_fn)
 
         # Seed-pinned LHS multistart config. ``n_starts`` is heterodyne's flat
         # ``multistart_n``. ``n_workers=1`` (JAX-pickle constraint). Screening is
@@ -3085,6 +3085,7 @@ def _apply_joint_keep_better_floor(
     mode_label: str = "",
     loss: str = "linear",
     solved_eligible: bool = True,
+    objective_residual_fn: Any = None,
 ) -> tuple[np.ndarray, bool]:
     """L2 keep-better SSR floor, shared by every joint per-angle-mode solve.
 
@@ -3093,6 +3094,7 @@ def _apply_joint_keep_better_floor(
     residual, cost ``inf``) never displaces an eligible one, and ``linear`` is unchanged.
     ``solved_eligible=False`` (the backend flagged the solve itself ineligible, e.g. a
     non-finite native objective) ranks ``solved_params`` as ``inf`` whatever its recomputed cost.
+    ``objective_residual_fn`` (the penalised residual the solve minimized) must be finite there too.
     Under a non-linear ``loss`` the solve is kept only if it also beats ``floor_fallback_x0``
     (the floor is the cheaper of ``x0`` and the fallback); ``linear`` compares with ``x0`` only.
 
@@ -3116,7 +3118,7 @@ def _apply_joint_keep_better_floor(
 
     def _data_ssr(x: np.ndarray) -> float:
         if loss != "linear":
-            return _loss_data_cost(x, None, base_residual_fn, loss)
+            return _loss_data_cost(x, None, base_residual_fn, loss, objective_residual_fn)
         return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
     ssr_solved = _data_ssr(solved_params) if solved_eligible else np.inf
@@ -4138,6 +4140,7 @@ def _fit_joint_multi_phi(
         mode_label="individual mode",
         loss=config.loss,
         solved_eligible=not flagged_ineligible(joint_result),
+        objective_residual_fn=prob.joint_residual_fn,
     )
     if reverted:
         # The covariance / uncertainties / iteration counts / L4-monitor data in

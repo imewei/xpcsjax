@@ -1644,7 +1644,9 @@ def test_flat_multistart_failed_best_never_displaces_the_converged_default(
     monkeypatch.setattr(
         hc,
         "_loss_data_cost",
-        lambda x, native, fn, loss: 0.0 if best_x and np.array_equal(x, best_x[-1]) else 5.0,
+        lambda x, native, fn, loss, objective_fn=None: (
+            0.0 if best_x and np.array_equal(x, best_x[-1]) else 5.0
+        ),
     )
     model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=14)
     cfg = NLSQConfig.from_dict(
@@ -1734,7 +1736,7 @@ def test_two_component_flat_multistart_ranks_on_the_configured_cost(monkeypatch,
 
     # A configured cost whose order is OPPOSITE to the sum of squares: the winner can then only
     # follow the cost the producers carry, never chi^2.
-    def reversed_cost(x, native, residual_fn, loss):
+    def reversed_cost(x, native, residual_fn, loss, objective_fn=None):
         ssr = float(np.sum(np.asarray(residual_fn(x), dtype=np.float64) ** 2))
         return 1.0 / (1.0 + ssr) if math.isfinite(ssr) else math.inf
 

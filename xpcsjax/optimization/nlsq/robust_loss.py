@@ -266,17 +266,26 @@ def layer_candidate_cost(
     return cost
 
 
+def ssr_is_finite(residual: Any) -> bool:
+    """Whether the sum of squares of ``residual`` is finite (an overflow counts as not finite)."""
+    r = np.asarray(residual, dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        return bool(np.isfinite(np.sum(r**2)))
+
+
 def data_cost(
     parameters: np.ndarray,
     native_cost: float | None,
     residual_fn: Callable[[np.ndarray], np.ndarray] | None,
     loss: str,
+    objective_fn: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> float:
     """Return the configured ``loss`` cost of the data-only residual at ``parameters``.
 
     ``inf`` marks an ineligible candidate: non-finite parameters, a non-finite cost reported by
     the solver itself, a non-finite data residual, or one whose sum of squares (the published
-    ``chi_squared``) overflows.
+    ``chi_squared``) overflows. ``objective_fn`` is the residual the solve minimized when it adds
+    rows (a penalty) to the data ones: a point where that one is not finite is no fit either.
     """
     params = np.asarray(parameters, dtype=np.float64)
     if residual_fn is None or not np.all(np.isfinite(params)):
@@ -284,9 +293,10 @@ def data_cost(
     if native_cost is not None and not math.isfinite(native_cost):
         return math.inf
     residual = np.asarray(residual_fn(params), dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore"):
-        if not np.isfinite(np.sum(residual**2)):
-            return math.inf
+    if not ssr_is_finite(residual):
+        return math.inf
+    if objective_fn is not None and not ssr_is_finite(objective_fn(params)):
+        return math.inf
     cost = host_cost(residual, loss)
     return cost if math.isfinite(cost) else math.inf
 

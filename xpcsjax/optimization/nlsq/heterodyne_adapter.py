@@ -47,6 +47,7 @@ from xpcsjax.optimization.nlsq.robust_loss import (
     cost_tier,
     robust_streaming_model,
     solve_applies_loss,
+    ssr_is_finite,
 )
 from xpcsjax.optimization.nlsq.robust_loss import data_cost as _data_cost
 from xpcsjax.utils.logging import get_logger
@@ -329,18 +330,6 @@ def _supersedes(new: NLSQResult, kept: NLSQResult | None) -> bool:
     if kept is None or _RANK_KEY not in new.metadata or _RANK_KEY not in kept.metadata:
         return True
     return _cascade_key(new) <= _cascade_key(kept)
-
-
-def _published_ssr_is_finite(result: NLSQResult) -> bool:
-    """Whether the sum of squares of the residual ``result`` publishes is finite.
-
-    The data-only ranking residual leaves out the penalty rows, so a point whose penalty overflows
-    would otherwise rank by its data rows; the chi-squared it publishes is the full residual's.
-    """
-    if result.residuals is None:
-        return True
-    with np.errstate(over="ignore", invalid="ignore"):
-        return bool(np.isfinite(np.sum(np.asarray(result.residuals, dtype=np.float64) ** 2)))
 
 
 def _native_cost(raw: Any) -> float | None:
@@ -1233,7 +1222,8 @@ class NLSQWrapper(NLSQAdapterBase):
                 if loss != "linear":
                     cost = (
                         math.inf
-                        if dropped_chunks or not _published_ssr_is_finite(result)
+                        if dropped_chunks
+                        or (result.residuals is not None and not ssr_is_finite(result.residuals))
                         else _data_cost(
                             result.parameters,
                             _native_cost(raw_result),
