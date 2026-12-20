@@ -600,15 +600,17 @@ def test_held_slot_streaming_under_linear_keeps_nlsqs_warmup_weights(monkeypatch
     assert "_create_warmup_loss_fn" not in vars(optimizer)  # nlsq's own warm-up loss
 
 
-def test_weighted_individual_streaming_keeps_the_start_when_the_solver_raises_the_cost(
-    monkeypatch,
+@pytest.mark.parametrize("weighted", [True, False], ids=["sigma", "no_sigma"])
+def test_plain_individual_streaming_keeps_the_start_when_the_solver_raises_the_cost(
+    monkeypatch, weighted
 ):
-    """Sigma-weighted, ``individual``, layer 2 off, robust: the solve is whitened here, so the
-    start/end cost guard of the whitened route applies. A backend result that reports success
-    with a vector costing more than the start is replaced by the start, marked failed."""
+    """``individual``, layer 2 off, robust, with or without sigma: the start/end cost guard of the
+    whitened route applies. A backend result that reports success with a vector costing more
+    than the start is replaced by the start, marked failed."""
     args = _laminar_streaming_args(True)
     data = args["stratified_data"]
-    data.sigma_rows = np.full(len(data.g2_flat), 0.05)
+    if weighted:
+        data.sigma_rows = np.full(len(data.g2_flat), 0.05)
     args["anti_degeneracy_config"] = {
         **args["anti_degeneracy_config"],
         "per_angle_mode": "individual",

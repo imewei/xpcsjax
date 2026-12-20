@@ -98,6 +98,40 @@ def _install_warmup_shear_weights(optimizer: Any, warmup_model: Callable[..., An
     optimizer._create_warmup_loss_fn = create_warmup_loss_fn
 
 
+def _keep_start_if_costlier(
+    result: dict[str, Any],
+    start: Any,
+    bounds: Any,
+    cost_of: Callable[[np.ndarray], float],
+) -> bool:
+    """Replace a robust solve's result by its start when the solver's vector costs more.
+
+    The whitened route raises for this; the other plain robust solves keep the clipped start
+    instead, reported ``success=False``. A non-finite vector or cost counts as costing more; a
+    non-finite start cost leaves the result alone. Same relative tolerance as the whitened guard.
+    Returns whether the start was kept.
+    """
+    start_x = np.asarray(start, dtype=np.float64)
+    start_x = start_x if bounds is None else np.clip(start_x, *bounds)
+    raw_x = np.asarray(result["x"], dtype=np.float64)
+    end_x = raw_x if bounds is None else np.clip(raw_x, *bounds)
+    start_cost, end_cost = cost_of(start_x), cost_of(end_x)
+    if not np.isfinite(start_cost) or (
+        np.isfinite(raw_x).all()
+        and np.isfinite(end_cost)
+        and end_cost <= start_cost * (1 + whitened._COST_RTOL)
+    ):
+        return False
+    logger.warning(
+        f"Streaming result cost {end_cost:.6e} exceeds the start's {start_cost:.6e}; "
+        "keeping the start."
+    )
+    result["x"] = start_x
+    result["success"] = False
+    result["message"] = "The solve raised the cost; kept the start"
+    return True
+
+
 # Try importing AdaptiveHybridStreamingOptimizer
 try:
     from nlsq import AdaptiveHybridStreamingOptimizer, HybridStreamingConfig
@@ -1960,30 +1994,14 @@ def fit_with_stratified_hybrid_streaming(
 
     elif _whiten_held:
         if loss != "linear":
-            # The whitened route's start/end guard, but keeping the start rather than raising: a
-            # backend result with a worse (or non-finite) vector is reported as no success.
-            _start = np.asarray(fit_initial_params, dtype=np.float64)
-            _start = _start if fit_bounds is None else np.clip(_start, *fit_bounds)
-            _raw_x = np.asarray(result["x"], dtype=np.float64)
-            _end = _raw_x if fit_bounds is None else np.clip(_raw_x, *fit_bounds)
-            _held_costs = [
-                whitened.weighted_cost(
+            _keep_start_if_costlier(
+                result,
+                fit_initial_params,
+                fit_bounds,
+                lambda q: whitened.weighted_cost(
                     active_model_fn, x_data, y_data, q, chunk_size=chunk_size, loss=loss
-                )
-                for q in (_start, _end)
-            ]
-            if np.isfinite(_held_costs[0]) and not (
-                np.isfinite(_raw_x).all()
-                and np.isfinite(_held_costs[1])
-                and _held_costs[1] <= _held_costs[0] * (1 + whitened._COST_RTOL)
-            ):
-                logger.warning(
-                    f"Streaming result cost {_held_costs[1]:.6e} exceeds the start's "
-                    f"{_held_costs[0]:.6e}; keeping the start."
-                )
-                result["x"] = _start
-                result["success"] = False
-                result["message"] = "The solve raised the cost; kept the start"
+                ),
+            )
         # The solve was whitened here; NLSQ's covariance counts the reduced width, so recompute
         # it with the count the wrapper uses for reduced chi-squared.
         result["pcov"], covariance_unknown_reason = whitened.data_covariance(
@@ -2002,6 +2020,14 @@ def fit_with_stratified_hybrid_streaming(
 
     elif solve_applied_loss and not use_hierarchical:
         # Neither whitened nor held: the solver's pcov belongs to the transformed model.
+        _keep_start_if_costlier(
+            result,
+            fit_initial_params,
+            fit_bounds,
+            lambda q: whitened.weighted_cost(
+                active_model_fn, x_data, y_data, q, chunk_size=chunk_size, loss=loss
+            ),
+        )
         result["pcov"], covariance_unknown_reason = whitened.data_covariance(
             active_model_fn,
             x_data,
