@@ -24,6 +24,7 @@ def _stream(
     end: tuple[float, float],
     start: tuple[float, float] = (4.0, 0.0),
     rank: Any = None,
+    bound: float = 10.0,
 ) -> Any:
     class _Stub:
         def fit(self, **kwargs: Any) -> dict[str, Any]:
@@ -44,8 +45,8 @@ def _stream(
         xdata=np.arange(2.0),
         ydata=np.zeros(2),
         p0=np.array(start),
-        lower_bounds=np.full(2, -10.0),
-        upper_bounds=np.full(2, 10.0),
+        lower_bounds=np.full(2, -bound),
+        upper_bounds=np.full(2, bound),
         n_data=2,
         n_params=2,
         method="trf",
@@ -141,3 +142,29 @@ def test_an_attempt_whose_published_sum_of_squares_overflows_never_displaces_a_f
         base_residual_fn=lambda p: p[:1],
     )
     np.testing.assert_allclose(result.parameters, [1.0, 0.0])
+
+
+def test_the_streaming_guard_rejects_a_candidate_whose_full_residual_overflows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cauchy rows ``[data, penalty]``: the start ``[1, 0]`` costs 0.69 on its data row, the
+    backend's ``[0, 1e155]`` costs 0 but its published sum of squares overflows: keep the start."""
+    out = _stream(
+        monkeypatch, "cauchy", (0.0, 1e155), start=(1.0, 0.0), rank=lambda p: p[:1], bound=1e200
+    )
+    np.testing.assert_allclose(out["x"], [1.0, 0.0])
+    assert out["success"] is False
+    assert out["failure_reason"] == "cost_raised_kept_start"
+    # a finite full residual is not in the way of a cheaper data row
+    kept = _stream(monkeypatch, "cauchy", (0.0, 3.0), start=(1.0, 0.0), rank=lambda p: p[:1])
+    np.testing.assert_allclose(kept["x"], [0.0, 3.0])
+
+
+def test_the_streaming_guard_leaves_an_ineligible_start_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start whose full residual overflows has no cost to compare with: the result is kept."""
+    out = _stream(
+        monkeypatch, "cauchy", (0.0, 3.0), start=(1.0, 1e155), rank=lambda p: p[:1], bound=1e200
+    )
+    np.testing.assert_allclose(out["x"], [0.0, 3.0])

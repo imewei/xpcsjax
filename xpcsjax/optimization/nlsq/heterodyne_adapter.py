@@ -1457,7 +1457,12 @@ class NLSQWrapper(NLSQAdapterBase):
                 (lower_bounds, upper_bounds),
                 # Ranked by the data rows when the caller has them: penalty rows steer the solve
                 # but a result is not better for satisfying them.
-                (lambda q: _data_cost(q, None, rank_residual_fn, loss))
+                # A point whose full residual (penalty rows included) is not finite is no fit.
+                (
+                    lambda q: _data_cost(
+                        q, None, rank_residual_fn, loss, lambda r: wrapped_fn(xdata, *r)
+                    )
+                )
                 if rank_residual_fn is not None
                 else lambda q: weighted_cost(
                     wrapped_fn, xdata, ydata, q, chunk_size=_STREAMING_COVARIANCE_CHUNK, loss=loss
