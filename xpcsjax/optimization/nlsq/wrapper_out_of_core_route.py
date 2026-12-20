@@ -16,6 +16,7 @@ This module is the single owner of that route now; both call sites in
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -119,6 +120,18 @@ def run_out_of_core_route(
     )
 
     execution_time = time.time() - start_time
+
+    # A robust fit that observed no row has a zero cost and sum of squares by construction: it is
+    # no fit, and never a finite ranking score. (``linear`` is unchanged: no stamp, and the
+    # strategy already reports it failed.)
+    no_observations = loss_name != "linear" and info.get("n_observed") == 0
+    if no_observations:
+        info = {
+            **info,
+            "convergence_status": "failed",
+            "failure_reason": "no observations: every row is masked",
+            "cost": math.inf,
+        }
 
     # The strategy's count (fixed parameters removed) is the one its covariance used.
     dof = info.get("n_params_effective", len(popt))
