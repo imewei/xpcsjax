@@ -465,12 +465,37 @@ class StreamingExecutor(OptimizationExecutor):
                 "streaming_diagnostics": result.get("streaming_diagnostics", {}),
             }
 
-            popt = np.asarray(result["x"])
             if loss_name != "linear":
                 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_whitened import (
                     data_covariance,
+                    keep_start_if_costlier,
+                    weighted_cost,
                 )
 
+                # The backend's success flag does not see the configured loss: a result costing
+                # more than the start is replaced by the start before the covariance is read.
+                result = dict(result)
+                # (a non-finite vector keeps its own failure reason, from the check below)
+                if np.all(np.isfinite(np.asarray(result["x"], dtype=np.float64))):
+                    keep_start_if_costlier(
+                        result,
+                        initial_params,
+                        bounds,
+                        lambda q: weighted_cost(
+                            model_fn,
+                            row_ids,
+                            np.asarray(ydata, dtype=np.float64),
+                            q,
+                            chunk_size=int(self.checkpoint_config.get("chunk_size", 10000)),
+                            loss=loss_name,
+                        ),
+                    )
+                info["success"] = result.get("success", False)
+                if result.get("failure_reason"):
+                    info["failure_reason"] = result["failure_reason"]
+
+            popt = np.asarray(result["x"])
+            if loss_name != "linear":
                 robust_pcov, unknown = data_covariance(
                     model_fn,
                     row_ids,
@@ -507,6 +532,7 @@ class StreamingExecutor(OptimizationExecutor):
                     loss=loss_name,
                 )
             )
+            failure = failure or info.get("failure_reason")  # incl. the keep-the-start guard's
             if failure is not None:
                 info["success"] = False
                 info["failure_reason"] = failure
