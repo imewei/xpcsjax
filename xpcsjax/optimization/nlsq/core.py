@@ -2887,6 +2887,8 @@ def fit_nlsq_cmaes(
 
         # xdata is the row index of each observation: the model evaluates only the rows it is
         # given, so a chunked search (cmaes.data_chunk_size) sees one prediction per target.
+        # (A bug fix: the model used to ignore xdata and return every row for each chunk, which
+        # failed every chunked search, whatever the loss.)
         # 1D to match NLSQ curve_fit's expected shape for refinement.
         xdata = np.arange(n_data, dtype=np.float64)
 
