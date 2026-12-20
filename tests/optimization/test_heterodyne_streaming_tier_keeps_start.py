@@ -168,3 +168,34 @@ def test_the_streaming_guard_leaves_an_ineligible_start_alone(
         monkeypatch, "cauchy", (0.0, 3.0), start=(1.0, 1e155), rank=lambda p: p[:1], bound=1e200
     )
     np.testing.assert_allclose(out["x"], [0.0, 3.0])
+
+
+def test_a_restored_start_does_not_keep_the_discarded_iterates_native_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backend's costlier result carries ``cost=inf``; the guard restores the finite start,
+    and the published fit is ranked on the start (finite data cost), not marked ineligible."""
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    class _Stub:
+        def fit(self, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "x": np.array([2.5, 2.5]),
+                "pcov": np.eye(2),
+                "success": True,
+                "status": 0,
+                "cost": float("inf"),
+            }
+
+    monkeypatch.setattr(ad, "AdaptiveHybridStreamingOptimizer", _Stub)
+    monkeypatch.setattr(ad, "STREAMING_AVAILABLE", True)
+    wrapper = ad.NLSQWrapper(["a", "b"], enable_recovery=False, max_retries=1)
+    monkeypatch.setattr(wrapper, "_build_tier_list", lambda _s: [NLSQStrategy.STREAMING])
+    result = wrapper.fit(
+        lambda p: p,
+        np.array([4.0, 0.0]),
+        (np.full(2, -10.0), np.full(2, 10.0)),
+        NLSQConfig(max_nfev=10, loss="huber"),
+    )
+    np.testing.assert_allclose(result.parameters, [4.0, 0.0])
+    assert result.metadata.get(ad.INELIGIBLE_KEY) is not True

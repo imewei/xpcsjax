@@ -313,6 +313,9 @@ def keep_start_if_costlier(
     # The backend's own stop label (a budget stop, say) describes the point it left, not this one.
     result["convergence_reason"] = result["failure_reason"] = "cost_raised_kept_start"
     result.pop("status", None)  # a budget stop's status code (0) says the same about the old point
+    # The iterate's own objective values describe the discarded point, not the restored start.
+    for stale in ("cost", "fun", "jac"):
+        result.pop(stale, None)
     return True
 
 
