@@ -1215,6 +1215,17 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             bounds=bounds_arg,
             callback=l4_callback,
         )
+        if loss != "linear":
+            # The backend's success flag does not see the configured loss: keep the start when the
+            # result costs more on the objective the solve minimized (the same rows and model).
+            whitened.keep_start_if_costlier(
+                result,
+                p0_arr,
+                bounds_arg,
+                lambda q: whitened.weighted_cost(
+                    fit_fn, x_fit, y_fit, q, chunk_size=int(cfg.chunk_size), loss=loss
+                ),
+            )
 
         # ------------------------------------------------------------------
         # Extract popt / pcov / info

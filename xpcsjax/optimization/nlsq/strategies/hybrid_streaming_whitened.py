@@ -6,6 +6,7 @@ unweighted problem. Rows are ``(phi_idx, t1_idx, t2_idx)`` grid indices.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -19,6 +20,8 @@ from xpcsjax.optimization.nlsq.data_prep import SIGMA_FLOOR, observed_sigma_mask
 from xpcsjax.optimization.nlsq.data_prep import full_sigma_grid as full_sigma_grid
 from xpcsjax.optimization.nlsq.results import ConvergenceStatus
 from xpcsjax.optimization.nlsq.robust_loss import host_cost, robust_cost, robust_scale
+
+logger = logging.getLogger(__name__)
 
 # Relative cost increase over the start that is still put down to round-off.
 _COST_RTOL = 1e-9
@@ -270,6 +273,40 @@ def check_streaming_result(popt: np.ndarray, start_cost: float, end_cost: float)
         raise RuntimeError(
             f"streaming result rejected: cost {end_cost} exceeds the start's {start_cost}"
         )
+
+
+def keep_start_if_costlier(
+    result: dict[str, Any],
+    start: Any,
+    bounds: Any,
+    cost_of: Callable[[np.ndarray], float],
+) -> bool:
+    """Replace a robust solve's result by its start when the solver's vector costs more.
+
+    The whitened route raises for this; the other plain robust solves keep the clipped start
+    instead, reported ``success=False``. A non-finite vector or cost counts as costing more; a
+    non-finite start cost leaves the result alone. Same relative tolerance as the whitened guard.
+    Returns whether the start was kept.
+    """
+    start_x = np.asarray(start, dtype=np.float64)
+    start_x = start_x if bounds is None else np.clip(start_x, *bounds)
+    raw_x = np.asarray(result["x"], dtype=np.float64)
+    end_x = raw_x if bounds is None else np.clip(raw_x, *bounds)
+    start_cost, end_cost = cost_of(start_x), cost_of(end_x)
+    if not np.isfinite(start_cost) or (
+        np.isfinite(raw_x).all()
+        and np.isfinite(end_cost)
+        and end_cost <= start_cost * (1 + _COST_RTOL)
+    ):
+        return False
+    logger.warning(
+        f"Streaming result cost {end_cost:.6e} exceeds the start's {start_cost:.6e}; "
+        "keeping the start."
+    )
+    result["x"] = start_x
+    result["success"] = False
+    result["message"] = "The solve raised the cost; kept the start"
+    return True
 
 
 def sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
