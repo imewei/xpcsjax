@@ -114,3 +114,30 @@ def test_the_streaming_guard_ranks_by_the_data_rows_not_the_penalty_rows(
     # without a data-only scorer the total cost decides (the premise: 7 -> 3 passes)
     kept = _stream(monkeypatch, "huber", (2.0, 0.0), start=(0.0, 4.0))
     np.testing.assert_allclose(kept["x"], [2.0, 0.0])
+
+
+def test_an_attempt_whose_published_sum_of_squares_overflows_never_displaces_a_finite_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cauchy, rows ``[data, penalty]``: ``[0, 1e155]`` ranks at data cost 0 yet its published sum
+    of squares overflows; ``[1, 0]`` costs 0.69. Both attempts fail; the finite one is kept."""
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    ends = iter([[1.0, 0.0], [0.0, 1e155]])
+
+    class _Stub:
+        def fit(self, **kwargs: Any) -> dict[str, Any]:
+            return {"x": np.array(next(ends)), "pcov": np.eye(2), "success": False}
+
+    monkeypatch.setattr(ad, "AdaptiveHybridStreamingOptimizer", _Stub)
+    monkeypatch.setattr(ad, "STREAMING_AVAILABLE", True)
+    wrapper = ad.NLSQWrapper(["a", "b"], enable_recovery=False, max_retries=2)
+    monkeypatch.setattr(wrapper, "_build_tier_list", lambda _s: [NLSQStrategy.STREAMING])
+    result = wrapper.fit(
+        lambda p: p,
+        np.array([5.0, 0.0]),
+        (np.full(2, -1e200), np.full(2, 1e200)),
+        NLSQConfig(max_nfev=10, loss="cauchy"),
+        base_residual_fn=lambda p: p[:1],
+    )
+    np.testing.assert_allclose(result.parameters, [1.0, 0.0])
