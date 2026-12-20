@@ -319,6 +319,48 @@ def keep_start_if_costlier(
     return True
 
 
+def layer2_keep_iterate(
+    start: Any,
+    iterate: Any,
+    full_cost: Callable[[np.ndarray], float],
+    data_cost: Callable[[np.ndarray], float] | None = None,
+) -> tuple[bool, str | None, float]:
+    """Decide between a robust layer-2 start and its result: ``(keep_iterate, failure, objective)``.
+
+    A point is eligible when its parameters and its FULL objective (the layer-3 penalty included)
+    are finite; an ineligible point never wins. Eligible points are ranked by the DATA-ONLY cost
+    (``data_cost``; the full cost when the penalty is off), with the same tolerance as the other
+    descent guards. Only the iterate eligible: it wins when the start is not. Only the start
+    eligible: the start is kept and ``failure`` names the iterate's non-finite objective. The
+    iterate costing more data: the start is kept (``failure`` None). Neither eligible: the start
+    is kept and ``failure`` names the non-finite objective. ``objective`` is
+    the full objective at the retained point.
+    """
+    start_x = np.asarray(start, dtype=np.float64)
+    end_x = np.asarray(iterate, dtype=np.float64)
+    start_full = float(full_cost(start_x))
+    end_full = float(full_cost(end_x))
+    start_ok = bool(np.isfinite(start_x).all() and np.isfinite(start_full))
+    end_ok = bool(np.isfinite(end_x).all() and np.isfinite(end_full))
+    if end_ok and not start_ok:
+        return True, None, end_full
+    if end_ok:
+        start_data = start_full if data_cost is None else float(data_cost(start_x))
+        end_data = end_full if data_cost is None else float(data_cost(end_x))
+        if end_data <= start_data * (1 + _COST_RTOL):
+            return True, None, end_full
+        logger.warning(
+            f"Layer 2 data cost {end_data:.6e} exceeds the start's {start_data:.6e}; "
+            "keeping the start."
+        )
+    if start_ok:
+        if not end_ok:
+            reason = f"non-finite layer-2 objective ({end_full}) at the result; kept the start"
+            return False, reason, start_full
+        return False, None, start_full
+    return False, f"non-finite layer-2 objective ({start_full}) at the returned point", start_full
+
+
 def sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
     """Per-point residuals divided by sigma, EXCLUDING invalid points.
 

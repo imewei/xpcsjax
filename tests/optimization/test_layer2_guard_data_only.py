@@ -106,34 +106,68 @@ def _homodyne(monkeypatch: pytest.MonkeyPatch, table: dict, loss: str) -> tuple[
     return popt, seen["p0"], info
 
 
-@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+_BOTH = pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+_NAN = float("nan")
+
+
+def _moved(p0: np.ndarray) -> np.ndarray:
+    """The iterate the stub solver returns: the start moved on slot 0."""
+    out = p0.copy()
+    out[0] += 1e-3
+    return out
+
+
+@_BOTH
 def test_a_lower_penalty_does_not_buy_a_costlier_data_fit(
     monkeypatch: pytest.MonkeyPatch, run: Any
 ) -> None:
     popt, p0, info = run(monkeypatch, {"start": (1.0, 1.0), "iterate": (1.1, 0.0)}, "huber")
-    np.testing.assert_allclose(np.asarray(popt), p0)
+    np.testing.assert_allclose(np.asarray(popt), p0)  # the start is retained
     assert info["success"] is False
 
 
-@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
+@_BOTH
 def test_a_lower_data_cost_is_kept_whatever_the_penalty(
     monkeypatch: pytest.MonkeyPatch, run: Any
 ) -> None:
-    popt, p0, info = run(monkeypatch, {"start": (1.0, 0.0), "iterate": (0.9, 5.0)}, "huber")
-    assert not np.allclose(np.asarray(popt), p0)
+    popt, p0, _ = run(monkeypatch, {"start": (1.0, 0.0), "iterate": (0.9, 5.0)}, "huber")
+    np.testing.assert_allclose(np.asarray(popt), _moved(p0))  # the iterate is retained
 
 
-@pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
-def test_a_non_finite_full_objective_is_still_no_fit(
+@_BOTH
+def test_an_iterate_with_a_non_finite_penalty_never_wins_on_data_cost(
     monkeypatch: pytest.MonkeyPatch, run: Any
 ) -> None:
-    table = {"start": (1.0, 0.0), "iterate": (0.9, float("nan"))}
-    _, _, info = run(monkeypatch, table, "huber")
+    """Start data 1 + finite penalty, iterate data 0.9 + NaN penalty: the start is retained."""
+    popt, p0, info = run(monkeypatch, {"start": (1.0, 0.5), "iterate": (0.9, _NAN)}, "huber")
+    np.testing.assert_allclose(np.asarray(popt), p0)
+    assert info["success"] is False
+    assert "non-finite" in info["failure_reason"]
+
+
+@_BOTH
+def test_a_start_with_a_non_finite_penalty_does_not_displace_an_eligible_iterate(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    """Start data 1 + NaN penalty, iterate data 1.1 + finite penalty: the iterate is retained."""
+    popt, p0, info = run(monkeypatch, {"start": (1.0, _NAN), "iterate": (1.1, 0.0)}, "huber")
+    np.testing.assert_allclose(np.asarray(popt), _moved(p0))
+    assert info["success"] is True  # the solver's own verdict
+    assert "failure_reason" not in info
+
+
+@_BOTH
+def test_when_neither_point_is_eligible_the_start_is_kept_and_no_fit(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    table = {"start": (1.0, _NAN), "iterate": (0.9, _NAN)}
+    popt, p0, info = run(monkeypatch, table, "huber")
+    np.testing.assert_allclose(np.asarray(popt), p0)
     assert info["success"] is False
     assert "non-finite" in info["failure_reason"]
 
 
 @pytest.mark.parametrize("run", [_heterodyne, _homodyne], ids=["heterodyne", "homodyne"])
 def test_linear_is_unchanged(monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
-    popt, p0, info = run(monkeypatch, {"start": (1.0, 1.0), "iterate": (1.1, 0.0)}, "linear")
-    assert not np.allclose(np.asarray(popt), p0)
+    popt, p0, _ = run(monkeypatch, {"start": (1.0, 1.0), "iterate": (1.1, 0.0)}, "linear")
+    np.testing.assert_allclose(np.asarray(popt), _moved(p0))
