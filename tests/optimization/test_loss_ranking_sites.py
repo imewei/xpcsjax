@@ -110,6 +110,8 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_HA, "NLSQWrapper._try_tier", "data_cost"): "dropped chunks -> inf; flag set before branching",
     (_HA, "NLSQWrapper._try_tier", "_supersedes"): "an ineligible attempt never displaces an "
     "eligible one; of two eligible ones the better cascade key is kept",
+    (_HA, "NLSQWrapper._call_tier", "data_cost"): "STREAMING guard: start and candidate of one "
+    "solve scored on the full residual; ineligible never wins",
     (_HA, "_supersedes", "_cascade_key"): "same order as the tier cascade; a tie keeps the last",
     (_HA, "_cascade_key", "_candidate_cost"): "the ranked data-only cost (inf = ineligible)",
     (_HA, "_cascade_key", "cost_tier"): "a solve that does not apply the loss "
@@ -164,6 +166,9 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     (_HSLS, "fit_heterodyne_stratified_least_squares", "data_cost"): "L2 incumbent (an unflagged "
     "baseline or skipped-baseline seed) and candidate under a robust loss: params, data "
     "residual, chi^2 overflow",
+    (_N + "strategies/hybrid_streaming_whitened.py", "layer2_keep_iterate", "data_cost"): "layer-2 "
+    "start vs iterate inside one fit: data-only cost, eligible only with finite objective and "
+    "sum of squares",
     (_SLS, "fit_with_stratified_least_squares", "data_cost"): "L2 incumbent and candidate and the "
     "published success check under a robust loss: params, data residual, chi^2 overflow",
     (_SLS, "fit_with_stratified_least_squares", "keeps_candidate"): "non-finite candidate never "
@@ -189,6 +194,10 @@ DATA_COST_WITHOUT_PROVENANCE: dict[tuple[str, str], str] = {
     (_HA, "_ineligible"): "the backend's own rejection flag, set before any ranking",
     (_HA, "NLSQWrapper._try_tier"): "the backend's own tier cascade; the result carries its tier "
     "in metadata['strategy']",
+    (_HA, "NLSQWrapper._call_tier"): "start vs candidate of the same streaming solve, inside one "
+    "fit, not a ranking of fits",
+    (_N + "strategies/hybrid_streaming_whitened.py", "layer2_keep_iterate"): "layer-2 start vs "
+    "iterate inside one fit, not a ranking of fits",
     (_HC, "_apply_joint_keep_better_floor._data_ssr"): "solve vs its own start x0 inside one fit, "
     "not a ranking of fits",
     (_HSLS, "fit_heterodyne_stratified_least_squares"): "layer-2 candidate vs the baseline inside "
