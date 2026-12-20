@@ -99,7 +99,8 @@ def test_the_wrapper_reports_the_restored_start_as_failed_not_budget_limited(
     )
     np.testing.assert_allclose(result.parameters, [4.0, 0.0])
     assert result.success is False
-    assert result.convergence_reason != "max_iter"
+    assert result.convergence_reason == "cost_raised_kept_start"
+    assert result.metadata["failure_reason"] == "cost_raised_kept_start"
 
 
 def test_the_streaming_guard_ranks_by_the_data_rows_not_the_penalty_rows(

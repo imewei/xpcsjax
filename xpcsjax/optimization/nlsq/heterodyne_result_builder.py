@@ -401,6 +401,10 @@ def build_result_from_nlsq(
             val = nlsq_result.get(key)
             if val is not None:
                 merged_meta[key] = val
+        if nlsq_result.get("failure_reason"):
+            # A driver-set structured reason (the keep-the-start guard's), with its label.
+            merged_meta["failure_reason"] = nlsq_result["failure_reason"]
+            merged_meta["convergence_reason"] = nlsq_result.get("convergence_reason")
 
         logger.debug("Normalized StreamingOptimizer dict result")
 

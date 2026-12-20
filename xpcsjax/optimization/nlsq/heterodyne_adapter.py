@@ -260,6 +260,8 @@ def _with_backend_outcome(
     if meta.get("success") is not False or reason not in ("tolerance", "no_progress"):
         return success, message, reason
     backend_message = str(meta.get("message") or "Backend reported failure")
+    if meta.get("failure_reason"):  # the driver's own reason outranks the status code
+        return False, backend_message, str(meta["failure_reason"])
     return False, backend_message, "max_iter" if meta.get("status") == 0 else "failed"
 
 
