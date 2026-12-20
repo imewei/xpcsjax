@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from xpcsjax.optimization.nlsq import parallel_accumulator as pa
 from xpcsjax.optimization.nlsq.robust_loss import host_cost
@@ -28,8 +29,15 @@ _CANCELLING = np.where(np.arange(_N_ROWS) % 2 == 0, 1e154, -1e154)
 _OUTLIERS = np.concatenate([np.tile([1.0, 4.0], (_N_ROWS - 2) // 2), [1e154, -1e154]])
 
 
-def _fit(monkeypatch, loss: str, targets: np.ndarray, max_iterations: int = 20):
-    """One parameter p, residual ``target - p`` on every row, started at 0."""
+def _fit(
+    monkeypatch,
+    loss: str,
+    targets: np.ndarray,
+    max_iterations: int = 20,
+    start: float = 0.0,
+    bounds=None,
+):
+    """One parameter p, residual ``target - p`` on every row, started at ``start``."""
 
     def residual(p):
         return jnp.asarray(targets) - p[0]
@@ -63,8 +71,8 @@ def _fit(monkeypatch, loss: str, targets: np.ndarray, max_iterations: int = 20):
         data,
         False,
         ["D0"],
-        np.zeros(1),
-        None,
+        np.full(1, start),
+        bounds,
         _LOG,
         {"analyzer_parameters": {"dt": 1.0}, "optimization": {"max_iterations": max_iterations}},
         loss=loss,
@@ -113,3 +121,19 @@ def test_budget_exit_with_a_finite_ssr_is_still_max_iter(monkeypatch):
     _, _, info = _fit(monkeypatch, "cauchy", np.tile([1.0, 4.0], _N_ROWS // 2), max_iterations=1)
     assert info["convergence_status"] == "max_iter"
     assert "failure_reason" not in info
+
+
+@pytest.mark.parametrize("loss", ["linear", "huber", "soft_l1", "cauchy", "arctan"])
+@pytest.mark.parametrize(("target", "start"), [(2.0, 1.0), (-2.0, 0.0)], ids=["upper", "lower"])
+def test_a_minimum_on_an_active_bound_converges(monkeypatch, loss, target, start):
+    """Residual ``target - p`` with ``p`` in [0, 1], started on the bound the cost falls towards:
+    the minimum is the bound itself, every step points out of the box and clips back to it."""
+    popt, _, info = _fit(
+        monkeypatch,
+        loss,
+        np.full(_N_ROWS, target),
+        start=start,
+        bounds=(np.zeros(1), np.ones(1)),
+    )
+    np.testing.assert_allclose(popt, [start])
+    assert info["convergence_status"] == "converged", info["convergence_status"]
