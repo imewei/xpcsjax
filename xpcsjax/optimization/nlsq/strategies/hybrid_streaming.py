@@ -1756,6 +1756,20 @@ def fit_with_stratified_hybrid_streaming(
                     _data_term, (x_data, np.asarray(y_data), sigma), chunk_size=chunk_size
                 )
             )
+
+            def _ssr_term(params: Any, rows: tuple[Any, ...], _aux: Any) -> Any:
+                """Return the published sum of squares: sigma-weighted residuals (no L5 weights)."""
+                x_rows, y_rows, sigma_chunk = rows
+                return jnp.sum(
+                    _sigma_weighted_residuals(
+                        y_rows - active_model_fn(x_rows, *params), sigma_chunk
+                    )
+                    ** 2
+                )
+
+            ssr_objective = ChunkedObjective(
+                _ssr_term, (x_data, np.asarray(y_data), sigma), chunk_size=chunk_size
+            )
             keep_iterate, l2_failure, l2_retained_objective = whitened.layer2_keep_iterate(
                 np.asarray(fit_initial_params, dtype=np.float64),
                 hier_result.x,
@@ -1763,6 +1777,7 @@ def fit_with_stratified_hybrid_streaming(
                 None
                 if data_objective is objective
                 else lambda q: float(data_objective.value_and_grad(q, _weights)[0]),
+                lambda q: float(ssr_objective.value_and_grad(q)[0]),
             )
             if not keep_iterate:
                 hier_result = dataclasses.replace(

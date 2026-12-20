@@ -1049,6 +1049,19 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                     _data_term, (x_data, np.asarray(y_data), sigma), chunk_size=int(cfg.chunk_size)
                 )
             )
+
+            def _ssr_term(params: Any, rows: tuple[Any, ...], _aux: Any) -> Any:
+                """Return the published sum of squares: raw squared error over the observed rows."""
+                x_rows, y_rows, sigma_rows = rows
+                sq = (jnp.asarray(y_rows) - model_fn(x_rows, *params)) ** 2
+                if sigma_rows is None:
+                    return jnp.sum(sq)
+                sig = jnp.asarray(sigma_rows)
+                return jnp.sum(jnp.where(jnp.isfinite(sig) & (sig > 1e-10), sq, 0.0))
+
+            ssr_objective = ChunkedObjective(
+                _ssr_term, (x_data, np.asarray(y_data), sigma), chunk_size=int(cfg.chunk_size)
+            )
             keep_iterate, l2_failure, _ = whitened.layer2_keep_iterate(
                 np.asarray(p0_arr, dtype=np.float64),
                 hier_result.x,
@@ -1056,6 +1069,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                 None
                 if data_objective is objective
                 else lambda q: float(data_objective.value_and_grad(q)[0]),
+                lambda q: float(ssr_objective.value_and_grad(q)[0]),
             )
             if not keep_iterate:
                 hier_result = dataclasses.replace(

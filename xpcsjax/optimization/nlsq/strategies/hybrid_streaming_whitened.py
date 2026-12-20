@@ -324,24 +324,36 @@ def layer2_keep_iterate(
     iterate: Any,
     full_cost: Callable[[np.ndarray], float],
     data_cost: Callable[[np.ndarray], float] | None = None,
+    sum_of_squares: Callable[[np.ndarray], float] | None = None,
 ) -> tuple[bool, str | None, float]:
     """Decide between a robust layer-2 start and its result: ``(keep_iterate, failure, objective)``.
 
-    A point is eligible when its parameters and its FULL objective (the layer-3 penalty included)
-    are finite; an ineligible point never wins. Eligible points are ranked by the DATA-ONLY cost
+    A point is eligible when its parameters, its FULL objective (the layer-3 penalty included)
+    and its published sum of squares (``sum_of_squares``, the chi-squared numerator) are finite;
+    an ineligible point never wins. Eligible points are ranked by the DATA-ONLY cost
     (``data_cost``; the full cost when the penalty is off), with the same tolerance as the other
-    descent guards. Only the iterate eligible: it wins when the start is not. Only the start
-    eligible: the start is kept and ``failure`` names the iterate's non-finite objective. The
-    iterate costing more data: the start is kept (``failure`` None). Neither eligible: the start
-    is kept and ``failure`` names the non-finite objective. ``objective`` is
-    the full objective at the retained point.
+    descent guards. Only the iterate eligible: it wins. Only the start eligible: the start is
+    kept and ``failure`` names the iterate's non-finite value. The iterate costing more data: the
+    start is kept (``failure`` None). Neither eligible: the start is kept and ``failure`` names
+    the non-finite value. ``objective`` is the full objective at the retained point.
     """
     start_x = np.asarray(start, dtype=np.float64)
     end_x = np.asarray(iterate, dtype=np.float64)
+
+    def _bad_value(x: np.ndarray, full: float) -> float | None:
+        """Return the first non-finite value that makes the point ineligible, else None."""
+        if not np.isfinite(x).all():
+            return float("nan")
+        if not np.isfinite(full):
+            return full
+        ssr = None if sum_of_squares is None else float(sum_of_squares(x))
+        return None if ssr is None or np.isfinite(ssr) else ssr
+
     start_full = float(full_cost(start_x))
     end_full = float(full_cost(end_x))
-    start_ok = bool(np.isfinite(start_x).all() and np.isfinite(start_full))
-    end_ok = bool(np.isfinite(end_x).all() and np.isfinite(end_full))
+    start_bad = _bad_value(start_x, start_full)
+    end_bad = _bad_value(end_x, end_full)
+    start_ok, end_ok = start_bad is None, end_bad is None
     if end_ok and not start_ok:
         return True, None, end_full
     if end_ok:
@@ -355,10 +367,11 @@ def layer2_keep_iterate(
         )
     if start_ok:
         if not end_ok:
-            reason = f"non-finite layer-2 objective ({end_full}) at the result; kept the start"
-            return False, reason, start_full
+            reason = f"non-finite layer-2 objective or sum of squares ({end_bad}) at the result"
+            return False, f"{reason}; kept the start", start_full
         return False, None, start_full
-    return False, f"non-finite layer-2 objective ({start_full}) at the returned point", start_full
+    reason = f"non-finite layer-2 objective or sum of squares ({start_bad}) at the returned point"
+    return False, reason, start_full
 
 
 def sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:

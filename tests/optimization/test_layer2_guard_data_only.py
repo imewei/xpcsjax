@@ -25,15 +25,23 @@ _REG = {"enable": True, "mode": "relative", "lambda": 1.0}
 
 
 def _table_objective(
-    real: type, start: dict[str, Any], table: dict[str, tuple[float, float]]
+    real: type, start: dict[str, Any], table: dict[str, tuple[float, ...]]
 ) -> type:
-    """Value ``data + penalty`` from ``table[point] = (data, penalty)``; data alone without penalty."""
+    """``table[point] = (data, penalty[, ssr])``: the full value is ``data + penalty``, the data
+    value alone without a penalty, and the published sum of squares (the ``_ssr_term`` objective)
+    ``ssr`` (default 1)."""
 
     class Objective(real):  # type: ignore[valid-type, misc]
+        def __init__(self, term: Any, *args: Any, **kwargs: Any) -> None:
+            super().__init__(term, *args, **kwargs)
+            self._is_ssr = getattr(term, "__name__", "") == "_ssr_term"
+
         def value_and_grad(self, params: Any, aux: Any = None) -> Any:
             _, grad = super().value_and_grad(params, aux)
-            data, penalty = table["start" if np.allclose(params, start["p0"]) else "iterate"]
-            return data + (penalty if self._penalty is not None else 0.0), grad
+            row = table["start" if np.allclose(params, start["p0"]) else "iterate"]
+            if self._is_ssr:
+                return (row[2] if len(row) > 2 else 1.0), grad
+            return row[0] + (row[1] if self._penalty is not None else 0.0), grad
 
     return Objective
 
@@ -153,6 +161,28 @@ def test_a_start_with_a_non_finite_penalty_does_not_displace_an_eligible_iterate
     popt, p0, info = run(monkeypatch, {"start": (1.0, _NAN), "iterate": (1.1, 0.0)}, "huber")
     np.testing.assert_allclose(np.asarray(popt), _moved(p0))
     assert info["success"] is True  # the solver's own verdict
+    assert "failure_reason" not in info
+
+
+@_BOTH
+def test_an_iterate_whose_published_sum_of_squares_overflows_never_wins(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    """Cheaper in data cost and finite in the full objective, but chi-squared is infinite."""
+    table = {"start": (1.0, 0.0, 8.0), "iterate": (0.5, 0.0, float("inf"))}
+    popt, p0, info = run(monkeypatch, table, "huber")
+    np.testing.assert_allclose(np.asarray(popt), p0)
+    assert info["success"] is False
+    assert "non-finite" in info["failure_reason"]
+
+
+@_BOTH
+def test_a_start_whose_published_sum_of_squares_overflows_does_not_displace_the_iterate(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    table = {"start": (1.0, 0.0, float("inf")), "iterate": (1.1, 0.0, 8.0)}
+    popt, p0, info = run(monkeypatch, table, "huber")
+    np.testing.assert_allclose(np.asarray(popt), _moved(p0))
     assert "failure_reason" not in info
 
 
