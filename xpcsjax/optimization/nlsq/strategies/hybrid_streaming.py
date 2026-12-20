@@ -448,7 +448,10 @@ def fit_with_hybrid_streaming_optimizer(
             "hybrid_streaming_diagnostics": result.get("streaming_diagnostics", {}),
             "perr": perr,
             "covariance_is_placeholder": bool(_ph),
-            "sigma_sq": result.get("streaming_diagnostics", {})
+            # the solver's final cost describes the discarded iterate when the start was kept
+            "sigma_sq": None
+            if _kept_start
+            else result.get("streaming_diagnostics", {})
             .get("gauss_newton_diagnostics", {})
             .get("final_cost"),
             "phase_timings": result.get("streaming_diagnostics", {}).get("phase_timings", {}),

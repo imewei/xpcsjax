@@ -75,7 +75,13 @@ def _generic(monkeypatch: pytest.MonkeyPatch, loss: str, end: tuple[float, float
             pass
 
         def fit(self, **kwargs: Any) -> dict[str, Any]:
-            return {"x": np.array(end), "pcov": np.eye(2), "success": True}
+            diag = {"gauss_newton_diagnostics": {"final_cost": 3.0}}
+            return {
+                "x": np.array(end),
+                "pcov": np.eye(2),
+                "success": True,
+                "streaming_diagnostics": diag,
+            }
 
     monkeypatch.setattr(hs, "AdaptiveHybridStreamingOptimizer", _Stub)
     return hs.fit_with_hybrid_streaming_optimizer(
@@ -90,9 +96,11 @@ def test_the_generic_streaming_fit_keeps_its_start_when_the_cost_rises(
     np.testing.assert_allclose(popt, [4.0, 0.0])
     assert info["success"] is False
     assert info["failure_reason"] == "cost_raised_kept_start"
+    assert info["sigma_sq"] is None  # the discarded iterate's final cost is not the start's
     popt, _, info = _generic(monkeypatch, "huber", (1.0, 1.0))
     np.testing.assert_allclose(popt, [1.0, 1.0])
     assert info["success"] is True
+    assert info["sigma_sq"] == 3.0
 
 
 def test_the_generic_streaming_fit_is_unchanged_under_linear(
