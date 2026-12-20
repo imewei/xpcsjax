@@ -327,12 +327,12 @@ def _run_cmaes(monkeypatch, loss, outliers, *, polish: bool) -> Fit:
         searches.append({"f": f, "x": xdata, "y": ydata, "sigma": kwargs.get("sigma")})
         return real_fit(self, f, xdata, ydata, *args, **kwargs)
 
-    def polish(*args: Any, **kwargs: Any) -> Any:
+    def polish_spy(*args: Any, **kwargs: Any) -> Any:
         polishes.append(kwargs.get("loss"))
         return real_curve_fit(*args, **kwargs)
 
     monkeypatch.setattr(nlsq_go.CMAESOptimizer, "fit", search)
-    monkeypatch.setattr(nlsq, "curve_fit", polish)
+    monkeypatch.setattr(nlsq, "curve_fit", polish_spy)
     config = CMAESWrapperConfig(
         loss=loss,
         seed=11,
@@ -367,7 +367,20 @@ def _run_cmaes(monkeypatch, loss, outliers, *, polish: bool) -> Fit:
         host_cost(raw(result.parameters), "linear"), rel=1e-9
     )
     sigma = None if result.covariance is None else _sigma(result.covariance)
-    return Fit(np.asarray(result.parameters, dtype=float), sigma, raw, _CMA_START, _CMA_BOUNDS)
+    # The search alone reports no covariance; the noise-only check then needs the Jacobian.
+    jacobian = jax.jacfwd(lambda p: jnp.asarray(y) - _cma_model(jnp.asarray(x), *p))
+
+    def jac(p: np.ndarray) -> np.ndarray:
+        return np.asarray(jacobian(jnp.asarray(p)))
+
+    return Fit(
+        np.asarray(result.parameters, dtype=float),
+        sigma,
+        raw,
+        _CMA_START,
+        _CMA_BOUNDS,
+        None if polish else jac,
+    )
 
 
 def _run_cmaes_polish(monkeypatch, loss, outliers) -> Fit:
