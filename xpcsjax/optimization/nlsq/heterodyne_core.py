@@ -1836,7 +1836,7 @@ def _fit_joint_averaged_multi_phi(
 
     _eff_dof = effective_constrained_dof("averaged", n_phi=n_phi, n_physical=n_physics_varying)
     # Solver count (what the solver's covariance was scaled with) and reporting
-    # count (the expanded constrained model) stay separate, as on main.
+    # count (the expanded constrained model) stay separate, as before.
     _solver_params = n_total_params - _n_held
     _dof_params = (int(_eff_dof) - _n_held * n_phi) if _eff_dof is not None else _solver_params
     # Noise-normalised reduced chi^2 (targets ~1.0). The raw
@@ -2172,7 +2172,7 @@ def _cmaes_keep_best_over_seeds(
     order over the ~3M-point objective; basin-fragile non-convex search), so a
     single seed gambles on the basin. Running ``len(seeds)`` separate draws
     and keeping the one with the smallest DATA-ONLY SSR (or, under a robust loss, the
-    cost ``data_ssr`` returns) raises the probability of
+    cost ``data_ssr`` returns; the callable ranks, so its name is historical) raises the probability of
     landing the good basin. This is strictly keep-better: a worse draw can never
     displace a better one.
 
@@ -2185,8 +2185,9 @@ def _cmaes_keep_best_over_seeds(
         Seeds to try, in order. ``len == 1`` returns that single run's result
         object verbatim (byte-identical to the pre-multiseed path).
     data_ssr
-        Data-only SSR at a parameter vector — the keep-better unit (excludes any
-        L3 penalty rows), matching the caller's warm-start comparison.
+        Data-only ranking value at a parameter vector — the SSR under ``linear``, the
+        configured-loss cost otherwise — the keep-better unit (excludes any L3 penalty rows),
+        matching the caller's warm-start comparison.
 
     Returns
     -------
@@ -2281,7 +2282,7 @@ def _fit_joint_cmaes_multi_phi(
                 warm_start_probe=True,
             )
         # Provenance only (taken before the result can be returned or published): a warm
-        # start whose solve stamped no cost minimized no loss (R6) and is not scored.
+        # start whose solve stamped no cost minimized no loss and is not scored.
         _warm_cost = take_cost(warm)
         x_warm = _public_to_optimizer_coords(model, prob, warm.parameters)
         ssr_warm = float(warm.chi_squared)
@@ -2296,7 +2297,7 @@ def _fit_joint_cmaes_multi_phi(
         # The keep-better unit: SSR under ``linear`` (unchanged), else the configured-loss cost
         # of the same data-only residual (``inf`` = ineligible, never a winner). The reported
         # ``warm.chi_squared`` and the auto-skip below stay on the sum of squares. A warm start
-        # whose solve stamped no cost (it ignored the loss, R6) is not scored: both sides stay on
+        # whose solve stamped no cost (it ignored the loss) is not scored: both sides stay on
         # the SSR. The search always minimized the loss, so the candidate side is scored whenever
         # the warm start is; a warm start the backend rejected ranks last (``cost_tier`` 2).
         _loss = config.loss
@@ -2617,7 +2618,7 @@ def _fit_joint_multistart(
                     x0_override=np.asarray(x_start, dtype=np.float64),
                     warm_start_probe=True,
                 )
-            # no stamped cost: the STREAMING tier ignored the loss, so the start is unscored (R6)
+            # no stamped cost: the STREAMING tier ignored the loss, so the start is unscored
             scored = take_cost(res) is not None
             x_fit = _public_to_optimizer_coords(model, prob, res.parameters)
             assert SingleStartResult is not None, "HAS_JOINT_MULTISTART guards entry"
@@ -2670,7 +2671,7 @@ def _fit_joint_multistart(
         x_default = _public_to_optimizer_coords(model, prob, default.parameters)
         ssr_default = _ranked(x_default)
         if loss != "linear" and (ms.best.data_cost is None or default_cost is None):
-            # an unscored side (STREAMING tier, R6): both compare on the sum of squares
+            # an unscored side (STREAMING tier): both compare on the sum of squares
             ssr_ms, ssr_default = _data_ssr(x_ms), _data_ssr(x_default)
         if loss != "linear":
             # an ineligible side ranks last, below a valid one whether scored or not
@@ -2973,7 +2974,7 @@ def _multistart_joint_candidate(
     winner as converged without this flag. Under a non-linear loss a start the backend
     rejected ranks with cost ``inf``; when even the best start is such, ``(None, False, True)``
     is returned and the caller keeps the warm start. ``scored`` is False when the winner
-    carries no configured-loss cost (its solve was the STREAMING tier's, R6). The returned
+    carries no configured-loss cost (its solve was the STREAMING tier's). The returned
     winner's combined-fit markers are copied into ``markers_out``.
     """
     if not HAS_JOINT_MULTISTART:
@@ -3021,7 +3022,7 @@ def _multistart_joint_candidate(
                 if fit_ineligible
                 else _loss_data_cost(x_fit, None, base_residual_fn, config.loss)
                 if fit_loss_aware
-                else None  # the STREAMING tier ignored the loss: unscored (R6)
+                else None  # the STREAMING tier ignored the loss: unscored
             ),
             approximation_markers=fit_markers,
         )
@@ -3126,7 +3127,7 @@ def _apply_joint_keep_better_floor(
         # Robust loss: the solve must also beat the Stage-1 fallback (cost is never NaN: inf).
         ssr_fallback = _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
         floor_ssr = min(ssr_x0, ssr_fallback)
-    # A tie within the helper's 1e-12 relative allowance keeps the solve (as on main under linear).
+    # A tie within the helper's 1e-12 relative allowance keeps the solve (as before under linear).
     if _escape_keeps_candidate(ssr_warm=floor_ssr, ssr_cand=ssr_solved):
         return np.asarray(solved_params, dtype=np.float64), False
 
@@ -3273,7 +3274,7 @@ def _apply_global_escape(
     constant solvers so keep-better semantics live in ONE place. Never
     raises — search failures fall back to ``x_warm``. ``warm_loss_aware`` is False when
     ``x_warm`` came from the STREAMING tier, which ignores the loss; a multistart comparison
-    with an unscored side (warm start or winner) is then made on the sum of squares (R6).
+    with an unscored side (warm start or winner) is then made on the sum of squares.
     When the escape candidate is adopted, its combined-fit markers are copied into
     ``candidate_markers``.
     """
@@ -3351,13 +3352,14 @@ def _apply_global_escape(
     if config.loss != "linear":
         # A candidate (CMA-ES or multistart) is judged by the configured cost of the data-only
         # residual, the objective its search minimized. When either side was solved by the
-        # STREAMING tier, both stay on SSR (R6). The auto-skip above stays on the SSR.
+        # STREAMING tier, both stay on SSR. The auto-skip above stays on the SSR.
         if warm_loss_aware and cand_scored:
             ssr_warm = _loss_data_cost(x_warm, None, base_residual_fn, config.loss)
             cand_ssr = _loss_data_cost(cand, None, base_residual_fn, config.loss)
         if escape_kind == "multistart" and not cand_converged and warm_success:
-            # A failed winner never displaces a converged warm start; when the warm start also
-            # failed the two compare by cost, and the published status stays honest.
+            # For a multistart candidate a failed winner never displaces a converged warm start
+            # (CMA-ES candidates are not subject to this rule); when the warm start also failed
+            # the two compare by cost, and the published status stays honest.
             cand_ssr = np.inf
     logger.info(
         "Joint %s escape (%s layout): warm %s=%.6e, escape %s=%.6e",

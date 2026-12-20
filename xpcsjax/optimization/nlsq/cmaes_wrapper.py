@@ -1551,7 +1551,8 @@ class CMAESWrapper:
             message = f"CMA-ES did not converge (reason={convergence_reason})"
 
         # The cost of the configured loss at the result, the unit every keep-better comparison
-        # ranks by (``chi_squared`` stays the plain sum of squares); ``None``: none was computed.
+        # ranks by (``chi_squared`` stays the plain sum of squares). Under ``linear`` it is
+        # ``chi_squared``; under a non-linear loss it is ``None`` only when no cost was computed.
         # With a ranking callback it is the data-only cost the gates ranked this point by.
         diagnostics["ranking_cost"] = (
             best_chi_squared if self.config.loss == "linear" else best_rank_cost

@@ -484,7 +484,7 @@ def run_stratified_ls_route(
                 # bounded loss: check the residuals the result publishes.
                 _residuals_np = np.asarray(final_residuals, dtype=np.float64)
                 _hs_failure = (
-                    None  # ``linear`` keeps main's behaviour: no such check
+                    None  # ``linear`` keeps its previous behaviour: no such check
                     if hybrid_loss == "linear"
                     else nonfinite_fit_reason(
                         float(np.sum(_residuals_np**2)), host_cost(_residuals_np, hybrid_loss)
@@ -606,8 +606,9 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
-                # Both the plain solve and layer 2 minimize the loss, so the start is scored by
-                # the data-only cost of the final residuals.
+                # The start is scored by the data-only cost of the final residuals only when the
+                # solve reported that it applied the loss (``solve_applied_loss``); otherwise it
+                # stays unscored.
                 rank_loss = getattr(wrapper, "_rank_loss", None)
                 if rank_loss is not None:
                     stamp_cost(

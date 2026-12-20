@@ -1076,7 +1076,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         n_hier_data = int(meta.get("n_contributing_points", len(y_data)))
         if loss != "linear" and meta["sigma"] is not None:
             # The robust objective (``sigma_weighted_residuals``) zeroes a row whose sigma is at or
-            # below SIGMA_FLOOR: one mask for the count, the covariance and the reported SSR.
+            # below 1e-10 (hardcoded there; equal to SIGMA_FLOOR): one mask for the count, the covariance and the reported SSR.
             l2_observed = observed_sigma_mask(meta["sigma"])
             n_hier_data = int(np.count_nonzero(l2_observed))
         s2_hier = float(hier_result.fun) / max(n_hier_data - n, 1)
@@ -1301,7 +1301,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         if loss != "linear"
         else info["n_data_points"] != info["n_data_rows"] and info["n_data_points"] <= len(popt)
     ):
-        # No data dof left (robust: fewer observations than parameters; ``linear``: only masked
+        # No data dof left (robust: at most as many observations as parameters; ``linear``: only masked
         # down to that): the optimizer's covariance describes nothing.
         pcov = np.full_like(np.asarray(pcov, dtype=np.float64), np.nan)
         info["covariance_is_placeholder"] = True
@@ -1314,7 +1314,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
     pred = np.asarray(model_fn(x_data, *popt))
     info["ssr"] = _observed_ssr(y_data, pred, meta.get("sigma"), l2_observed)
     # The solver's success flag does not see a sum of squares that overflowed under a bounded loss
-    # (``linear`` keeps main's behaviour: no such check).
+    # (``linear`` keeps its previous behaviour: no such check).
     _failure = (
         None
         if loss == "linear"

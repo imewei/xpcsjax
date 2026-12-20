@@ -702,7 +702,7 @@ class NLSQConfig:
 
     validation: NLSQValidationConfig = field(default_factory=NLSQValidationConfig)
 
-    # Declared last so positional construction keeps the field order of main.
+    # Declared last so positional construction keeps the existing field order.
     # Loss for the post-search NLSQ polish only (CMA-ES); None follows ``loss``.
     cmaes_refinement_loss: str | None = None
 

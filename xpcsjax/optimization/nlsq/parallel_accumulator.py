@@ -262,7 +262,8 @@ def create_ooc_kernels(
         Robust loss (a Python string closed over, not traced). ``"linear"`` runs the plain
         least-squares kernels unchanged. Any other loss scales each chunk's residual and Jacobian
         with ``robust_scale`` (as nlsq does), so the returned ``JtJ`` / ``Jtr`` are the scaled
-        normal equations and the chi2 slot becomes the cost ``sum(rho)``.
+        normal equations and the chi2 slot becomes the array ``[cost, stationary_sq, ssr, *metric]``
+        (see Returns).
 
     Returns
     -------
@@ -452,7 +453,8 @@ def _ooc_worker_init(
         q_val=physics_config["q"],
         L_val=physics_config["L"],
         dt_val=physics_config["dt"],
-        # A worker that did not get the loss would silently fit plain least squares.
+        # physics_config always carries the loss (set in out_of_core.py); the "linear" fallback
+        # exists only for direct callers that build the dict themselves.
         loss=physics_config.get("loss", "linear"),
     )
 

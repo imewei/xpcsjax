@@ -281,8 +281,8 @@ def sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
     residual_jit.py's `jnp.where(valid_sigma, (obs-theory)/safe_sigma, 0.0)`)
     rather than falling back to the raw unweighted residual, which would be a
     materially different (and uncited) aggregation behavior. When sigma is
-    None, this is the identity (residuals unchanged) -- both call sites below
-    then reduce to their pre-existing unweighted form.
+    None, this is the identity (residuals unchanged), so an unweighted caller keeps its
+    pre-existing form.
     """
     if sigma is None:
         return residuals

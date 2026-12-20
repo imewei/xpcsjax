@@ -926,7 +926,7 @@ def build_hybrid_streaming_result(
     # matching ``noise_normalized_reduced_chi2``.
     sigma2_noise = float(info.get("sigma2_noise", 0.0))
     # No data dof left (masked down: ``n_data_rows`` counts the masked rows too; or, with the
-    # driver's parameter count, fewer observations than parameters): the statistic is
+    # driver's parameter count, at most as many observations as parameters): the statistic is
     # undefined, not 0 and not SSR / 1.
     _n_rows = info.get("n_data_rows")
     _masked = _n_rows is not None and int(_n_rows) != n_data

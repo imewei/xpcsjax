@@ -95,7 +95,7 @@ the rendered documentation.
     curvature; the previous full-matrix product failed on the mismatch with a numpy error.
     `linear` is unchanged.
 
-- **The configured loss now also reaches the solvers that cannot take `loss=` from nlsq (Stage 2):
+- **The configured loss now also reaches the solvers that cannot take `loss=` from nlsq:
   out-of-core, the streaming routes, streaming layer 2 and the CMA-ES search and polish.** Under
   a non-linear loss fitted values and uncertainties change on these routes (the default is
   `soft_l1`); `loss: linear` keeps the previous fits. `chi_squared` and `reduced_chi_squared`
@@ -125,11 +125,11 @@ the rendered documentation.
     through). The polish-skip comparison, the warm-start/search keep-better and the multi-seed
     keep-best compare the cost, so a kept candidate can have a higher `chi_squared` than the one
     it beat. `CMAESResult` keeps its fields; the cost the comparisons rank by is in
-    `diagnostics["ranking_cost"]` (set by `CMAESWrapper.fit`; `None` when none was computed).
+    `diagnostics["ranking_cost"]` (set by `CMAESWrapper.fit`; `None` only when none was computed under a non-linear loss; the sum of squares under `linear`).
     `CMAESWrapper.fit` gains `warmstart_cost` and `rank_residual_fn` arguments (the latter ranks
     the polish by the data rows only, for fits whose residual carries penalty rows). Log messages
     of those comparisons say "cost" (also under `linear`).
-  - New route by loss matrix (`tests/optimization/test_unified_loss_matrix.py`) for the Stage 2
+  - New route by loss matrix (`tests/optimization/test_unified_loss_matrix.py`) for these
     routes: the configured loss reached the solve (checked on the transformed objective), the cost
     is within 1e-3 of `scipy.optimize.least_squares` with the same loss, and `soft_l1` stays within
     noise of `linear` on noise-only data. Its full matrix is a `HEAVY_NODES` node.
