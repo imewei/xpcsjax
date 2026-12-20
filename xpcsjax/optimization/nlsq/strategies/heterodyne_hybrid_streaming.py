@@ -1037,6 +1037,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             outer_iteration_callback=None,  # no shear update for heterodyne
         )
 
+        l2_failure: str | None = None
         if loss != "linear":
             # The block stages carry no descent guarantee: return the start unless the result
             # costs no more on the same objective (L3 penalty included). ``linear`` is as before.
@@ -1056,6 +1057,14 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
                     success=False,
                     message="Layer 2 raised the cost; kept the start",
                 )
+                _end_cost = _start_cost  # the retained point is the start
+            if not np.isfinite(_end_cost):
+                # The full objective (penalty included) is not finite where the fit ends, so the
+                # descent comparison above could not reject it: a result with no valid objective
+                # is no fit, whatever the solver reports.
+                l2_failure = f"non-finite layer-2 objective ({_end_cost}) at the returned point"
+                logger.warning("%s; not reporting convergence.", l2_failure)
+                hier_result = dataclasses.replace(hier_result, success=False, message=l2_failure)
 
         popt = np.asarray(hier_result.x, dtype=np.float64)
         n = len(popt)
@@ -1145,6 +1154,7 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
             # mirroring laminar's same approximation. Diagnostic only — not exact.
             "function_evaluations": hier_result.n_outer_iterations * 150,
             "covariance_is_placeholder": covariance_is_placeholder,
+            **({"failure_reason": l2_failure} if l2_failure is not None else {}),
             "solve_applied_loss": loss != "linear",  # the layer-2 data term is the cost
             "hybrid_streaming_diagnostics": {
                 "phase_iterations": {"phase1": 0, "phase2": hier_result.n_outer_iterations},

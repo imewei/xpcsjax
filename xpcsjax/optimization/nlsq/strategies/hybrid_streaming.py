@@ -1721,6 +1721,7 @@ def fit_with_stratified_hybrid_streaming(
             outer_iteration_callback=shear_weight_update_callback,
         )
 
+        l2_failure: str | None = None
         if loss != "linear":
             # The block stages carry no descent guarantee across outer iterations (and the L5
             # weights move between them): return the start unless the result costs no more, both
@@ -1742,6 +1743,13 @@ def fit_with_stratified_hybrid_streaming(
                     success=False,
                     message="Layer 2 raised the cost; kept the start",
                 )
+                _end_cost = _start_cost  # the retained point is the start
+            if not np.isfinite(_end_cost):
+                # The full objective (penalty included) is not finite where the fit ends, so no
+                # descent comparison could reject it: a result with no valid objective is no fit.
+                l2_failure = f"non-finite layer-2 objective ({_end_cost}) at the returned point"
+                logger.warning(f"{l2_failure}; not reporting convergence.")
+                hier_result = dataclasses.replace(hier_result, success=False, message=l2_failure)
 
         # Compute covariance from Hessian of loss function (BUG-15 fix)
         # Gauss-Newton approximation: H ≈ 2 * J^T J for least-squares loss
@@ -1844,6 +1852,7 @@ def fit_with_stratified_hybrid_streaming(
             "message": hier_result.message,
             "function_evaluations": hier_result.n_outer_iterations * 150,  # Estimate
             "covariance_is_placeholder": covariance_is_placeholder,
+            **({"failure_reason": l2_failure} if l2_failure is not None else {}),
             "streaming_diagnostics": {
                 "phase_iterations": {
                     "phase1": 0,
