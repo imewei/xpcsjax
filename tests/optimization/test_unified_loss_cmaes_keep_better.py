@@ -168,6 +168,19 @@ def test_polish_gate_ranks_by_the_data_rows_not_the_penalty_rows(
     assert _penalized_fit(monkeypatch, "huber", ranked_by_data=True).nlsq_refined is False
 
 
+def test_ranking_cost_is_the_data_only_cost_the_gates_ranked_the_point_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Huber, residuals [1, 3] with row 2 a penalty: the gates see the data row (cost 1), and so
+    does the published ``ranking_cost`` (the full rows cost 6)."""
+    ranked = _penalized_fit(monkeypatch, "huber", ranked_by_data=True)
+    assert ranked.nlsq_refined is False
+    assert ranked.diagnostics["ranking_cost"] == pytest.approx(1.0)
+    # no callback: the retained (polished) point keeps its full-residual cost
+    full = _penalized_fit(monkeypatch, "huber", ranked_by_data=False)
+    assert full.diagnostics["ranking_cost"] == pytest.approx(3.0)
+
+
 def test_a_data_scorer_does_not_change_the_linear_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """``linear`` ranks as it always did (the scorer is a robust-loss feature)."""
     res = _penalized_fit(monkeypatch, "linear", ranked_by_data=True)

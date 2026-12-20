@@ -1425,7 +1425,7 @@ class CMAESWrapper:
                 best_params = refinement_result["popt"]
                 best_covariance = refinement_result["pcov"]
                 best_chi_squared = refinement_result["chi_squared"]
-                best_cost = _ref_cost
+                best_rank_cost = _ref_rank_cost
                 nlsq_refined = True
                 diagnostics["refinement_converged"] = refinement_result["success"]
 
@@ -1489,7 +1489,7 @@ class CMAESWrapper:
                 best_params = cmaes_params
                 best_covariance = cmaes_covariance
                 best_chi_squared = cmaes_chi_squared
-                best_cost = cmaes_cost
+                best_rank_cost = _search_cost
                 nlsq_refined = False
                 diagnostics["refinement_message"] = refinement_result["mesg"]
         else:
@@ -1497,7 +1497,7 @@ class CMAESWrapper:
             best_params = cmaes_params
             best_covariance = cmaes_covariance
             best_chi_squared = cmaes_chi_squared
-            best_cost = cmaes_cost
+            best_rank_cost = _search_cost
             nlsq_refined = False
             logger.debug("[CMA-ES] Post-refinement disabled, using global search result")
 
@@ -1546,8 +1546,9 @@ class CMAESWrapper:
 
         # The cost of the configured loss at the result, the unit every keep-better comparison
         # ranks by (``chi_squared`` stays the plain sum of squares); ``None``: none was computed.
+        # With a ranking callback it is the data-only cost the gates ranked this point by.
         diagnostics["ranking_cost"] = (
-            best_chi_squared if self.config.loss == "linear" else best_cost
+            best_chi_squared if self.config.loss == "linear" else best_rank_cost
         )
         return CMAESResult(
             parameters=best_params,
