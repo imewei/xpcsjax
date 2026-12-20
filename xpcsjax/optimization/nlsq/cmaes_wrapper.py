@@ -1402,7 +1402,13 @@ class CMAESWrapper:
             # ``linear``): a polish that lowers the SSR but raises the cost is a regression.
             _ref_cost = refinement_result.get("cost")
             _ref_cost = None if _ref_cost is None else float(_ref_cost)
-            if refinement_result["adoptable"] and np.isfinite(_ref_chi2):
+            # A robust polish needs a finite parameter vector too: a model may ignore a
+            # parameter, so a NaN there leaves the cost finite (``linear``: unchanged).
+            _ref_usable = refinement_result["adoptable"] and (
+                self.config.loss == "linear"
+                or bool(np.all(np.isfinite(np.asarray(refinement_result["popt"]))))
+            )
+            if _ref_usable and np.isfinite(_ref_chi2):
                 _ref_rank_chi2, _ref_rank_cost = _rank_point(
                     refinement_result["popt"], _ref_chi2, _ref_cost
                 )
@@ -1416,7 +1422,7 @@ class CMAESWrapper:
                 _search_cost,
             )
             if (
-                refinement_result["adoptable"]
+                _ref_usable
                 and np.isfinite(_ref_chi2)
                 and np.isfinite(_rank_ref)
                 and (not np.isfinite(_rank_cmaes) or _rank_ref <= _rank_cmaes)

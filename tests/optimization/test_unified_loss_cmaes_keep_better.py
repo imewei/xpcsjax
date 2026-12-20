@@ -181,6 +181,41 @@ def test_ranking_cost_is_the_data_only_cost_the_gates_ranked_the_point_by(
     assert full.diagnostics["ranking_cost"] == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize(("loss", "adopted"), [("soft_l1", False), ("linear", True)])
+def test_a_polish_with_a_non_finite_parameter_is_not_adopted_under_a_robust_loss(
+    monkeypatch: pytest.MonkeyPatch, loss: str, adopted: bool
+) -> None:
+    """The model ignores ``b``: a polish ending at ``b = NaN`` ties the search on every finite score
+    but is no parameter vector. ``linear`` keeps its behavior (it adopts the tie)."""
+    x, y = np.linspace(0.0, 1.0, 20), np.full(20, 2.0)
+
+    def refine(self: Any, *, p0: Any, **kwargs: Any) -> dict[str, Any]:
+        point = np.asarray(p0, dtype=np.float64).copy()
+        point[1] = np.nan
+        r = y - point[0]
+        return {
+            "adoptable": True,
+            "success": True,
+            "popt": point,
+            "pcov": None,
+            "chi_squared": float(np.sum(r**2)),
+            "cost": host_cost(r, loss),
+            "mesg": "crafted",
+        }
+
+    monkeypatch.setattr(CMAESWrapper, "_run_nlsq_refinement", refine)
+    res = fit_with_cmaes(
+        lambda xx, a, b: a * jnp.ones_like(xx),
+        x,
+        y,
+        np.array([1.0, 0.0]),
+        (np.array([0.0, -1.0]), np.array([4.0, 1.0])),
+        config=_cfg(loss, refine_with_nlsq=True),
+    )
+    assert res.nlsq_refined is adopted
+    assert bool(np.all(np.isfinite(res.parameters))) is not adopted
+
+
 def test_a_data_scorer_does_not_change_the_linear_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """``linear`` ranks as it always did (the scorer is a robust-loss feature)."""
     res = _penalized_fit(monkeypatch, "linear", ranked_by_data=True)
