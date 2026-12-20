@@ -275,6 +275,12 @@ def check_streaming_result(popt: np.ndarray, start_cost: float, end_cost: float)
         )
 
 
+def _drop_point_fields(result: dict[str, Any]) -> None:
+    """Remove the objective values the solver attached to the vector it returned."""
+    for stale in ("cost", "fun", "jac"):
+        result.pop(stale, None)
+
+
 def keep_start_if_costlier(
     result: dict[str, Any],
     start: Any,
@@ -302,6 +308,8 @@ def keep_start_if_costlier(
         and end_cost <= start_cost * (1 + _COST_RTOL)
     ):
         result["x"] = end_x  # the vector that was scored, not the unprojected one
+        if not np.array_equal(end_x, raw_x):
+            _drop_point_fields(result)  # the projected point is not the one they describe
         return False
     logger.warning(
         f"Streaming result cost {end_cost:.6e} exceeds the start's {start_cost:.6e}; "
@@ -313,9 +321,7 @@ def keep_start_if_costlier(
     # The backend's own stop label (a budget stop, say) describes the point it left, not this one.
     result["convergence_reason"] = result["failure_reason"] = "cost_raised_kept_start"
     result.pop("status", None)  # a budget stop's status code (0) says the same about the old point
-    # The iterate's own objective values describe the discarded point, not the restored start.
-    for stale in ("cost", "fun", "jac"):
-        result.pop(stale, None)
+    _drop_point_fields(result)  # the iterate's own values describe the discarded point
     return True
 
 

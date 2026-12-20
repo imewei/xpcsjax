@@ -199,3 +199,34 @@ def test_a_restored_start_does_not_keep_the_discarded_iterates_native_cost(
     )
     np.testing.assert_allclose(result.parameters, [4.0, 0.0])
     assert result.metadata.get(ad.INELIGIBLE_KEY) is not True
+
+
+def test_an_accepted_projected_vector_does_not_keep_the_raw_points_native_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bounds [0, 1]: the backend returns [3, 0] with ``cost=inf``; the accepted point is the
+    projection [1, 0], which costs what the start costs. Its fields are not the raw point's."""
+    from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig
+
+    class _Stub:
+        def fit(self, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "x": np.array([3.0, 0.0]),
+                "pcov": np.eye(2),
+                "success": True,
+                "status": 0,
+                "cost": float("inf"),
+            }
+
+    monkeypatch.setattr(ad, "AdaptiveHybridStreamingOptimizer", _Stub)
+    monkeypatch.setattr(ad, "STREAMING_AVAILABLE", True)
+    wrapper = ad.NLSQWrapper(["a", "b"], enable_recovery=False, max_retries=1)
+    monkeypatch.setattr(wrapper, "_build_tier_list", lambda _s: [NLSQStrategy.STREAMING])
+    result = wrapper.fit(
+        lambda p: p,
+        np.array([1.0, 0.0]),
+        (np.zeros(2), np.ones(2)),
+        NLSQConfig(max_nfev=10, loss="huber"),
+    )
+    np.testing.assert_allclose(result.parameters, [1.0, 0.0])
+    assert result.metadata.get(ad.INELIGIBLE_KEY) is not True
