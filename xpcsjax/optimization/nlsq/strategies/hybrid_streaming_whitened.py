@@ -286,6 +286,7 @@ def keep_start_if_costlier(
     The whitened route raises for this; the other plain robust solves keep the clipped start
     instead, reported ``success=False``. A non-finite vector or cost counts as costing more; a
     non-finite start cost leaves the result alone. Same relative tolerance as the whitened guard.
+    An accepted result is stored as the vector that was scored (projected onto the bounds).
     Returns whether the start was kept.
     """
     start_x = np.asarray(start, dtype=np.float64)
@@ -293,11 +294,14 @@ def keep_start_if_costlier(
     raw_x = np.asarray(result["x"], dtype=np.float64)
     end_x = raw_x if bounds is None else np.clip(raw_x, *bounds)
     start_cost, end_cost = cost_of(start_x), cost_of(end_x)
-    if not np.isfinite(start_cost) or (
+    if not np.isfinite(start_cost):
+        return False
+    if (
         np.isfinite(raw_x).all()
         and np.isfinite(end_cost)
         and end_cost <= start_cost * (1 + _COST_RTOL)
     ):
+        result["x"] = end_x  # the vector that was scored, not the unprojected one
         return False
     logger.warning(
         f"Streaming result cost {end_cost:.6e} exceeds the start's {start_cost:.6e}; "
