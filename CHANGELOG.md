@@ -160,6 +160,13 @@ the rendered documentation.
   than grid cells, since a sparse file without the mapping is still mislabelled. The NPZ cache
   version is bumped to 2.2, so caches built from a sparse file are rebuilt from the HDF5. Not
   checked against a real APS-U file.
+- A chunked laminar CMA-ES search (`cmaes.data_chunk_size` below the number of rows) no longer
+  fails with `loss: linear` (or any other loss). The search model ignored the row indices nlsq
+  hands it and returned the whole prediction vector for every block, so the first block failed
+  (`model output shape (1800,) does not match ydata shape (1024,)`) and the route returned a
+  failed fit with infinite chi-squared. The model now returns only the block's rows, so a
+  chunked search matches the unchunked one (within 1e-6 relative). The unchunked search is
+  unchanged (bit-identical under `linear`).
 
 ## [0.1.9] - 2026-12-12
 
