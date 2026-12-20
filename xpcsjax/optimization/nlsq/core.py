@@ -219,6 +219,8 @@ logger = get_logger(__name__)
 # Applied at lines ~715 and ~1775 when creating placeholder sigma arrays.
 # Used in auto-skip normalization to undo the 1/sigma^2 chi2 inflation.
 _DEFAULT_SIGMA = 0.01
+# Relative slack of the warm-start-against-start cost comparison (as the streaming guard's).
+_START_COST_RTOL = 1e-9
 
 
 class NLSQResult:
@@ -2902,6 +2904,19 @@ def fit_nlsq_cmaes(
         nlsq_warmstart_converged = False
         x0_start = np.clip(np.asarray(x0, dtype=np.float64), bounds[0], bounds[1])
 
+        def _original_start_cost() -> tuple[float, float]:
+            """Sum of squares and configured-loss cost of the original start (``inf``: ineligible)."""
+            start_residuals = ydata - np.asarray(model_for_cmaes(xdata, *x0_start))
+            if sigma_flat is not None:
+                start_residuals = start_residuals / sigma_flat
+            chi2 = float(np.sum(start_residuals**2))
+            cost = (
+                chi2
+                if wrapper.config.loss == "linear"
+                else host_cost(start_residuals, wrapper.config.loss)
+            )
+            return chi2, cost if np.isfinite(cost) else float("inf")
+
         warmstart_enabled = cmaes_dict.get("nlsq_warmstart", True)
         if warmstart_enabled:
             logger.info("[CMA-ES] Phase 1: Running NLSQ warm-start...")
@@ -2926,6 +2941,13 @@ def fit_nlsq_cmaes(
                     and bool(np.isfinite(warmstart_result["chi_squared"]))
                     and bool(np.isfinite(_warm_cost))
                 )
+                if wrapper.config.loss != "linear" and _warm_eligible:
+                    # A warm start that costs more than the original start, in the configured
+                    # loss, is no better a seed (its sum of squares may still be lower).
+                    _orig_cost = _original_start_cost()[1]
+                    _warm_eligible = not np.isfinite(_orig_cost) or float(
+                        _warm_cost
+                    ) <= _orig_cost * (1.0 + _START_COST_RTOL)
                 if (
                     warmstart_result["adoptable"]
                     and warmstart_result["chi_squared"] is not None
@@ -3116,13 +3138,7 @@ def fit_nlsq_cmaes(
             "nlsq_warmstart",
             "nlsq_warmstart_auto_skip",
         ):
-            start_residuals = ydata - np.asarray(model_for_cmaes(xdata, *x0_start))
-            if sigma_flat is not None:
-                start_residuals = start_residuals / sigma_flat
-            start_chi2 = float(np.sum(start_residuals**2))
-            start_cost = start_chi2 if _loss == "linear" else host_cost(start_residuals, _loss)
-            if not np.isfinite(start_cost):
-                start_cost = float("inf")  # an ineligible start: the guard does not apply
+            start_chi2, start_cost = _original_start_cost()  # inf cost: the guard does not apply
             _rank_start, _rank_search = ranked_pair(
                 _loss,
                 start_chi2,

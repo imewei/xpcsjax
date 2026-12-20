@@ -481,13 +481,16 @@ def test_core_hands_the_warm_start_cost_to_the_search(monkeypatch: pytest.Monkey
 def test_core_warm_start_auto_skip_stays_on_the_sum_of_squares(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A good warm-start SSR skips the search even when its robust cost is huge."""
+    """A good warm-start SSR skips the search even when its robust cost is large.
+
+    The cost stays below the start's (about 2.3e5 here): a warm start costing more is not adopted.
+    """
     seen: dict[str, Any] = {}
     result = _core_fit(
         monkeypatch,
         "soft_l1",
         search=(0.0, 0.0),
-        warm=(1e-9, 1e12),
+        warm=(1e-9, 1e5),
         auto_skip=True,
         seen=seen,
     )
@@ -905,3 +908,66 @@ def test_polish_with_an_overflowing_sum_of_squares_is_not_adopted_under_a_bounde
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert _fit_with_polish("arctan", monkeypatch, float("inf"), 0.0).nlsq_refined is False
+
+
+# --- core.py: a warm start is judged against the original start in the configured loss ------
+
+
+def _costlier_warm_start(
+    monkeypatch: pytest.MonkeyPatch, loss: str, *, auto_skip: bool
+) -> tuple[Any, dict[str, float]]:
+    """A warm start with the lower sum of squares and the higher configured cost than the start.
+
+    Huber residuals ``[4, 0]`` cost 7 (SSR 16); ``[2.5, 2.5]`` cost 8 (SSR 12.5): the same ratios
+    here, taken from the real start. The search then returns something worse than both.
+    """
+    from .test_ftol_and_equal_bounds import _held_alpha_fit
+
+    start: dict[str, float] = {}
+
+    def refine(self: Any, **kwargs: Any) -> dict[str, Any]:
+        r = np.asarray(kwargs["ydata"]) - np.asarray(
+            kwargs["model_func"](kwargs["xdata"], *kwargs["p0"])
+        )
+        if kwargs["sigma"] is not None:
+            r = r / kwargs["sigma"]
+        start["chi2"], start["cost"] = float(np.sum(r**2)), host_cost(r, loss)
+        return {
+            "adoptable": True,
+            "success": True,
+            "popt": np.asarray(kwargs["p0"], dtype=np.float64),
+            "pcov": None,
+            "chi_squared": start["chi2"] * 12.5 / 16.0,
+            "cost": start["cost"] * 8.0 / 7.0,
+        }
+
+    def fit(self: Any, model_func: Any, xdata: Any, ydata: Any, p0: Any, bounds: Any, **kw: Any):
+        return _search(p0, 1e30, 1e30)
+
+    monkeypatch.setattr(CMAESWrapper, "fit", fit)
+    monkeypatch.setattr(CMAESWrapper, "_run_nlsq_refinement", refine)
+    cmaes = {
+        "enable": True,
+        "auto_select": False,
+        "nlsq_warmstart": True,
+        "warmstart_auto_skip": auto_skip,
+        "warmstart_skip_threshold": 1e30,
+    }
+    return _held_alpha_fit({"loss": loss, "cmaes": cmaes}, use_adapter=False), start
+
+
+@pytest.mark.parametrize("auto_skip", [False, True])
+def test_core_a_warm_start_costing_more_than_the_start_is_not_adopted(
+    monkeypatch: pytest.MonkeyPatch, auto_skip: bool
+) -> None:
+    result, start = _costlier_warm_start(monkeypatch, "huber", auto_skip=auto_skip)
+    assert result.convergence_status == "failed"  # the starting values, marked failed
+    assert result.chi_squared == pytest.approx(start["chi2"])
+
+
+@pytest.mark.parametrize("auto_skip", [False, True])
+def test_core_linear_keeps_a_warm_start_with_the_lower_sum_of_squares(
+    monkeypatch: pytest.MonkeyPatch, auto_skip: bool
+) -> None:
+    result, start = _costlier_warm_start(monkeypatch, "linear", auto_skip=auto_skip)
+    assert result.chi_squared == pytest.approx(start["chi2"] * 12.5 / 16.0)
