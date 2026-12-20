@@ -58,7 +58,7 @@ from xpcsjax.optimization.nlsq import heterodyne_adapter
 from xpcsjax.optimization.nlsq import parallel_accumulator as pa
 from xpcsjax.optimization.nlsq.heterodyne_memory import NLSQStrategy
 from xpcsjax.optimization.nlsq.heterodyne_stratified_data import build_heterodyne_stratified_data
-from xpcsjax.optimization.nlsq.robust_loss import host_cost
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, robust_residual
 from xpcsjax.optimization.nlsq.strategies import executors as executors_module
 from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as heterodyne_streaming
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
@@ -508,6 +508,83 @@ def test_weighted_individual_laminar_streaming_reaches_the_reference(monkeypatch
         lambda p: np.asarray(fit.jac(p)) / sigma[:, None],  # type: ignore[misc]
     )
     check_reference("laminar_streaming_individual_weighted", loss, weighted)
+
+
+def _held_shear_weighted_streaming_args() -> dict[str, Any]:
+    """Laminar streaming, ``individual`` mode, one contrast held, shear weights unequal.
+
+    A held slot turns layer 2 off, so the shear weights reach the plain solve, not layer 2.
+    """
+    args = _laminar_streaming_args(True)
+    lower, upper = (b.copy() for b in args["bounds"])
+    lower[0] = upper[0] = 0.31  # the first angle's contrast is held
+    args["bounds"] = (lower, upper)
+    args["anti_degeneracy_config"] = {
+        **args["anti_degeneracy_config"],
+        "per_angle_mode": "individual",
+        "shear_weighting": {"enable": True},
+    }
+    return args
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_held_slot_streaming_warms_up_on_the_loss_of_the_weighted_residual(monkeypatch, loss):
+    """Warm-up minimizes ``rho(w * r**2)`` (layer 2's objective), not nlsq's ``w * rho(r**2)``.
+
+    The warm-up loss the optimizer builds is compared with the mean of ``rho(w * r**2)`` over the
+    rows at several parameter vectors; the later phases stay unweighted.
+    """
+    args = _held_shear_weighted_streaming_args()
+    captured = _capture_linear_problem(
+        lambda mode: hs.fit_with_stratified_hybrid_streaming(**args, loss=mode), hs
+    )
+    weights = np.asarray(captured["config"].residual_weights, dtype=float)
+    assert weights.max() / weights.min() > 2.0  # unequal, or the cell cannot fail
+    fit = _fit_from_capture(captured, captured["p0"], None)
+
+    seen: dict[str, Any] = {}
+    real_fit = hs.AdaptiveHybridStreamingOptimizer.fit
+
+    def spy(self, *a, **kw):
+        out = real_fit(self, *a, **kw)
+        seen["optimizer"], seen["data"], seen["func"] = self, kw["data_source"], kw["func"]
+        return out
+
+    monkeypatch.setattr(hs.AdaptiveHybridStreamingOptimizer, "fit", spy)
+    _, _, info = hs.fit_with_stratified_hybrid_streaming(**args, loss=loss)
+    assert info["solve_applied_loss"] is True
+    optimizer = seen["optimizer"]
+    assert optimizer.config.enable_residual_weighting is False  # nlsq's weights are off
+    x, y = (jnp.asarray(a) for a in seen["data"])
+    root = np.sqrt(weights[np.asarray(x[:, 0]).astype(int)])
+    warmup_loss = optimizer._create_warmup_loss_fn()
+    rng = np.random.default_rng(0)
+    for scale in (0.0, 0.02, 0.05):
+        p = np.asarray(fit.p0) * (1.0 + scale * rng.standard_normal(len(fit.p0)))
+        expected = host_cost(root * fit.residual(p), loss) / len(y)
+        got = float(warmup_loss(optimizer.normalizer.normalize(jnp.asarray(p)), x, y))
+        assert got == pytest.approx(expected, rel=1e-8)
+        # The solve itself (Gauss-Newton and the covariance) sees the unweighted transform g(r).
+        unweighted = np.asarray(y - jnp.ravel(seen["func"](x, *p)))
+        np.testing.assert_allclose(
+            unweighted, np.asarray(robust_residual(jnp.asarray(fit.residual(p)), loss)), rtol=1e-9
+        )
+
+
+def test_held_slot_streaming_under_linear_keeps_nlsqs_warmup_weights(monkeypatch):
+    args = _held_shear_weighted_streaming_args()
+    seen: dict[str, Any] = {}
+    real_fit = hs.AdaptiveHybridStreamingOptimizer.fit
+
+    def spy(self, *a, **kw):
+        seen["optimizer"] = self
+        return real_fit(self, *a, **kw)
+
+    monkeypatch.setattr(hs.AdaptiveHybridStreamingOptimizer, "fit", spy)
+    hs.fit_with_stratified_hybrid_streaming(**args, loss="linear")
+    optimizer = seen["optimizer"]
+    assert optimizer.config.enable_residual_weighting is True
+    assert "_create_warmup_loss_fn" not in vars(optimizer)  # nlsq's own warm-up loss
 
 
 # The default 14-parameter two_component problem is degenerate (several near-equal local

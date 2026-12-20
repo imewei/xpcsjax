@@ -148,7 +148,9 @@ def with_row_ids(x: np.ndarray) -> np.ndarray:
     return np.column_stack([x, ids])
 
 
-def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Callable[..., Any]:
+def robust_streaming_model(
+    func: Callable[..., Any], y: Any, loss: str, group_weights: Any = None
+) -> Callable[..., Any]:
     """Wrap a streaming model so nlsq's plain least squares minimizes ``sum(rho(r**2))``.
 
     nlsq's streaming optimizer takes ``(x, y)`` and a model ``func(x, *params)`` and forms
@@ -162,11 +164,15 @@ def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Calla
     :func:`with_row_ids`). ``func`` always receives ``x`` unchanged. The id is the position in
     ``y``, so a row masked out of ``y`` before the solve is simply absent from both.
 
+    ``group_weights`` (one per group, the group being column 0 of ``x``) scales the raw residual
+    by ``sqrt(w)`` before the transform, so the squared residual is ``rho(w * r**2)``.
+
     ``linear`` returns ``func`` itself: the optimizer call is then unchanged.
     """
     if loss == "linear":
         return func
     target = jnp.asarray(y, dtype=jnp.float64)
+    root_w = None if group_weights is None else jnp.sqrt(jnp.asarray(group_weights, jnp.float64))
 
     def robust_model(x: Any, *params: Any) -> Any:
         x = jnp.asarray(x)
@@ -174,7 +180,10 @@ def robust_streaming_model(func: Callable[..., Any], y: Any, loss: str) -> Calla
         data = target[ids.astype(jnp.result_type(int))]
         model = jnp.ravel(func(x, *params))
         # shortcut: y - g(r) cancels once |y| > 2**53 * |g(r)|; g2 data is O(1), upgrade if targets ever span 1e16.
-        return data - robust_residual(data - model, loss)
+        raw = data - model
+        if root_w is not None:
+            raw = root_w[x[:, 0].astype(jnp.result_type(int))] * raw
+        return data - robust_residual(raw, loss)
 
     return robust_model
 

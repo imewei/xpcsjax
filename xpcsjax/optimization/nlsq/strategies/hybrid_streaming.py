@@ -70,6 +70,34 @@ from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+
+def _install_warmup_shear_weights(optimizer: Any, warmup_model: Callable[..., Any]) -> None:
+    """Make ``optimizer`` warm up on ``warmup_model``, the loss-transformed weighted residual.
+
+    nlsq builds its warm-up loss from the model every phase shares; here only that loss gets
+    ``warmup_model`` (``rho(w * r**2)``), so the Gauss-Newton phase keeps the unweighted one.
+    The ``NormalizedModelWrapper`` / ``build_warmup_loss`` pair is what
+    ``AdaptiveHybridStreamingOptimizer._create_warmup_loss_fn`` builds, with weights off.
+    shortcut: mirrors that private method (nlsq>=0.8.2), upgrade if nlsq exposes a warm-up model.
+    """
+    from nlsq.precision.parameter_normalizer import NormalizedModelWrapper
+    from nlsq.streaming.phases.warmup import build_warmup_loss
+
+    def create_warmup_loss_fn() -> Callable[..., Any]:
+        cfg = optimizer.config
+        scales, offsets = optimizer.normalizer.scales, optimizer.normalizer.offsets
+        return build_warmup_loss(
+            NormalizedModelWrapper(model_fn=warmup_model, normalizer=optimizer.normalizer),
+            denormalize=lambda p: p * scales + offsets,
+            var_reg_enabled=cfg.enable_group_variance_regularization,
+            var_lambda=cfg.group_variance_lambda,
+            var_indices=cfg.group_variance_indices,
+            weights=None,
+        )
+
+    optimizer._create_warmup_loss_fn = create_warmup_loss_fn
+
+
 # Try importing AdaptiveHybridStreamingOptimizer
 try:
     from nlsq import AdaptiveHybridStreamingOptimizer, HybridStreamingConfig
@@ -1031,7 +1059,11 @@ def fit_with_stratified_hybrid_streaming(
     # Prepare residual weighting for NLSQ optimizer (Layer 5 of Anti-Degeneracy)
     # Homodyne computes shear-sensitivity weights and passes them to NLSQ
     # as generic residual weights - NLSQ doesn't need to know about XPCS physics
-    enable_residual_weighting = shear_weighter is not None
+    # A non-linear loss takes the weights inside the residual in warm-up (``rho(w * r**2)``, layer
+    # 2's objective): nlsq would multiply the already transformed residual's square (``w *
+    # rho(r**2)``). The later phases stay unweighted, as before. ``linear`` keeps nlsq's weighting.
+    _warmup_fold = loss != "linear" and shear_weighter is not None and not use_hierarchical
+    enable_residual_weighting = shear_weighter is not None and not _warmup_fold
     residual_weights_list = None
     if enable_residual_weighting:
         # Compute shear-sensitivity weights in xpcsjax, pass to NLSQ as generic weights
@@ -1850,6 +1882,17 @@ def fit_with_stratified_hybrid_streaming(
             solve_x = with_row_ids(x_data)
             solve_fn = robust_streaming_model(active_model_fn, y_data, loss)
             solve_applied_loss = True
+            if _warmup_fold:
+                assert shear_weighter is not None  # guarded by _warmup_fold
+                _install_warmup_shear_weights(
+                    optimizer,
+                    robust_streaming_model(
+                        active_model_fn,
+                        y_data,
+                        loss,
+                        group_weights=shear_weighter.get_weights(),
+                    ),
+                )
         result = optimizer.fit(
             data_source=(solve_x, y_data),
             func=solve_fn,
