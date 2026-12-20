@@ -102,9 +102,10 @@ the rendered documentation.
   stay the plain sum of squares everywhere.
   - Out-of-core: each chunk's residual and Jacobian are reweighted the way nlsq does, steps are
     accepted and the fit stops on the cost, and the covariance is the reweighted Gauss-Newton one.
-    Under a non-linear loss `info` carries `cost` and `loss`. On a synthetic fixture with strong
-    outliers, `huber`, `cauchy` and `arctan` can stop with `line_search_stalled` (reported as a
-    failure, not as converged) from starts about 1% off the optimum; `soft_l1` and `linear` did not.
+    Under a non-linear loss `info` carries `cost` and `loss`. Where `huber`, `cauchy` and
+    `arctan` floor most rows' curvature, the damping is taken in the metric of the floored
+    weights, so fits from starts 1-2% off an outlier-heavy optimum reach the cost SciPy reaches
+    (within 1e-3 relative) and report converged rather than `line_search_stalled`.
   - Streaming (homodyne hybrid streaming and its fallback, `two_component` hybrid streaming,
     `StreamingExecutor`, the fallback chain's STREAMING tier): nlsq's optimizer minimizes the
     sum of squares of `target - func`, so the model handed to it is `y - g(y - model)` with
