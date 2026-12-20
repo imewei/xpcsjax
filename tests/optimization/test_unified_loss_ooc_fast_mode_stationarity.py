@@ -6,6 +6,11 @@ two unsampled rows pull it down: every downhill trial raises the sampled cost an
 The stall must then be judged on the full gradient (1.5 at ``p = 0``, a downhill direction).
 Under huber the two unsampled rows are floored; their ``sum(f_scaled**2)`` (~4.5e15) used to
 inflate the stationarity threshold to ~95, so the stall was reported ``converged``.
+
+The sample only pre-screens trial steps: when it rejects every damping, the search is repeated on
+the full-data cost, which finds the downhill step. The fit now reaches the full-cost optimum and
+reports ``converged`` only there (a premature ``converged`` or a ``line_search_stalled`` left at
+``p = 0`` are both wrong).
 """
 
 from __future__ import annotations
@@ -77,16 +82,18 @@ def test_the_fixture_premise(monkeypatch):
 
 
 @pytest.mark.parametrize("loss", ["linear", "soft_l1", "huber", "cauchy", "arctan"])
-def test_a_sampled_stall_with_a_downhill_gradient_is_not_converged(monkeypatch, loss):
+def test_a_sampled_stall_is_resolved_on_the_full_cost_and_converges_at_the_optimum(
+    monkeypatch, loss
+):
     popt, _, info = _fit(monkeypatch, loss, fast=True)
 
-    # A downhill direction is left at the returned point: the gradient, normalised as in
-    # test_unified_loss_ooc_robust_convergence (weights rho', Cauchy-Schwarz), is far from 0.
+    # No downhill direction is left at the returned point: the gradient, normalised as in
+    # test_unified_loss_ooc_robust_convergence (weights rho', Cauchy-Schwarz), is ~0.
     r = popt[0] - _TARGET[:3]
     w = np.ones_like(r) if loss == "linear" else _rho(loss, r * r)[1]
     cosine = abs(np.sum(w * r)) / (np.sqrt(np.sum(w)) * np.sqrt(np.sum(w * r * r)))
-    assert cosine > 1e-3
-    assert info["convergence_status"] == "line_search_stalled"
+    assert cosine < 1e-3
+    assert info["convergence_status"] == "converged"
 
 
 @pytest.mark.parametrize("loss", ["huber", "cauchy", "arctan"])

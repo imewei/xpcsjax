@@ -106,6 +106,13 @@ the rendered documentation.
     `arctan` floor most rows' curvature, the damping is taken in the metric of the floored
     weights, so fits from starts 1-2% off an outlier-heavy optimum reach the cost SciPy reaches
     (within 1e-3 relative) and report converged rather than `line_search_stalled`.
+    `fast_chi2_mode` (opt-in, off by default) only pre-screens trial steps on the cost of every
+    10th chunk: a step is accepted on the full-data cost, a stall is declared only after the same
+    search on the full-data cost has also failed, and a step the sample damped never declares
+    convergence. The returned point therefore never costs more, under the configured loss, than
+    the start. It is slower than before (about 15% under `linear` and 30% under `soft_l1` over
+    the default on a 12-chunk fixture, where the sample is two chunks) and no longer faster than
+    the default there. With the mode off the fits are unchanged.
   - Streaming (homodyne hybrid streaming and its fallback, `two_component` hybrid streaming,
     `StreamingExecutor`, the fallback chain's STREAMING tier): nlsq's optimizer minimizes the
     sum of squares of `target - func`, so the model handed to it is `y - g(y - model)` with

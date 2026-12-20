@@ -123,8 +123,13 @@ def fit_with_out_of_core_accumulation(
     config : Any
         Configuration object or dict (read for ``dt`` and ``max_iterations``).
     fast_chi2_mode : bool, optional
-        If ``True``, subsample chunks (stride 10) for chi-squared evaluation
-        during the line search (default: ``False``).
+        If ``True``, trial steps are pre-screened on the cost of every 10th chunk (stride 10,
+        rescaled). The sample never decides: a step is accepted on the full-data cost, a
+        stall is declared only after the same search on the full-data cost has also failed,
+        and a step damped by the sample never declares convergence, so the result costs no
+        more than the start under the configured loss. The reported ``chi_squared``, ``cost``
+        and covariance come from the full data. The sample adds evaluations, so the mode is
+        slower than the default (default: ``False``).
     anti_degeneracy_config : dict, optional
         Anti-degeneracy configuration. Only its ``per_angle_mode`` /
         ``constant_scaling_threshold`` keys are consulted, to pick the effective
@@ -169,8 +174,9 @@ def fit_with_out_of_core_accumulation(
     chi2_stride = 10 if fast_chi2_mode else 1
     if fast_chi2_mode:
         log.warning(
-            "fast_chi2_mode enabled: line-search %s computed from every %dth chunk "
-            "(subsampled, rescaled); final chi2/pcov are NOT subsampled",
+            "fast_chi2_mode enabled: trial steps are pre-screened on the %s of every %dth chunk "
+            "(subsampled, rescaled); a step is accepted, and a stall declared, only on the "
+            "full-data cost, and the final chi2/pcov are NOT subsampled",
             "chi2" if loss == "linear" else f"{loss} cost",
             chi2_stride,
         )
@@ -472,8 +478,7 @@ def fit_with_out_of_core_accumulation(
                 ooc_shared.cleanup()
             raise
 
-    def evaluate_total_chi2(params_eval: Any) -> float:
-        stride = chi2_stride
+    def evaluate_total_chi2(params_eval: Any, stride: int = chi2_stride) -> float:
 
         # Use parallel pool for chi2 evaluation when available
         if ooc_pool is not None:
@@ -655,6 +660,8 @@ def fit_with_out_of_core_accumulation(
     # Optimization Loop
     log.info(f"Starting Out-of-Core Loop (Max iter: {max_iter})...")
 
+    exact_only = False  # fast_chi2_mode: the next iteration searches on the full-data cost only
+
     # Track early convergence result for return after cleanup
     _early_result: tuple[np.ndarray, np.ndarray, dict] | None = None
     # Refreshed (J^T J, J^T r, chi2, count) at the final params_curr, computed
@@ -730,13 +737,22 @@ def fit_with_out_of_core_accumulation(
 
             diag_idx = jnp.diag_indices_from(active_JtJ)
 
-            # Line-search baseline measured with the SAME estimator as the trial
-            # cost. In fast_chi2_mode evaluate_total_chi2 returns a strided+scaled
-            # estimate, so comparing that estimate against the exact full
-            # accumulator chi2 (total_chi2) would bias step acceptance. Use a
-            # like-for-like estimate of the current point. With fast_chi2_mode off
-            # this is exactly total_chi2 (no extra evaluation, behavior unchanged).
-            chi2_ref = evaluate_total_chi2(params_curr) if fast_chi2_mode else total_chi2
+            # fast_chi2_mode: the first pass of the damping search pre-screens a trial on the
+            # strided+scaled cost, against a like-for-like estimate of the current point, and
+            # accepts it only if the full-data cost agrees. If the sample rejects every damping, a
+            # second pass repeats the search on the full-data cost (the search without the mode),
+            # so a stall is never declared on a sample. A step the sample damped (accepted after
+            # a sampled rejection) may be small because of the sample, so it never declares
+            # convergence and does not keep the damping: the next iteration searches on the
+            # full-data cost only, and decides.
+            # With the mode off there is one pass and no extra evaluation: behavior unchanged.
+            sampled_ref = (
+                evaluate_total_chi2(params_curr)
+                if fast_chi2_mode and not exact_only
+                else total_chi2
+            )
+            lm_lambda_at_start = lm_lambda
+            n_passes = 2 if fast_chi2_mode and not exact_only else 1
 
             # Parameter units differ by many orders of magnitude, so solve in
             # unit-diagonal coordinates: a cutoff on the raw matrix drops D0.
@@ -760,7 +776,10 @@ def fit_with_out_of_core_accumulation(
             # Marquardt damping on the unit diagonal (linear); identity in the metric (robust).
             damping = jnp.diag(unit_JtJ) if loss == "linear" else jnp.ones_like(unit_gradient)
 
-            for _lm_iter in range(10):  # Max dampings per iter
+            for _lm_iter in range(10 * n_passes):  # Max dampings per iter and pass
+                sampled = n_passes == 2 and _lm_iter < 10
+                if n_passes == 2 and _lm_iter == 10:
+                    lm_lambda = lm_lambda_at_start
                 solver_matrix = unit_JtJ.at[diag_idx].add(lm_lambda * damping)
 
                 try:
@@ -794,8 +813,13 @@ def fit_with_out_of_core_accumulation(
                         params_new = jnp.where(free_mask, clipped, params_new)
 
                 # Evaluate New Cost
+                chi2_ref = sampled_ref if sampled else total_chi2
                 try:
-                    chi2_new = evaluate_total_chi2(params_new)
+                    chi2_new = evaluate_total_chi2(params_new, chi2_stride if sampled else 1)
+                    if sampled and chi2_new < chi2_ref:
+                        # The sample only pre-screens: confirm on the full data.
+                        chi2_ref = total_chi2
+                        chi2_new = evaluate_total_chi2(params_new, 1)
                 except (ValueError, RuntimeError, FloatingPointError) as e:
                     log.warning(f"Eval failed: {e}")
                     chi2_new = jnp.inf
@@ -828,7 +852,12 @@ def fit_with_out_of_core_accumulation(
                         f"(thresh={ftol:.0e})"
                     )
 
-                    if rel_change < xtol and cost_change < ftol:
+                    sample_damped = sampled and _lm_iter > 0
+                    exact_only = sample_damped
+                    if sample_damped:
+                        # Not decided on this step, nor with the damping the sample chose.
+                        lm_lambda = lm_lambda_at_start
+                    elif rel_change < xtol and cost_change < ftol:
                         log.info(
                             f"Out-of-Core converged: xtol={rel_change:.2e}<{xtol:.0e}, "
                             f"ftol={cost_change:.2e}<{ftol:.0e}"
