@@ -310,6 +310,8 @@ def keep_start_if_costlier(
     result["x"] = start_x
     result["success"] = False
     result["message"] = "The solve raised the cost; kept the start"
+    # The backend's own stop label (a budget stop, say) describes the point it left, not this one.
+    result["convergence_reason"] = result["failure_reason"] = "cost_raised_kept_start"
     return True
 
 

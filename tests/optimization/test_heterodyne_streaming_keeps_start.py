@@ -18,7 +18,12 @@ from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as 
 
 
 def _run(
-    loss: str, mode: str, sigma: float | None, monkeypatch: pytest.MonkeyPatch
+    loss: str,
+    mode: str,
+    sigma: float | None,
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str | None = None,
+    built: list[Any] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any], np.ndarray]:
     model, c2, phi = _make_synthetic_heterodyne(n_phi=3, n_t=6)
     c2 = c2 + np.random.default_rng(20261220).normal(
@@ -36,10 +41,13 @@ def _run(
         seen["p0"] = p0
         # The data were generated at the start, so a step away from it costs more.
         x = np.clip(p0 + 0.3 * np.abs(p0) + 0.3, *kwargs["bounds"])
-        return {"x": x, "pcov": np.eye(p0.size), "success": True, "message": "ok"}
+        out = {"x": x, "pcov": np.eye(p0.size), "success": True, "message": "ok"}
+        if reason is not None:
+            out.update(success=False, convergence_reason=reason)
+        return out
 
     monkeypatch.setattr(hs.AdaptiveHybridStreamingOptimizer, "fit", worse)
-    popt, _, info = hs.fit_with_stratified_hybrid_streaming_heterodyne(
+    popt, pcov, info = hs.fit_with_stratified_hybrid_streaming_heterodyne(
         stratified_data=strat,
         model=model,
         physical_param_names=names,
@@ -53,6 +61,16 @@ def _run(
         },
         loss=loss,
     )
+    if built is not None:
+        from xpcsjax.optimization.nlsq.heterodyne_result_builder import (
+            build_hybrid_streaming_result,
+        )
+
+        built.append(
+            build_hybrid_streaming_result(
+                model=model, popt=popt, pcov=pcov, info=info, phi_angles=phi
+            )
+        )
     return np.asarray(popt), info, seen["p0"]
 
 
@@ -72,3 +90,17 @@ def test_plain_linear_streaming_is_not_guarded(monkeypatch: pytest.MonkeyPatch) 
     popt, info, p0 = _run("linear", "averaged", None, monkeypatch)
     assert info["success"] is True
     assert not np.allclose(popt, p0)
+
+
+@pytest.mark.parametrize("reason", ["max_iter", "Maximum function evaluations reached"])
+def test_a_rejected_result_does_not_keep_the_backends_budget_stop_label(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """The backend stopped on its budget at a costlier point; the start that replaces it was not
+    graded as a budget-limited fit: the guard's own reason wins."""
+    built: list[Any] = []
+    _run("huber", "averaged", None, monkeypatch, reason=reason, built=built)
+    (result,) = built
+    assert result.convergence_status == "failed"
+    assert result.quality_flag == "poor"
+    assert result.nlsq_diagnostics.get("failure_reason") == "cost_raised_kept_start"
