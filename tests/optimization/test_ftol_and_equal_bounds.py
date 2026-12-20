@@ -503,6 +503,7 @@ def _warm_start(converged, chi_squared):
             "popt": np.asarray(p0, dtype=np.float64),
             "pcov": None,
             "chi_squared": chi_squared,
+            "cost": chi_squared,  # a robust warm start is eligible only with a finite cost
         }
 
     return run
