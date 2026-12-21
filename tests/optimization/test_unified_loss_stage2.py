@@ -1504,13 +1504,22 @@ def _record_start(spy: _Layer2Spy, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(HierarchicalOptimizer, "fit", fit)
 
 
+# The data are a constant plus noise of 0.01 under unit sigma. An outlier of 1.0 (the old size) is
+# one f_scale: once the fit absorbs its share of it the residual is just under huber's knee, where
+# huber and the squared loss almost coincide. How far under depends on the platform: the squared
+# and huber fits differed by 7e-2 on the maintainer's machine and by 4.5e-6 on CI. At 3 every
+# outlier is well beyond the knee (separations 2e-2 to 0.4 here, for all four losses). At 2 the
+# huber fit takes over 40 minutes to settle; the full node takes about 25 minutes at 3.
+_L2_OUTLIER = 3.0
+
+
 @functools.cache
 def _real_laminar_layer2(loss: str, hier: tuple[tuple[str, float], ...] = ()) -> _Layer2Spy:
     spy = _Layer2Spy()
     data, n_phi = _small._laminar_dataset()
     rng = np.random.default_rng(5)
     g2 = np.asarray(data.g2_flat) + 0.01 * rng.standard_normal(len(data.g2_flat))
-    g2[[7, 41]] += 1.0  # 2 of 80 rows (2.5%), 100 sigma off
+    g2[[7, 41]] += _L2_OUTLIER  # 2 of 80 rows (2.5%), 3 f_scale off
     data.g2_flat = g2
     start = np.concatenate(
         [np.full(n_phi, 0.35), np.full(n_phi, 1.05), np.asarray(_PHYSICS) * 1.02]
@@ -1675,11 +1684,12 @@ def _check_layer2_reference(
     assert spy.result is not None and plain.result is not None
     ours, reference = _objective_cost(spy, spy.result[0]), _direct_minimum(spy)
     relative = (ours - reference) / reference
+    gap = (_objective_cost(spy, plain.result[0]) - reference) / reference
     print(
-        f"LAYER2 loss={loss} ours={ours:.12g} reference={reference:.12g} relative={relative:+.3e}"
+        f"LAYER2 loss={loss} ours={ours:.12g} reference={reference:.12g} relative={relative:+.3e} "
+        f"separation={gap:.3e}"
     )
     assert abs(relative) <= tolerance, f"{loss}: relative {relative:+.3e}"
-    gap = (_objective_cost(spy, plain.result[0]) - reference) / reference
     assert gap > tolerance, f"the fixture does not separate the loss ({gap:.2e})"
 
 
