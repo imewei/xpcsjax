@@ -337,7 +337,11 @@ def _run_cmaes(monkeypatch, loss, outliers, *, polish: bool) -> Fit:
         loss=loss,
         seed=11,
         popsize=24,
-        max_generations=80,
+        # The polish cell stops the search short, so that the polish is due: after 80 generations
+        # the search sits on the optimum to machine precision, the polish ties it to the last
+        # digit, and whether the keep-better gate adopts a tie depends on the platform's rounding
+        # (it did not on the CI runners: "Refinement did not improve ... 1.2020e+02 -> 1.2020e+02").
+        max_generations=6 if polish else 80,
         restart_strategy="none",
         max_restarts=0,
         refine_with_nlsq=polish,
@@ -354,6 +358,8 @@ def _run_cmaes(monkeypatch, loss, outliers, *, polish: bool) -> Fit:
 
     if polish:
         assert result.nlsq_refined and polishes, "the polish did not run"
+        # The polish was due: it moved the point (a tie would pass or fail on rounding alone).
+        assert abs(result.diagnostics["chi_squared_improvement"]) > 1e-5, "no polish was due"
         assert set(polishes) == {loss}, f"the polish solved {polishes}, not {loss!r}"
     else:
         assert not result.nlsq_refined and not polishes, "the search was polished"
