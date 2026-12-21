@@ -764,7 +764,10 @@ def test_adapter_streaming_tier_minimizes_the_loss_and_reports_the_raw_residual(
     popt = np.asarray(raw["x"])
     assert _stream_cost(popt, loss) <= _scipy_cost(loss) * (1 + 1e-3)
     # ``fun`` is the raw residual, so chi-squared and the convergence heuristics read the SSR.
-    np.testing.assert_allclose(raw["fun"], _stream_raw_residual(popt), rtol=1e-12)
+    expected = _stream_raw_residual(popt)  # atol: jnp.exp vs np.exp differ by 1 ulp of O(1) operands
+    np.testing.assert_allclose(
+        raw["fun"], expected, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(expected)))
+    )
     jac = np.column_stack(
         [-np.exp(-popt[1] * _STREAM_X), popt[0] * _STREAM_X * np.exp(-popt[1] * _STREAM_X)]
     )
@@ -788,7 +791,10 @@ def test_adapter_streaming_tier_target_and_linear_call_arguments(
         np.testing.assert_array_equal(c["data_source"][1], np.zeros(_STREAM_N))
     ids = np.arange(_STREAM_N, dtype=float)
     expect = _g(_stream_raw_residual(np.array([2.0, 1.3])), "cauchy")  # y = 0: f = g(r)
-    np.testing.assert_allclose(rob["func"](ids, 2.0, 1.3), expect, rtol=1e-12)
+    # atol: a near-zero residual entry would compare the 1-ulp jnp.exp vs np.exp noise
+    np.testing.assert_allclose(
+        rob["func"](ids, 2.0, 1.3), expect, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(expect)))
+    )
 
 
 _STRATIFY_AND_CONFIG = helpers._hybrid_streaming_fake_stratify_and_config

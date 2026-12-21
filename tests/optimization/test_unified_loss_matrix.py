@@ -251,7 +251,12 @@ def _run_streaming_adapter_tier(monkeypatch, loss, outliers) -> Fit:
     )
     fit = _stream_fit(y, raw["x"], raw["pcov"])
     # ``fun`` is the RAW residual, so chi-squared and the convergence heuristics read the SSR.
-    np.testing.assert_allclose(raw["fun"], fit.residual(fit.params), rtol=1e-12)
+    # The floor is on the residual's own scale: jnp.exp and np.exp differ by 1 ulp of the O(1)
+    # operands, so a bare rtol on a near-zero entry would compare sub-ulp noise.
+    expected = fit.residual(fit.params)
+    np.testing.assert_allclose(
+        raw["fun"], expected, rtol=1e-12, atol=1e-12 * float(np.max(np.abs(expected)))
+    )
     _check_streaming_call(calls[-1], fit, loss)
     return fit
 
