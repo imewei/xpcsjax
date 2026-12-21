@@ -1154,6 +1154,8 @@ class NLSQWrapper(NLSQAdapterBase):
                 strategy_reason=strategy_decision.reason,
                 recovery_tag="out_of_core_delegation",
                 fast_mode_override=self.fast_mode,
+                loss_name=loss_name,
+                rank_loss=self._rank_loss,
             )
 
         # STANDARD strategy falls through to existing optimization path
@@ -3523,10 +3525,10 @@ class NLSQWrapper(NLSQAdapterBase):
         # Every angle minimizes the configured loss; f_scale is fixed at 1.0, so it is not forwarded.
         loss = resolve_loss_name(nlsq_config.get("loss"))
         # An unset budget is 10000 (the templates' nlsq.max_iterations) for a robust loss: at
-        # xtol=1e-12 an ill-conditioned sub-fit can need ~1600 evaluations. Linear keeps main's 1000.
+        # xtol=1e-12 an ill-conditioned sub-fit can need ~1600 evaluations. Linear keeps 1000.
         max_nfev = nlsq_config.get("max_iterations", 1000 if loss == "linear" else 10000)
         if max_nfev is None and loss != "linear":
-            # A bare YAML ``max_iterations:`` is unset; linear passes None through as on main.
+            # A bare YAML ``max_iterations:`` is unset; linear passes None through unchanged.
             max_nfev = 10000
         least_squares_kwargs: dict[str, Any] = {
             "max_nfev": max_nfev,
@@ -3535,7 +3537,7 @@ class NLSQWrapper(NLSQAdapterBase):
         }
         if loss != "linear":
             # The default xtol=1e-8 with unit x_scale stops a robust sub-fit after 2-3 steps,
-            # above its minimum (D0 ~ 1e4); linear keeps main's stopping rule.
+            # above its minimum (D0 ~ 1e4); linear keeps its stopping rule.
             least_squares_kwargs["xtol"] = 1e-12
         if "diff_step" in nlsq_config:
             least_squares_kwargs["diff_step"] = nlsq_config["diff_step"]
@@ -4220,6 +4222,9 @@ class NLSQWrapper(NLSQAdapterBase):
         bounds: tuple[np.ndarray, np.ndarray] | None,
         logger: Any,
         nlsq_config: Any = None,
+        loss: str = "linear",
+        sigma: np.ndarray | None = None,
+        residual_is_prediction: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Fit using NLSQ AdaptiveHybridStreamingOptimizer."""
         return fit_with_hybrid_streaming_optimizer(
@@ -4231,6 +4236,9 @@ class NLSQWrapper(NLSQAdapterBase):
             logger=logger,
             nlsq_config=nlsq_config,
             fast_mode=self.fast_mode,
+            loss=loss,
+            sigma=sigma,
+            residual_is_prediction=residual_is_prediction,
         )
 
     def _create_stratified_chunks(
@@ -4281,6 +4289,7 @@ class NLSQWrapper(NLSQAdapterBase):
         hybrid_config: dict | None = None,
         anti_degeneracy_config: dict | None = None,
         resolved_physical: ResolvedPhysicalParameters | None = None,
+        loss: str = "linear",
     ) -> tuple[np.ndarray, np.ndarray, dict]:
         """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets."""
         return fit_with_stratified_hybrid_streaming(
@@ -4293,6 +4302,7 @@ class NLSQWrapper(NLSQAdapterBase):
             hybrid_config=hybrid_config,
             anti_degeneracy_config=anti_degeneracy_config,
             resolved_physical=resolved_physical,
+            loss=loss,
         )
 
     def _create_fit_result(

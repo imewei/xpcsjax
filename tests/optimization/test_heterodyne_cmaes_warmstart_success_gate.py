@@ -230,7 +230,9 @@ def test_kept_cmaes_refinement_only_success_reports_marginal(monkeypatch):
     """``escape='cmaes'`` kept purely via ``nlsq_refined`` ⇒ marginal/failed, not good/converged."""
     from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESResult
 
-    def _fake_fit_with_cmaes(model_func, xdata, ydata, p0, bounds, sigma=None, config=None):
+    def _fake_fit_with_cmaes(
+        model_func, xdata, ydata, p0, bounds, sigma=None, config=None, rank_residual_fn=None
+    ):
         # Return the warm-start vector unchanged (SSR tie ⇒ satisfies the
         # keep-better comparison) tagged exactly like a real max_restarts
         # global search rescued only by the refinement polish.
@@ -278,7 +280,9 @@ def test_kept_cmaes_real_convergence_still_reports_good(monkeypatch, nlsq_refine
     """
     from xpcsjax.optimization.nlsq.cmaes_wrapper import CMAESResult
 
-    def _fake_fit_with_cmaes(model_func, xdata, ydata, p0, bounds, sigma=None, config=None):
+    def _fake_fit_with_cmaes(
+        model_func, xdata, ydata, p0, bounds, sigma=None, config=None, rank_residual_fn=None
+    ):
         return CMAESResult(
             parameters=np.asarray(p0, dtype=np.float64),
             covariance=None,

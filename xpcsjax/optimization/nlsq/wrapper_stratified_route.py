@@ -41,7 +41,7 @@ from xpcsjax.optimization.nlsq.memory import NLSQStrategy, config_memory_fractio
 from xpcsjax.optimization.nlsq.nlsq_settings import extract_nlsq_settings
 from xpcsjax.optimization.nlsq.result_helpers import _info_cov_placeholder
 from xpcsjax.optimization.nlsq.results import OptimizationResult, sigma_basis_of
-from xpcsjax.optimization.nlsq.robust_loss import stamp_cost
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, nonfinite_fit_reason, stamp_cost
 from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
 from xpcsjax.optimization.nlsq.strategies.residual import (
     create_stratified_residual_function,
@@ -345,6 +345,9 @@ def run_stratified_ls_route(
             strategy_reason=strategy_recheck.reason,
             recovery_tag="out_of_core_recheck_delegation",
             fast_mode_override=wrapper.fast_mode,
+            # The same default as NLSQWrapper.fit's loss_name.
+            loss_name=wrapper._extract_nlsq_settings(config).get("loss") or "soft_l1",
+            rank_loss=getattr(wrapper, "_rank_loss", None),
         )
 
     # Route to HYBRID_STREAMING if index array exceeds threshold (extreme scale)
@@ -430,6 +433,8 @@ def run_stratified_ls_route(
             logger.info("=" * 80)
             # Extract anti-degeneracy config for defense system
             anti_degeneracy_config = nlsq_config.get("anti_degeneracy", {})
+            # The same default as NLSQWrapper.fit's loss_name.
+            hybrid_loss = wrapper._extract_nlsq_settings(config).get("loss") or "soft_l1"
             try:
                 popt, pcov, info = wrapper._fit_with_stratified_hybrid_streaming(
                     stratified_data=stratified_data,
@@ -441,6 +446,7 @@ def run_stratified_ls_route(
                     hybrid_config=hybrid_streaming_config,
                     anti_degeneracy_config=anti_degeneracy_config,
                     resolved_physical=resolved_physical,
+                    loss=hybrid_loss,
                 )
 
                 # Compute final residuals for result creation
@@ -467,9 +473,26 @@ def run_stratified_ls_route(
                 n_observed = _laminar_observed_rows(
                     analysis_mode, stratified_data, chunked_data, info
                 )
+                if n_observed is None and analysis_mode != AnalysisMode.LAMINAR_FLOW:
+                    # A robust static layer-2 fit publishes the rows its objective observed.
+                    n_observed = info.get("n_observed")
 
                 # Get execution time
                 execution_time = time.time() - start_time
+
+                # The solver's success flag does not see a sum of squares that overflowed under a
+                # bounded loss: check the residuals the result publishes.
+                _residuals_np = np.asarray(final_residuals, dtype=np.float64)
+                _hs_failure = (
+                    None  # ``linear`` keeps its previous behaviour: no such check
+                    if hybrid_loss == "linear"
+                    else nonfinite_fit_reason(
+                        float(np.sum(_residuals_np**2)), host_cost(_residuals_np, hybrid_loss)
+                    )
+                    or info.get("failure_reason")
+                )
+                if _hs_failure is not None:
+                    logger.warning(f"{_hs_failure}; not reporting convergence.")
 
                 # Compute effective DOF for reduced_chi_squared.
                 # In averaged mode, popt has compressed length (e.g. 9),
@@ -527,8 +550,12 @@ def run_stratified_ls_route(
                     n_data=n_data,
                     iterations=info.get("nit", 0),
                     execution_time=execution_time,
-                    convergence_status=info.get("convergence_status")
-                    or ("converged" if info.get("success", False) else "failed"),
+                    convergence_status="failed"
+                    if _hs_failure is not None
+                    else (
+                        info.get("convergence_status")
+                        or ("converged" if info.get("success", False) else "failed")
+                    ),
                     convergence_reason=info.get("convergence_reason"),
                     solver_status=info.get("status"),
                     recovery_actions=["hybrid_streaming_optimizer_method"],
@@ -545,6 +572,11 @@ def run_stratified_ls_route(
                     n_data_observed=n_observed,
                 )
                 result.device_info["sigma_basis"] = _stratified_sigma_basis(data, stratified_data)
+                if _hs_failure is not None:
+                    result.nlsq_diagnostics = {
+                        **(result.nlsq_diagnostics or {}),
+                        "failure_reason": _hs_failure,
+                    }
 
                 # A fixed physical parameter's true covariance diagonal is
                 # exactly 0 -- `fit_with_stratified_hybrid_streaming`
@@ -574,8 +606,20 @@ def run_stratified_ls_route(
                 )
                 logger.info("=" * 80)
 
-                # No cost is attached: the hybrid solve does not minimize the configured loss
-                # yet, so a multistart ranks this start as unscored (ruling R6).
+                # The start is scored by the data-only cost of the final residuals only when the
+                # solve reported that it applied the loss (``solve_applied_loss``); otherwise it
+                # stays unscored.
+                rank_loss = getattr(wrapper, "_rank_loss", None)
+                if rank_loss is not None:
+                    stamp_cost(
+                        result,
+                        final_residuals,
+                        str(rank_loss),
+                        loss_aware=bool(info.get("solve_applied_loss"))
+                        and str(rank_loss) == hybrid_loss,
+                        # A full objective that is not finite leaves nothing to rank by.
+                        native_cost=info.get("retained_objective"),
+                    )
                 return result
 
             except AntiDegeneracyConfigError:

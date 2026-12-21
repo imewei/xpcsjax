@@ -48,6 +48,7 @@ from xpcsjax.optimization.nlsq.heterodyne_results import NLSQResult, is_budget_s
 from xpcsjax.optimization.nlsq.results import OptimizationResult
 from xpcsjax.optimization.nlsq.robust_loss import (
     cost_tier,
+    host_cost,
     ranking_costs,
     retained_solve_metadata,
     solve_applies_loss,
@@ -1835,7 +1836,7 @@ def _fit_joint_averaged_multi_phi(
 
     _eff_dof = effective_constrained_dof("averaged", n_phi=n_phi, n_physical=n_physics_varying)
     # Solver count (what the solver's covariance was scaled with) and reporting
-    # count (the expanded constrained model) stay separate, as on main.
+    # count (the expanded constrained model) stay separate, as before.
     _solver_params = n_total_params - _n_held
     _dof_params = (int(_eff_dof) - _n_held * n_phi) if _eff_dof is not None else _solver_params
     # Noise-normalised reduced chi^2 (targets ~1.0). The raw
@@ -2170,7 +2171,8 @@ def _cmaes_keep_best_over_seeds(
     The joint global search is NOT bit-reproducible run to run (XLA reduction
     order over the ~3M-point objective; basin-fragile non-convex search), so a
     single seed gambles on the basin. Running ``len(seeds)`` separate draws
-    and keeping the one with the smallest DATA-ONLY SSR raises the probability of
+    and keeping the one with the smallest DATA-ONLY SSR (or, under a robust loss, the
+    cost ``data_ssr`` returns; the callable ranks, so its name is historical) raises the probability of
     landing the good basin. This is strictly keep-better: a worse draw can never
     displace a better one.
 
@@ -2183,8 +2185,9 @@ def _cmaes_keep_best_over_seeds(
         Seeds to try, in order. ``len == 1`` returns that single run's result
         object verbatim (byte-identical to the pre-multiseed path).
     data_ssr
-        Data-only SSR at a parameter vector — the keep-better unit (excludes any
-        L3 penalty rows), matching the caller's warm-start comparison.
+        Data-only ranking value at a parameter vector — the SSR under ``linear``, the
+        configured-loss cost otherwise — the keep-better unit (excludes any L3 penalty rows),
+        matching the caller's warm-start comparison.
 
     Returns
     -------
@@ -2268,7 +2271,7 @@ def _fit_joint_cmaes_multi_phi(
             "it reverts to x0 and the Phase 2 global search refines from there. "
             "Sub-solver failure diagnostics for this probe are demoted to DEBUG."
         )
-        with _quiet_warm_start_probe_logging():
+        with _quiet_warm_start_probe_logging(), ranking_costs():
             warm = _fit_joint_multi_phi(
                 model=model,
                 c2_data=c2_data,
@@ -2278,6 +2281,9 @@ def _fit_joint_cmaes_multi_phi(
                 prob=prob,
                 warm_start_probe=True,
             )
+        # Provenance only (taken before the result can be returned or published): a warm
+        # start whose solve stamped no cost minimized no loss and is not scored.
+        _warm_cost = take_cost(warm)
         x_warm = _public_to_optimizer_coords(model, prob, warm.parameters)
         ssr_warm = float(warm.chi_squared)
 
@@ -2287,6 +2293,20 @@ def _fit_joint_cmaes_multi_phi(
 
         def _data_ssr(x: np.ndarray) -> float:
             return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
+
+        # The keep-better unit: SSR under ``linear`` (unchanged), else the configured-loss cost
+        # of the same data-only residual (``inf`` = ineligible, never a winner). The reported
+        # ``warm.chi_squared`` and the auto-skip below stay on the sum of squares. A warm start
+        # whose solve stamped no cost (it ignored the loss) is not scored: both sides stay on
+        # the SSR. The search always minimized the loss, so the candidate side is scored whenever
+        # the warm start is; a warm start the backend rejected ranks last (``cost_tier`` 2).
+        _loss = config.loss
+        _scored = _loss != "linear" and _warm_cost is not None
+
+        def _ranked(x: np.ndarray) -> float:
+            if not _scored:
+                return _data_ssr(x)
+            return _loss_data_cost(x, None, base_residual_fn, _loss, prob.joint_residual_fn)
 
         # Phase 2 auto-skip — parity with laminar core.py:2354-2382 and the
         # heterodyne per-angle escape (:func:`_fit_cmaes`): when the warm-start
@@ -2374,6 +2394,8 @@ def _fit_joint_cmaes_multi_phi(
                 tol_fun=float(getattr(config, "cmaes_tolfun", 1e-8)),
                 restart_strategy=str(getattr(config, "cmaes_restart_strategy", "bipop")),
                 max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
+                loss=config.loss,
+                refinement_loss=getattr(config, "cmaes_refinement_loss", None),
             )
             logger.info(
                 "Joint CMA-ES escape: Phase 2/2 — global search over %d-dim "
@@ -2391,6 +2413,8 @@ def _fit_joint_cmaes_multi_phi(
                 bounds=(prob.lb, prob.ub),
                 sigma=None,
                 config=cfg_cmaes,
+                # Penalty rows steer both solves; the polish gate ranks by the data rows only.
+                rank_residual_fn=base_residual_fn,
             )
 
         if n_seeds > 1:
@@ -2409,12 +2433,16 @@ def _fit_joint_cmaes_multi_phi(
         cres, cmaes_ssr, best_seed = _cmaes_keep_best_over_seeds(
             run_one_seed=_run_one_seed,
             seeds=seeds,
-            data_ssr=_data_ssr,
+            data_ssr=_ranked,
         )
+        ssr_warm_ranked = _ranked(x_warm) if _scored else ssr_warm
+        if _scored and cost_tier(_warm_cost) == 2:
+            ssr_warm_ranked = float("inf")
         if n_seeds > 1:
             logger.info(
-                "Joint CMA-ES escape: kept seed=%d (data-only SSR=%.6e) as the best of %d draws.",
+                "Joint CMA-ES escape: kept seed=%d (data-only %s=%.6e) as the best of %d draws.",
                 best_seed,
+                "cost" if _scored else "SSR",
                 cmaes_ssr,
                 n_seeds,
             )
@@ -2427,7 +2455,7 @@ def _fit_joint_cmaes_multi_phi(
         _kept_result_success: bool | None = None
         _kept_budget_stop = False
         _retained_fit: OptimizationResult | None = None  # the warm fit, when it is kept
-        if cres.success and _escape_keeps_candidate(ssr_warm=ssr_warm, ssr_cand=cmaes_ssr):
+        if cres.success and _escape_keeps_candidate(ssr_warm=ssr_warm_ranked, ssr_cand=cmaes_ssr):
             x_final, escape = x_cmaes, "cmaes"
             # ``cres.success`` is True when EITHER the CMA-ES global search
             # itself converged OR a post-search NLSQ refinement polish
@@ -2464,8 +2492,10 @@ def _fit_joint_cmaes_multi_phi(
             _kept_budget_stop = warm.convergence_status == "max_iter"
 
         logger.info(
-            "Joint CMA-ES escape: warm SSR=%.6e, cmaes SSR=%.6e → kept %s (%.1fs total)",
-            ssr_warm,
+            "Joint CMA-ES escape: warm %s=%.6e, cmaes %s=%.6e → kept %s (%.1fs total)",
+            "cost" if _scored else "SSR",
+            ssr_warm_ranked,
+            "cost" if _scored else "SSR",
             cmaes_ssr,
             escape,
             time.perf_counter() - _t_escape_start,
@@ -2558,7 +2588,7 @@ def _fit_joint_multistart(
         def _ranked(x: np.ndarray) -> float:
             if loss == "linear":
                 return _data_ssr(x)
-            return _loss_data_cost(x, None, base_residual_fn, loss)
+            return _loss_data_cost(x, None, base_residual_fn, loss, prob.joint_residual_fn)
 
         # Seed-pinned LHS multistart config. ``n_starts`` is heterodyne's flat
         # ``multistart_n``. ``n_workers=1`` (JAX-pickle constraint). Screening is
@@ -2588,7 +2618,7 @@ def _fit_joint_multistart(
                     x0_override=np.asarray(x_start, dtype=np.float64),
                     warm_start_probe=True,
                 )
-            # no stamped cost: the STREAMING tier ignored the loss, so the start is unscored (R6)
+            # no stamped cost: the STREAMING tier ignored the loss, so the start is unscored
             scored = take_cost(res) is not None
             x_fit = _public_to_optimizer_coords(model, prob, res.parameters)
             assert SingleStartResult is not None, "HAS_JOINT_MULTISTART guards entry"
@@ -2641,7 +2671,7 @@ def _fit_joint_multistart(
         x_default = _public_to_optimizer_coords(model, prob, default.parameters)
         ssr_default = _ranked(x_default)
         if loss != "linear" and (ms.best.data_cost is None or default_cost is None):
-            # an unscored side (STREAMING tier, R6): both compare on the sum of squares
+            # an unscored side (STREAMING tier): both compare on the sum of squares
             ssr_ms, ssr_default = _data_ssr(x_ms), _data_ssr(x_default)
         if loss != "linear":
             # an ineligible side ranks last, below a valid one whether scored or not
@@ -2746,6 +2776,7 @@ def _fit_with_cmaes_held(
     bounds: tuple[np.ndarray, np.ndarray],
     sigma: Any,
     config: Any,
+    rank_residual_fn: Any = None,
 ) -> Any:
     """:func:`fit_with_cmaes` that holds the slots whose bounds are equal.
 
@@ -2756,10 +2787,11 @@ def _fit_with_cmaes_held(
     assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
     lb, ub = np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64)
     held = lb == ub
+    _rank = {} if rank_residual_fn is None else {"rank_residual_fn": rank_residual_fn}
     if not held.any():
         return fit_with_cmaes(
             model_func=model_func, xdata=xdata, ydata=ydata, p0=p0, bounds=bounds,
-            sigma=sigma, config=config,
+            sigma=sigma, config=config, **_rank,
         )  # fmt: skip
     idx = np.flatnonzero(~held)
     full = np.where(held, lb, np.asarray(p0, dtype=np.float64))
@@ -2767,6 +2799,11 @@ def _fit_with_cmaes_held(
     def reduced_model(_x: np.ndarray, *params: Any) -> Any:
         x_full = jnp.asarray(full).at[idx].set(jnp.stack(params).astype(jnp.float64))
         return model_func(_x, *[x_full[i] for i in range(full.size)])
+
+    def reduced_rank(q: np.ndarray) -> np.ndarray:
+        x_full = full.copy()
+        x_full[idx] = np.asarray(q, dtype=np.float64)
+        return np.asarray(rank_residual_fn(x_full))
 
     res = fit_with_cmaes(
         model_func=reduced_model,
@@ -2776,6 +2813,7 @@ def _fit_with_cmaes_held(
         bounds=(lb[idx], ub[idx]),
         sigma=sigma,
         config=config,
+        **({} if rank_residual_fn is None else {"rank_residual_fn": reduced_rank}),
     )
     if res.parameters is not None:
         params = full.copy()
@@ -2890,6 +2928,8 @@ def _cmaes_joint_candidate(
         tol_fun=float(getattr(config, "cmaes_tolfun", 1e-8)),
         restart_strategy=str(getattr(config, "cmaes_restart_strategy", "bipop")),
         max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
+        loss=config.loss,
+        refinement_loss=getattr(config, "cmaes_refinement_loss", None),
     )
     assert fit_with_cmaes is not None, "HAS_CMAES guards entry to the escape"
     cres = _fit_with_cmaes_held(
@@ -2934,7 +2974,7 @@ def _multistart_joint_candidate(
     winner as converged without this flag. Under a non-linear loss a start the backend
     rejected ranks with cost ``inf``; when even the best start is such, ``(None, False, True)``
     is returned and the caller keeps the warm start. ``scored`` is False when the winner
-    carries no configured-loss cost (its solve was the STREAMING tier's, R6). The returned
+    carries no configured-loss cost (its solve was the STREAMING tier's). The returned
     winner's combined-fit markers are copied into ``markers_out``.
     """
     if not HAS_JOINT_MULTISTART:
@@ -2982,7 +3022,7 @@ def _multistart_joint_candidate(
                 if fit_ineligible
                 else _loss_data_cost(x_fit, None, base_residual_fn, config.loss)
                 if fit_loss_aware
-                else None  # the STREAMING tier ignored the loss: unscored (R6)
+                else None  # the STREAMING tier ignored the loss: unscored
             ),
             approximation_markers=fit_markers,
         )
@@ -3045,6 +3085,7 @@ def _apply_joint_keep_better_floor(
     mode_label: str = "",
     loss: str = "linear",
     solved_eligible: bool = True,
+    objective_residual_fn: Any = None,
 ) -> tuple[np.ndarray, bool]:
     """L2 keep-better SSR floor, shared by every joint per-angle-mode solve.
 
@@ -3053,6 +3094,7 @@ def _apply_joint_keep_better_floor(
     residual, cost ``inf``) never displaces an eligible one, and ``linear`` is unchanged.
     ``solved_eligible=False`` (the backend flagged the solve itself ineligible, e.g. a
     non-finite native objective) ranks ``solved_params`` as ``inf`` whatever its recomputed cost.
+    ``objective_residual_fn`` (the penalised residual the solve minimized) must be finite there too.
     Under a non-linear ``loss`` the solve is kept only if it also beats ``floor_fallback_x0``
     (the floor is the cheaper of ``x0`` and the fallback); ``linear`` compares with ``x0`` only.
 
@@ -3076,7 +3118,7 @@ def _apply_joint_keep_better_floor(
 
     def _data_ssr(x: np.ndarray) -> float:
         if loss != "linear":
-            return _loss_data_cost(x, None, base_residual_fn, loss)
+            return _loss_data_cost(x, None, base_residual_fn, loss, objective_residual_fn)
         return float(np.sum(np.asarray(base_residual_fn(x), dtype=np.float64) ** 2))
 
     ssr_solved = _data_ssr(solved_params) if solved_eligible else np.inf
@@ -3087,7 +3129,7 @@ def _apply_joint_keep_better_floor(
         # Robust loss: the solve must also beat the Stage-1 fallback (cost is never NaN: inf).
         ssr_fallback = _data_ssr(np.asarray(floor_fallback_x0, dtype=np.float64))
         floor_ssr = min(ssr_x0, ssr_fallback)
-    # A tie within the helper's 1e-12 relative allowance keeps the solve (as on main under linear).
+    # A tie within the helper's 1e-12 relative allowance keeps the solve (as before under linear).
     if _escape_keeps_candidate(ssr_warm=floor_ssr, ssr_cand=ssr_solved):
         return np.asarray(solved_params, dtype=np.float64), False
 
@@ -3234,7 +3276,7 @@ def _apply_global_escape(
     constant solvers so keep-better semantics live in ONE place. Never
     raises — search failures fall back to ``x_warm``. ``warm_loss_aware`` is False when
     ``x_warm`` came from the STREAMING tier, which ignores the loss; a multistart comparison
-    with an unscored side (warm start or winner) is then made on the sum of squares (R6).
+    with an unscored side (warm start or winner) is then made on the sum of squares.
     When the escape candidate is adopted, its combined-fit markers are copied into
     ``candidate_markers``.
     """
@@ -3309,22 +3351,25 @@ def _apply_global_escape(
         return x_warm, f"{escape_kind}_warmstart_kept", warm_success
     cand = np.asarray(cand, dtype=np.float64)
     cand_ssr = _ssr(cand)
-    if escape_kind == "multistart" and config.loss != "linear":
-        # A multistart candidate is judged by the configured cost of the data-only residual
-        # (CMA-ES candidates stay on SSR with the search they judge; both move together later).
-        # When either side was solved by the STREAMING tier, both stay on SSR (R6).
+    if config.loss != "linear":
+        # A candidate (CMA-ES or multistart) is judged by the configured cost of the data-only
+        # residual, the objective its search minimized. When either side was solved by the
+        # STREAMING tier, both stay on SSR. The auto-skip above stays on the SSR.
         if warm_loss_aware and cand_scored:
             ssr_warm = _loss_data_cost(x_warm, None, base_residual_fn, config.loss)
             cand_ssr = _loss_data_cost(cand, None, base_residual_fn, config.loss)
-        if not cand_converged and warm_success:
-            # A failed winner never displaces a converged warm start; when the warm start also
-            # failed the two compare by cost, and the published status stays honest.
+        if escape_kind == "multistart" and not cand_converged and warm_success:
+            # For a multistart candidate a failed winner never displaces a converged warm start
+            # (CMA-ES candidates are not subject to this rule); when the warm start also failed
+            # the two compare by cost, and the published status stays honest.
             cand_ssr = np.inf
     logger.info(
-        "Joint %s escape (%s layout): warm SSR=%.6e, escape SSR=%.6e",
+        "Joint %s escape (%s layout): warm %s=%.6e, escape %s=%.6e",
         escape_kind,
         "averaged/constant",
+        "SSR" if config.loss == "linear" else "cost",
         ssr_warm,
+        "SSR" if config.loss == "linear" else "cost",
         cand_ssr,
     )
     if _escape_keeps_candidate(ssr_warm, cand_ssr):
@@ -4095,6 +4140,7 @@ def _fit_joint_multi_phi(
         mode_label="individual mode",
         loss=config.loss,
         solved_eligible=not flagged_ineligible(joint_result),
+        objective_residual_fn=prob.joint_residual_fn,
     )
     if reverted:
         # The covariance / uncertainties / iteration counts / L4-monitor data in
@@ -4614,8 +4660,13 @@ def _off_diag_cost(
     weights_jax: jnp.ndarray | None,
     contrast_val: float,
     offset_val: float,
+    loss: str = "linear",
 ) -> float:
-    """0.5 * off-diagonal SSR for a varying-parameter vector.
+    """0.5 * off-diagonal SSR for a varying-parameter vector (the reported cost).
+
+    With a non-linear ``loss`` the value is instead ``0.5 *`` the configured-loss cost of the
+    same residual, the unit Phase 3 of ``_fit_cmaes`` ranks its candidates by (``inf`` when it
+    is not finite). Reporting (``final_cost``) always calls it with the default ``linear``.
 
     Shared by Phase 3 of ``_fit_cmaes`` to compare the NLSQ warm-start against
     the CMA-ES result on the same footing. Exceptions propagate — a broken
@@ -4634,6 +4685,14 @@ def _off_diag_cost(
         contrast_val,
         offset_val,
     )
+    if loss != "linear":
+        # A point whose sum of squares (the published chi-squared) overflows is ineligible
+        # even when a bounded loss gives it a finite cost (``data_cost``'s rule).
+        r = np.asarray(off_diag_res, dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            ssr_finite = bool(np.isfinite(np.sum(r**2)))
+        cost = 0.5 * host_cost(r, loss) if ssr_finite else float("inf")
+        return cost if np.isfinite(cost) else float("inf")
     return 0.5 * float(jnp.sum(off_diag_res**2))
 
 
@@ -4703,6 +4762,17 @@ def _fit_cmaes(
     # ------------------------------------------------------------------
     nlsq_result: NLSQResult | None = None
     cmaes_x0 = initial_varying
+    loss = config.loss
+    cost_args = (param_manager, t, q, dt, phi_angle, c2_jax, weights_jax)
+
+    def _rank_of(params: np.ndarray, reported: float) -> float:
+        if loss == "linear":
+            return reported
+        return _off_diag_cost(params, *cost_args, contrast_val, offset_val, loss=loss)
+
+    # A warm start is used (seed, auto-skip, Phase 3 candidate) only if it converged and, under a
+    # robust loss, is eligible and costs no more than the original start in the configured loss.
+    warm_usable = False
 
     try:
         logger.info("CMA-ES Phase 1: NLSQ warm-start refinement")
@@ -4715,14 +4785,30 @@ def _fit_cmaes(
             use_nlsq_library=config.use_nlsq_library,
             angle_idx=angle_idx,
         )
-        if nlsq_result.success:
+        if nlsq_result.success and loss != "linear":
+            _warm_rank = _rank_of(nlsq_result.parameters, 0.0)
+            _start_rank = _rank_of(initial_varying, 0.0)
+            warm_usable = bool(np.isfinite(_warm_rank)) and (
+                not np.isfinite(_start_rank) or _warm_rank <= _start_rank * (1.0 + 1e-9)
+            )
+            if not warm_usable:
+                logger.warning(
+                    "NLSQ warm-start is not used: %s cost %.6e is ineligible or above the "
+                    "starting values' %.6e.",
+                    loss,
+                    _warm_rank,
+                    _start_rank,
+                )
+        else:
+            warm_usable = bool(nlsq_result.success)
+        if warm_usable:
             cmaes_x0 = nlsq_result.parameters.copy()
             logger.info(
                 "NLSQ warm-start succeeded: cost=%.6e, chi2_red=%.4f",
                 nlsq_result.final_cost or float("inf"),
                 nlsq_result.reduced_chi_squared or float("inf"),
             )
-        else:
+        elif not nlsq_result.success:
             logger.warning(
                 "NLSQ warm-start failed (%s), using raw initial params for CMA-ES",
                 nlsq_result.message,
@@ -4749,7 +4835,7 @@ def _fit_cmaes(
     if (
         warmstart_auto_skip
         and nlsq_result is not None
-        and nlsq_result.success
+        and warm_usable
         # no data dof left: the reduced chi² cannot judge the warm start
         and n_observed > param_manager.n_varying
         and nlsq_result.reduced_chi_squared is not None
@@ -4833,6 +4919,8 @@ def _fit_cmaes(
         tol_fun=float(getattr(config, "cmaes_tolfun", 1e-8)),
         restart_strategy=str(getattr(config, "cmaes_restart_strategy", "bipop")),
         max_restarts=int(getattr(config, "cmaes_max_restarts", 9)),
+        loss=config.loss,
+        refinement_loss=getattr(config, "cmaes_refinement_loss", None),
     )
     logger.info("CMA-ES Phase 2: global search (warm-started)")
     # Invariant: this function is only entered from ``_try_global_optimization``
@@ -4862,7 +4950,12 @@ def _fit_cmaes(
     # SSR whenever there are outliers/large residuals). Recompute nlsq_cost the
     # SAME way as cmaes_cost (raw 0.5*off-diagonal-SSR on NLSQ's own fitted
     # parameters) so Phase 3 compares like with like.
-    if nlsq_result is not None and nlsq_result.success and nlsq_result.parameters is not None:
+    #
+    # Those two values are what is REPORTED (``final_cost``, ``cmaes_cost``). The
+    # comparison itself ranks by the configured loss, the objective the search and the
+    # polish minimized: a candidate with the higher SSR but the lower robust cost is the
+    # better fit. ``*_rank`` equals the reported cost under ``linear``.
+    if warm_usable and nlsq_result is not None and nlsq_result.parameters is not None:
         nlsq_cost = _off_diag_cost(
             nlsq_result.parameters,
             param_manager,
@@ -4893,14 +4986,25 @@ def _fit_cmaes(
         )
     else:
         cmaes_cost = float("inf")
+    nlsq_rank = (
+        _rank_of(nlsq_result.parameters, nlsq_cost)
+        if warm_usable and nlsq_result is not None and nlsq_result.parameters is not None
+        else float("inf")
+    )
+    cmaes_rank = (
+        _rank_of(cmaes_result.parameters, cmaes_cost)
+        if cmaes_result.success and cmaes_result.parameters is not None
+        else float("inf")
+    )
 
-    if nlsq_cost <= cmaes_cost and nlsq_result is not None and nlsq_result.success:
+    if nlsq_rank <= cmaes_rank and nlsq_result is not None and warm_usable:
         result = nlsq_result
         winner = "nlsq"
         logger.info(
-            "Phase 3: NLSQ wins (cost=%.6e vs CMA-ES=%.6e)",
-            nlsq_cost,
-            cmaes_cost,
+            "Phase 3: NLSQ wins (%s cost=%.6e vs CMA-ES=%.6e)",
+            loss,
+            nlsq_rank,
+            cmaes_rank,
         )
     else:
         result = _cmaes_to_nlsq_result(
@@ -4908,9 +5012,10 @@ def _fit_cmaes(
         )
         winner = "cmaes"
         logger.info(
-            "Phase 3: CMA-ES wins (cost=%.6e vs NLSQ=%.6e)",
-            cmaes_cost,
-            nlsq_cost,
+            "Phase 3: CMA-ES wins (%s cost=%.6e vs NLSQ=%.6e)",
+            loss,
+            cmaes_rank,
+            nlsq_rank,
         )
         if result.covariance is not None:
             result.covariance = covariance_on_valid_rows(
@@ -4928,15 +5033,17 @@ def _fit_cmaes(
     # A search that ends worse than the values it started from is no answer.
     # ``cmaes_cost`` is inf for an ineligible result, so score its point here.
     if winner == "cmaes":
-        cost_args = (param_manager, t, q, dt, phi_angle, c2_jax, weights_jax)
         start_cost = _off_diag_cost(initial_varying, *cost_args, contrast_val, offset_val)
         search_cost = _off_diag_cost(result.parameters, *cost_args, contrast_val, offset_val)
-        if np.isfinite(start_cost) and not (search_cost <= start_cost):
+        start_rank = _rank_of(initial_varying, start_cost)
+        search_rank = _rank_of(result.parameters, search_cost)
+        if np.isfinite(start_cost) and np.isfinite(start_rank) and not (search_rank <= start_rank):
             logger.warning(
-                "CMA-ES ended worse than the starting values (cost=%.6e against %.6e); "
+                "CMA-ES ended worse than the starting values (%s cost=%.6e against %.6e); "
                 "returning the starting values, marked failed.",
-                search_cost,
-                start_cost,
+                loss,
+                search_rank,
+                start_rank,
             )
             result = NLSQResult(
                 parameters=np.asarray(initial_varying, dtype=np.float64),

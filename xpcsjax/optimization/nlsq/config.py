@@ -214,6 +214,11 @@ def resolve_loss_name(value: Any) -> str:
     return value
 
 
+def _refinement_loss_or_none(value: Any) -> str | None:
+    """Parse ``cmaes.refinement_loss``: ``None`` (absent/null) follows ``loss``; a name is checked."""
+    return None if value is None else resolve_loss_name(value)
+
+
 @dataclass
 class HybridRecoveryConfig:
     """Configuration for hybrid streaming optimizer recovery strategy.
@@ -485,7 +490,8 @@ class NLSQConfig:
     cmaes_refinement_xtol: float = 1e-10
     cmaes_refinement_gtol: float = 1e-10
     cmaes_refinement_max_nfev: int = 500  # Max function evaluations for refinement
-    cmaes_refinement_loss: str = "linear"  # Loss function: "linear", "soft_l1", "huber"
+    # Loss of the polish only: None follows `loss` (the warm start always follows `loss`)
+    cmaes_refinement_loss: str | None = None
     #
     # CMA-ES Parameter Normalization
     # Normalizes parameters to [0,1] based on bounds for better scale handling
@@ -710,7 +716,7 @@ class NLSQConfig:
             cmaes_refinement_xtol=safe_float(cmaes.get("refinement_xtol"), 1e-10),
             cmaes_refinement_gtol=safe_float(cmaes.get("refinement_gtol"), 1e-10),
             cmaes_refinement_max_nfev=safe_int(cmaes.get("refinement_max_nfev"), 500),
-            cmaes_refinement_loss=safe_str(cmaes.get("refinement_loss"), "linear"),
+            cmaes_refinement_loss=_refinement_loss_or_none(cmaes.get("refinement_loss")),
             # CMA-ES Parameter Normalization
             cmaes_normalize=_flag(cmaes, "normalize", True),
             cmaes_normalization_epsilon=safe_float(cmaes.get("normalization_epsilon"), 1e-12),
@@ -868,7 +874,6 @@ class NLSQConfig:
         "cmaes_preset": ["cmaes-fast", "cmaes", "cmaes-global"],
         "cmaes_restart_strategy": ["none", "bipop"],
         "cmaes_refinement_workflow": ["auto", "standard", "streaming"],
-        "cmaes_refinement_loss": ["linear", "soft_l1", "huber", "cauchy", "arctan"],
     }
 
     def validate(self) -> list[str]:
@@ -917,6 +922,16 @@ class NLSQConfig:
             value = getattr(self, field_name)
             if value not in choices:
                 errors.append(f"{field_name} must be one of {choices}, got: {value}")
+
+        # None means "follow `loss`" for the polish; an explicit name must be a valid loss.
+        if (
+            self.cmaes_refinement_loss is not None
+            and self.cmaes_refinement_loss not in VALID_LOSS_FUNCTIONS
+        ):
+            errors.append(
+                f"cmaes_refinement_loss must be null or one of {sorted(VALID_LOSS_FUNCTIONS)}, "
+                f"got: {self.cmaes_refinement_loss}"
+            )
 
         # Optional-positive fields (allow None/null): heterogeneous "or
         # None"/"or null" wording per field, kept inline rather than

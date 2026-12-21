@@ -54,6 +54,8 @@ def _fit(
     phi_order=None,
     n_phi=None,
     seen=None,
+    loss="linear",
+    mutate=None,
 ):
     """One public fit of the tiled 1.2M-point dataset on the chosen route."""
     n_phi = n_phi or sigma.shape[0]
@@ -68,7 +70,7 @@ def _fit(
         # The routes are compared at one objective. The default is soft_l1, which the
         # stratified route minimizes but the streaming route does not yet, so pin the
         # objective both routes share.
-        extra["loss"] = "linear"
+        extra["loss"] = loss
         if anti_degeneracy is not None:
             extra["anti_degeneracy"] = anti_degeneracy
         data, config = laminar._hybrid_streaming_fake_stratify_and_config(
@@ -94,6 +96,8 @@ def _fit(
             if phi_order is not None:  # loader order differs from ascending phi
                 out.phi_raw = np.asarray(data["phi"])[phi_order]
                 out.sigma = sigma[phi_order]
+            if mutate is not None:
+                mutate(out)
             return out
 
         mp.setattr(wrapper_module.NLSQWrapper, "_apply_stratification_if_needed", with_sigma)

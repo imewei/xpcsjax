@@ -255,6 +255,106 @@ CMAES_AVAILABLE = _is_cmaes_available()
 _REFINEMENT_SKIP_CHI2_RATIO = 10.0
 
 
+def _robust_search_problem(
+    model_func: Callable,
+    xdata: np.ndarray,
+    ydata: np.ndarray,
+    sigma: np.ndarray | None,
+    loss: str,
+) -> tuple[Callable, np.ndarray, np.ndarray]:
+    """Return ``(model, xdata, ydata)`` so nlsq's plain sum of squares equals ``sum(rho(r**2))``.
+
+    nlsq's CMA-ES fitness is ``sum(((y - f(x, *p)) / sigma)**2)`` with no loss hook. The
+    returned model gives ``y_w - g(y_w - f_w)`` with ``y_w = y / sigma``, ``f_w = f / sigma``
+    and ``g`` = :func:`robust_residual`, so the residual nlsq forms is ``g(r_w)`` and the
+    caller passes ``sigma=None``. The target stays the data (nlsq scales its start loss by
+    ``var(y)``).
+
+    nlsq streams ``xdata`` in row blocks (``data_chunk_size``), and the model only sees the
+    block, so each row carries its own index: ``xdata`` gets a trailing id column, the data
+    and sigma are looked up by it, and the wrapped model receives the original block back, in
+    the caller's layout (sample axis leading, or last as in SciPy's ``(k, n)``).
+    ``loss == "linear"`` never reaches here (the caller branches in Python).
+    """
+    from xpcsjax.optimization.nlsq.config import resolve_loss_name
+    from xpcsjax.optimization.nlsq.robust_loss import robust_streaming_model
+
+    loss = resolve_loss_name(loss)  # an unknown loss raises before the search starts
+    import jax.numpy as jnp
+
+    x = np.asarray(xdata)
+    y = np.asarray(ydata, dtype=np.float64)
+    n = y.shape[0]
+    # The sample axis is the leading one, or the last (SciPy's ``(k, n_observations)`` layout,
+    # which nlsq also takes and ``linear`` passes through untouched).
+    sample_axis = (
+        0 if x.ndim and x.shape[0] == n else x.ndim - 1 if x.ndim and x.shape[-1] == n else None
+    )
+    if y.ndim != 1 or sample_axis is None:
+        raise ValueError(
+            f"a robust CMA-ES search needs xdata whose leading or last axis indexes the {n} rows "
+            f"of ydata; got xdata {x.shape} and ydata {y.shape}"
+        )
+    x_rows = np.moveaxis(x, sample_axis, 0)
+    if sigma is None:
+        weights = None
+    else:
+        weights = np.asarray(sigma, dtype=np.float64)
+        if weights.ndim == 2:
+            raise ValueError(
+                "a robust CMA-ES search needs sigma as a scalar or one value per row of ydata; "
+                "a covariance-matrix sigma cannot be split across row blocks"
+            )
+        weights = np.broadcast_to(weights, y.shape)
+        y = y / weights
+    packed = np.column_stack(
+        [x_rows.reshape(n, -1).astype(np.float64), np.arange(n, dtype=np.float64)]
+    )
+    block_shape = x_rows.shape[1:]
+    weights_jax = None if weights is None else jnp.asarray(weights)
+
+    def weighted_block(packed_block: Any, *params: Any) -> Any:
+        block = packed_block[:, :-1].reshape((packed_block.shape[0], *block_shape))
+        block = jnp.moveaxis(block, 0, sample_axis)  # the caller's layout, one block wide
+        out = jnp.ravel(model_func(block.astype(x.dtype), *params))
+        if weights_jax is None:
+            return out
+        return out / weights_jax[packed_block[:, -1].astype(jnp.result_type(int))]
+
+    return robust_streaming_model(weighted_block, y, loss), packed, y
+
+
+def _configured_cost(residuals: Any, chi_squared: float, loss: str) -> float:
+    """Cost of the configured ``loss`` of a (sigma-weighted) raw residual.
+
+    ``linear`` is the sum of squares ``chi_squared`` itself (never recomputed). Under a
+    non-linear loss a point is ineligible, cost ``inf`` (the marker ``robust_loss.data_cost``
+    uses), when its cost is not finite or its sum of squares (the published ``chi_squared``)
+    is not, even if a bounded loss gives it a finite cost.
+    """
+    if loss == "linear":
+        return chi_squared
+    if not np.isfinite(chi_squared):
+        return float("inf")
+    from xpcsjax.optimization.nlsq.robust_loss import host_cost
+
+    cost = host_cost(residuals, loss)
+    return cost if np.isfinite(cost) else float("inf")
+
+
+def ranked_pair(
+    loss: str, chi2_a: float, cost_a: float | None, chi2_b: float, cost_b: float | None
+) -> tuple[float, float]:
+    """Return the two values a keep-better gate compares: costs under a robust loss, else SSRs.
+
+    A side without a cost (a producer that supplies none) cannot be ranked by cost, so both
+    sides fall back to the sum of squares: units are never mixed.
+    """
+    if loss == "linear" or cost_a is None or cost_b is None:
+        return chi2_a, chi2_b
+    return cost_a, cost_b
+
+
 @dataclass
 class CMAESWrapperConfig:
     """Configuration for CMA-ES wrapper.
@@ -295,8 +395,15 @@ class CMAESWrapperConfig:
         Gradient tolerance for NLSQ refinement.
     refinement_max_nfev : int
         Maximum function evaluations for NLSQ refinement.
-    refinement_loss : str
-        Loss function for NLSQ refinement: "linear", "soft_l1", "huber", etc.
+    refinement_loss : str | None
+        Loss of the final NLSQ polish: "linear", "soft_l1", "huber", etc. ``None`` (default)
+        follows ``loss``. It never touches the warm start, which always follows ``loss``; an
+        explicit value that differs from ``loss`` logs one warning per wrapper.
+    loss : str
+        Loss the global search minimizes (``sum(rho(r**2))``, ``f_scale = 1``). nlsq's CMA-ES
+        fitness is a plain sum of squares, so for a non-``linear`` loss the search is run on
+        the transformed residual ``g(r)`` (see :func:`_robust_search_problem`). The reported
+        ``chi_squared`` stays the plain sum of squares of the raw residual.
     """
 
     # CMA-ES global search settings
@@ -322,12 +429,16 @@ class CMAESWrapperConfig:
     refinement_xtol: float = 1e-10
     refinement_gtol: float = 1e-10
     refinement_max_nfev: int = 500  # Refinement shouldn't need many iterations
-    refinement_loss: str = "linear"  # Linear loss for final refinement
+    refinement_loss: str | None = None  # None follows `loss`; applies to the polish only
 
     # Parameter normalization
     # Normalizes parameters to [0,1] based on bounds for better scale handling
     normalize: bool = True  # Enable bounds-based normalization
     normalization_epsilon: float = 1e-12  # Prevent division by zero
+
+    # Declared last so the fields above keep their positional order.
+    # Loss the global search itself minimizes ("linear" = plain sum of squares)
+    loss: str = "linear"
 
     @classmethod
     def from_nlsq_config(cls, config: NLSQConfig) -> CMAESWrapperConfig:
@@ -370,7 +481,8 @@ class CMAESWrapperConfig:
             refinement_xtol=getattr(config, "cmaes_refinement_xtol", 1e-10),
             refinement_gtol=getattr(config, "cmaes_refinement_gtol", 1e-10),
             refinement_max_nfev=getattr(config, "cmaes_refinement_max_nfev", 500),
-            refinement_loss=getattr(config, "cmaes_refinement_loss", "linear"),
+            refinement_loss=getattr(config, "cmaes_refinement_loss", None),
+            loss=getattr(config, "loss", "linear"),
             # Parameter normalization
             normalize=getattr(config, "cmaes_normalize", True),
             normalization_epsilon=getattr(config, "cmaes_normalization_epsilon", 1e-12),
@@ -524,6 +636,7 @@ class CMAESWrapper:
         self.config = config or CMAESWrapperConfig()
         self._optimizer = None
         self._restarter = None
+        self._refinement_loss_warned = False
 
     @property
     def is_available(self) -> bool:
@@ -633,6 +746,7 @@ class CMAESWrapper:
         p0: np.ndarray,
         bounds: tuple[np.ndarray, np.ndarray],
         sigma: np.ndarray | None = None,
+        loss: str | None = None,
     ) -> dict[str, Any]:
         """Run NLSQ TRF refinement on CMA-ES solution.
 
@@ -654,11 +768,17 @@ class CMAESWrapper:
             Parameter bounds as (lower, upper).
         sigma : np.ndarray | None
             Data uncertainties (optional).
+        loss : str | None
+            Loss of this solve. The warm start passes ``config.loss`` here. ``None`` marks
+            the polish: ``config.refinement_loss`` if set, else ``config.loss``; an explicit
+            ``refinement_loss`` that differs from ``config.loss`` logs one warning per wrapper.
 
         Returns
         -------
         dict[str, Any]
-            Refinement result with keys ``popt``, ``pcov``, ``chi_squared``,
+            Refinement result with keys ``popt``, ``pcov``, ``chi_squared`` (plain sum of
+            squares), ``cost`` (the configured ``loss`` cost, ``chi_squared`` under
+            ``linear``; ``None`` when the solve did not run),
             ``infodict``, ``mesg``, ``ier``, ``success``, ``adoptable`` and (when
             the solve ran) ``duration_s``. ``success`` is the solver's own
             convergence verdict (``False`` e.g. when ``max_nfev`` is exhausted);
@@ -682,12 +802,24 @@ class CMAESWrapper:
                 "popt": p0,
                 "pcov": None,
                 "chi_squared": None,
+                "cost": None,
                 "infodict": {},
                 "mesg": mesg,
                 "ier": -1,
                 "success": False,
                 "adoptable": False,
             }
+        if loss is None:
+            loss = self.config.refinement_loss or self.config.loss
+            if loss != self.config.loss and not self._refinement_loss_warned:
+                self._refinement_loss_warned = True
+                logger.warning(
+                    "[CMA-ES] refinement_loss=%r differs from loss=%r: the polish minimizes a "
+                    "different objective than the search; the warm start and search still use %r.",
+                    loss,
+                    self.config.loss,
+                    self.config.loss,
+                )
         logger.info(
             f"[CMA-ES] Refinement starting: workflow={self.config.refinement_workflow}, "
             f"n_data={n_data:,}, ftol={self.config.refinement_ftol:.1e}, "
@@ -702,7 +834,7 @@ class CMAESWrapper:
                     "xtol": self.config.refinement_xtol,
                     "gtol": self.config.refinement_gtol,
                     "max_nfev": self.config.refinement_max_nfev,
-                    "loss": self.config.refinement_loss,
+                    "loss": loss,
                 }
 
                 # NLSQ's curve_fit has no "workflow"/"tr_solver" kwargs — the real
@@ -747,6 +879,9 @@ class CMAESWrapper:
             if sigma is not None:
                 residuals = residuals / sigma
             chi_squared = float(np.sum(residuals**2))
+            # The keep-better gates rank by the CONFIGURED loss, whatever loss this solve
+            # minimized (an explicit refinement_loss changes the solve, not the judge).
+            cost = _configured_cost(residuals, chi_squared, self.config.loss)
 
             logger.info(
                 f"[CMA-ES] Refinement completed: chi2={chi_squared:.4e}, time={phase.duration:.1f}s"
@@ -756,6 +891,7 @@ class CMAESWrapper:
                 "popt": np.asarray(popt),
                 "pcov": np.asarray(pcov) if pcov is not None else None,
                 "chi_squared": chi_squared,
+                "cost": cost,
                 "infodict": {},  # NLSQ doesn't return infodict
                 "mesg": solver_message
                 or (
@@ -787,6 +923,7 @@ class CMAESWrapper:
                 "popt": p0,
                 "pcov": None,
                 "chi_squared": None,
+                "cost": None,
                 "infodict": {},
                 "mesg": f"Refinement failed: {e}",
                 "ier": -1,
@@ -891,6 +1028,8 @@ class CMAESWrapper:
         bounds: tuple[np.ndarray, np.ndarray],
         sigma: np.ndarray | None = None,
         warmstart_chi2: float | None = None,
+        warmstart_cost: float | None = None,
+        rank_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
     ) -> CMAESResult:
         """Run CMA-ES global optimization.
 
@@ -913,6 +1052,16 @@ class CMAESWrapper:
             10x this value, refinement is skipped (the comparison in core.py will
             discard the CMA-ES result anyway). Also triggers use of
             ``sigma_warmstart`` instead of ``sigma`` for the CMA-ES search.
+        warmstart_cost : float | None
+            Cost of the configured ``loss`` at the warm start. Under a non-linear ``loss``
+            the refinement skip compares the CMA-ES cost to this value (the ratio is
+            unchanged); without it no skip is decided, since a cost and a sum of squares
+            must not be compared. ``linear`` ignores it and keeps comparing ``warmstart_chi2``.
+        rank_residual_fn : Callable | None
+            Maps a parameter vector to the data-only residual (the model residual without any
+            penalty rows). Under a non-linear loss the polish gate and the refinement skip rank
+            by its cost, so a penalty row does not decide which point is the better fit; both
+            solves still include the penalty rows. ``None``, and ``linear``, rank as before.
 
         Returns
         -------
@@ -1110,6 +1259,17 @@ class CMAESWrapper:
             fit_bounds = bounds
             fit_model_func = model_func
 
+        # nlsq's fitness is a plain sum of squares: a robust loss is searched on the
+        # transformed residual g(r) (Python-level branch, so ``linear`` is untouched).
+        # Everything reported below (chi2, refinement, keep-better) uses the RAW model.
+        search_x, search_y, search_sigma = xdata, ydata, sigma
+        if self.config.loss != "linear":
+            fit_model_func, search_x, search_y = _robust_search_problem(
+                fit_model_func, xdata, ydata, sigma, self.config.loss
+            )
+            search_sigma = None
+            logger.info(f"[CMA-ES] Global search minimizes loss={self.config.loss}")
+
         # Run CMA-ES global search (NLSQ internal refinement is disabled)
         # - CMA-ES global search with covariance adaptation
         # - Optional BIPOP restarts (configured via cmaes_config.restart_strategy)
@@ -1118,11 +1278,11 @@ class CMAESWrapper:
         with log_phase("CMA-ES global search", logger, track_memory=True) as search_phase:
             result = optimizer.fit(
                 f=fit_model_func,
-                xdata=xdata,
-                ydata=ydata,
+                xdata=search_x,
+                ydata=search_y,
                 p0=fit_p0,
                 bounds=fit_bounds,
-                sigma=sigma,
+                sigma=search_sigma,
             )
 
         # Extract CMA-ES results
@@ -1173,6 +1333,18 @@ class CMAESWrapper:
         if sigma is not None:
             residuals = residuals / sigma
         cmaes_chi_squared = float(np.sum(residuals**2))
+        # Judged by the configured loss, reported as the plain sum of squares.
+        cmaes_cost = _configured_cost(residuals, cmaes_chi_squared, self.config.loss)
+
+        def _rank_point(point: np.ndarray, chi2: float, cost: float | None) -> tuple[float, Any]:
+            """(chi2, cost) the gates rank a point by: its data-only residual when one is given."""
+            if rank_residual_fn is None or self.config.loss == "linear":
+                return chi2, cost
+            data = np.asarray(rank_residual_fn(np.asarray(point)), dtype=np.float64)
+            data_chi2 = float(np.sum(data**2))
+            return data_chi2, _configured_cost(data, data_chi2, self.config.loss)
+
+        _search_chi2, _search_cost = _rank_point(cmaes_params, cmaes_chi_squared, cmaes_cost)
         # nlsq also ends a run whose every candidate failed with "ftol"; the
         # point it returns then was never evaluated and may be finite here. It
         # judges candidates by residuals only, so check the point itself too.
@@ -1183,6 +1355,11 @@ class CMAESWrapper:
         )
         if convergence_reason in CMAES_CONVERGED_REASONS and not finite:
             convergence_reason = diagnostics["convergence_reason"] = "non_finite_fitness"
+        # Under a robust loss a point whose full residual or fitness is not eligible ranks last,
+        # whatever its data-only rows cost; the refinement-skip test keeps the data-only cost.
+        _search_rank_cost = _search_cost
+        if self.config.loss != "linear" and not finite:
+            _search_rank_cost = float("inf")
 
         # Calculate evaluations per second for performance insight
         evals_per_sec = evaluations / search_phase.duration if search_phase.duration > 0 else 0
@@ -1200,14 +1377,16 @@ class CMAESWrapper:
         # The comparison in core.py will discard this result anyway, so refinement
         # from a bad starting point wastes compute (can take 400+ seconds).
         skip_refinement = False
-        if (
-            warmstart_chi2 is not None
-            and cmaes_chi_squared > _REFINEMENT_SKIP_CHI2_RATIO * warmstart_chi2
-        ):
+        if self.config.loss == "linear":
+            skip_label, skip_value, skip_base = "chi2", cmaes_chi_squared, warmstart_chi2
+        else:
+            skip_label, skip_value, skip_base = "cost", _search_cost, warmstart_cost
+        if skip_base is not None and skip_value > _REFINEMENT_SKIP_CHI2_RATIO * skip_base:
             skip_refinement = True
             logger.warning(
-                f"[CMA-ES] Skipping refinement: CMA-ES chi2={cmaes_chi_squared:.4e} "
-                f"is >{_REFINEMENT_SKIP_CHI2_RATIO:.0f}x worse than warm-start chi2={warmstart_chi2:.4e}. "
+                f"[CMA-ES] Skipping refinement: CMA-ES {skip_label}={skip_value:.4e} "
+                f"is >{_REFINEMENT_SKIP_CHI2_RATIO:.0f}x worse than warm-start "
+                f"{skip_label}={skip_base:.4e}. "
                 f"Warm-start result will be selected in comparison phase."
             )
 
@@ -1223,24 +1402,51 @@ class CMAESWrapper:
             )
 
             # Keep-better guard: `_run_nlsq_refinement` reports success merely
-            # because curve_fit did not raise, never because chi2 improved. With a
-            # robust `refinement_loss` (soft_l1/huber) TRF minimizes a different
-            # objective than the plain SSR reported here, so the refined chi2 can
-            # legitimately regress past the CMA-ES point — never adopt that.
+            # because curve_fit did not raise, never because the fit improved. The
+            # gate ranks by the configured `loss` cost, the objective the search
+            # minimized; an explicit `refinement_loss` (e.g. linear under soft_l1)
+            # minimizes a different one, so the polish can legitimately regress past
+            # the CMA-ES point on that cost — never adopt that. The plain SSR is the
+            # reported `chi_squared`, not the judge, under a robust loss.
             _ref_chi2 = (
                 float(refinement_result["chi_squared"])
                 if refinement_result["chi_squared"] is not None
                 else float("nan")
             )
+            # The gate ranks by the configured loss (the cost; the sum of squares under
+            # ``linear``): a polish that lowers the SSR but raises the cost is a regression.
+            _ref_cost = refinement_result.get("cost")
+            _ref_cost = None if _ref_cost is None else float(_ref_cost)
+            # A robust polish needs a finite parameter vector too: a model may ignore a
+            # parameter, so a NaN there leaves the cost finite (``linear``: unchanged).
+            _ref_usable = refinement_result["adoptable"] and (
+                self.config.loss == "linear"
+                or bool(np.all(np.isfinite(np.asarray(refinement_result["popt"]))))
+            )
+            if _ref_usable and np.isfinite(_ref_chi2):
+                _ref_rank_chi2, _ref_rank_cost = _rank_point(
+                    refinement_result["popt"], _ref_chi2, _ref_cost
+                )
+            else:
+                _ref_rank_chi2, _ref_rank_cost = _ref_chi2, _ref_cost
+            _rank_ref, _rank_cmaes = ranked_pair(
+                self.config.loss,
+                _ref_rank_chi2,
+                _ref_rank_cost,
+                _search_chi2,
+                _search_rank_cost,
+            )
             if (
-                refinement_result["adoptable"]
+                _ref_usable
                 and np.isfinite(_ref_chi2)
-                and (not np.isfinite(cmaes_chi_squared) or _ref_chi2 <= cmaes_chi_squared)
+                and np.isfinite(_rank_ref)
+                and (not np.isfinite(_rank_cmaes) or _rank_ref <= _rank_cmaes)
             ):
                 # Use refined parameters
                 best_params = refinement_result["popt"]
                 best_covariance = refinement_result["pcov"]
                 best_chi_squared = refinement_result["chi_squared"]
+                best_rank_cost = _ref_rank_cost
                 nlsq_refined = True
                 diagnostics["refinement_converged"] = refinement_result["success"]
 
@@ -1263,18 +1469,35 @@ class CMAESWrapper:
                 if "duration_s" in refinement_result:
                     diagnostics["refinement_time_s"] = refinement_result["duration_s"]
 
-                logger.info(
-                    f"[CMA-ES] Refinement improved chi2: "
-                    f"{cmaes_chi_squared:.4e} -> {best_chi_squared:.4e} "
-                    f"({improvement:.2%} improvement)"
-                )
+                if self.config.loss != "linear" and None not in (_ref_cost, cmaes_cost):
+                    # Adopted on the configured-loss cost; the SSR may have risen.
+                    cost_gain = (
+                        (_rank_cmaes - _rank_ref) / _rank_cmaes if _rank_cmaes > 0.0 else 0.0
+                    )
+                    logger.info(
+                        f"[CMA-ES] Refinement improved the {self.config.loss} cost: "
+                        f"{_rank_cmaes:.4e} -> {_rank_ref:.4e} ({cost_gain:.2%} improvement); "
+                        f"chi2 {cmaes_chi_squared:.4e} -> {best_chi_squared:.4e}"
+                    )
+                else:
+                    logger.info(
+                        f"[CMA-ES] Refinement improved chi2: "
+                        f"{cmaes_chi_squared:.4e} -> {best_chi_squared:.4e} "
+                        f"({improvement:.2%} improvement)"
+                    )
             else:
                 # Refinement failed or regressed; keep the CMA-ES result.
                 if refinement_result["adoptable"]:
                     logger.warning(
                         f"[CMA-ES] Refinement did not improve chi2 "
-                        f"({cmaes_chi_squared:.4e} -> {_ref_chi2:.4e}); "
-                        f"keeping CMA-ES result."
+                        f"({cmaes_chi_squared:.4e} -> {_ref_chi2:.4e})"
+                        + (
+                            ""
+                            if self.config.loss == "linear"
+                            else f" or the {self.config.loss} cost "
+                            f"({_rank_cmaes:.4e} -> {_rank_ref:.4e})"
+                        )
+                        + "; keeping CMA-ES result."
                     )
                     diagnostics["refinement_rejected"] = True
                     diagnostics["refined_chi_squared"] = _ref_chi2
@@ -1287,6 +1510,7 @@ class CMAESWrapper:
                 best_params = cmaes_params
                 best_covariance = cmaes_covariance
                 best_chi_squared = cmaes_chi_squared
+                best_rank_cost = _search_rank_cost
                 nlsq_refined = False
                 diagnostics["refinement_message"] = refinement_result["mesg"]
         else:
@@ -1294,6 +1518,7 @@ class CMAESWrapper:
             best_params = cmaes_params
             best_covariance = cmaes_covariance
             best_chi_squared = cmaes_chi_squared
+            best_rank_cost = _search_rank_cost
             nlsq_refined = False
             logger.debug("[CMA-ES] Post-refinement disabled, using global search result")
 
@@ -1340,6 +1565,13 @@ class CMAESWrapper:
         else:
             message = f"CMA-ES did not converge (reason={convergence_reason})"
 
+        # The cost of the configured loss at the result, the unit every keep-better comparison
+        # ranks by (``chi_squared`` stays the plain sum of squares). Under ``linear`` it is
+        # ``chi_squared``; under a non-linear loss it is ``None`` only when no cost was computed.
+        # With a ranking callback it is the data-only cost the gates ranked this point by.
+        diagnostics["ranking_cost"] = (
+            best_chi_squared if self.config.loss == "linear" else best_rank_cost
+        )
         return CMAESResult(
             parameters=best_params,
             covariance=best_covariance,
@@ -1360,6 +1592,7 @@ def fit_with_cmaes(
     bounds: tuple[np.ndarray, np.ndarray],
     sigma: np.ndarray | None = None,
     config: CMAESWrapperConfig | None = None,
+    rank_residual_fn: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> CMAESResult:
     """Run CMA-ES optimization with default wrapper configuration.
 
@@ -1379,6 +1612,9 @@ def fit_with_cmaes(
         Data uncertainties (optional).
     config : CMAESWrapperConfig | None
         Configuration. Uses defaults if None.
+    rank_residual_fn : Callable | None
+        Data-only residual of a parameter vector, for the polish gate (see
+        :meth:`CMAESWrapper.fit`).
 
     Returns
     -------
@@ -1391,4 +1627,6 @@ def fit_with_cmaes(
     >>> print(f"Best params: {result.parameters}")
     """
     wrapper = CMAESWrapper(config)
-    return wrapper.fit(model_func, xdata, ydata, p0, bounds, sigma)
+    return wrapper.fit(
+        model_func, xdata, ydata, p0, bounds, sigma, rank_residual_fn=rank_residual_fn
+    )

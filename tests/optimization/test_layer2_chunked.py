@@ -23,6 +23,7 @@ from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
 from xpcsjax.optimization.nlsq.hierarchical import HierarchicalOptimizer
 from xpcsjax.optimization.nlsq.memory import NLSQStrategy, StrategyDecision
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
+from xpcsjax.optimization.nlsq.robust_loss import host_cost, robust_cost
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming as hs
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 
@@ -314,9 +315,14 @@ def test_a_public_fit_compiles_nothing_larger_than_a_chunk(monkeypatch):
     assert max(rows for _, _, rows in records) <= chunk  # nor several chunks, however packed
 
 
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
 @pytest.mark.parametrize("mode", ["relative", "absolute"])
-def test_wired_layer2_equals_the_full_data_formula(monkeypatch, mode):
-    """Spec test 1 on the real model: layers 3 and 5 on, uneven sigma, a moved weight table."""
+def test_wired_layer2_equals_the_full_data_formula(monkeypatch, mode, loss):
+    """Spec test 1 on the real model: layers 3 and 5 on, uneven sigma, a moved weight table.
+
+    ``linear``: the weighted sum of squares, its Hessian covariance. A robust loss: the cost
+    ``sum(rho(w * r**2))`` and a penalty on that cost; the covariance is then not the Hessian's.
+    """
     anti_degeneracy = {
         "per_angle_mode": "individual",
         "hierarchical": _HIERARCHICAL,
@@ -368,7 +374,10 @@ def test_wired_layer2_equals_the_full_data_formula(monkeypatch, mode):
 
         def full(p):
             r = hs._sigma_weighted_residuals(y - seen["model"](x, *p), sig)
-            total = layers.shear_weighter.apply_weights_to_loss(r, x[:, 0], weights=weights)
+            if loss == "linear":
+                total = layers.shear_weighter.apply_weights_to_loss(r, x[:, 0], weights=weights)
+            else:
+                total = robust_cost(r * jnp.sqrt(weights[x[:, 0]]), loss)
             penalty = layers.adaptive_regularizer.compute_regularization_jax(
                 p, total / len(y), len(y)
             )
@@ -410,13 +419,14 @@ def test_wired_layer2_equals_the_full_data_formula(monkeypatch, mode):
     monkeypatch.setattr(wrapper_module, "fit_with_stratified_hybrid_streaming", strategy)
     monkeypatch.setattr(HierarchicalOptimizer, "fit", fit)
     monkeypatch.setattr(hs, "hessian_covariance", covariance)
-    observed._fit(monkeypatch, "full", sigma, n_tile=1)
+    observed._fit(monkeypatch, "full", sigma, n_tile=1, loss=loss)
 
     assert not np.allclose(tables[-1], tables[0])  # the callback moved the weights
-    assert seen["hessian"]
+    assert seen.get("hessian", False) is (loss == "linear")
 
 
-def test_layer2_objective_equals_the_stratified_sum_of_squares(monkeypatch):
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_layer2_objective_equals_the_stratified_cost(monkeypatch, loss):
     captured = {}
     real_fit = HierarchicalOptimizer.fit
     real_make = wrapper_stratified_route.create_stratified_residual_function
@@ -434,8 +444,9 @@ def test_layer2_objective_equals_the_stratified_sum_of_squares(monkeypatch):
 
     monkeypatch.setattr(HierarchicalOptimizer, "fit", fit)
     monkeypatch.setattr(wrapper_stratified_route, "create_stratified_residual_function", make)
-    observed._fit(monkeypatch, "layer2", observed._masked_sigma(), n_tile=1)
+    observed._fit(monkeypatch, "layer2", observed._masked_sigma(), n_tile=1, loss=loss)
 
-    for params, loss in captured["loss"]:
-        ssr = float(np.sum(np.asarray(captured["residuals"](params)) ** 2))
-        np.testing.assert_allclose(loss, ssr, rtol=1e-12)
+    for params, value in captured["loss"]:
+        residual = np.asarray(captured["residuals"](params))
+        cost = float(np.sum(residual**2)) if loss == "linear" else host_cost(residual, loss)
+        np.testing.assert_allclose(value, cost, rtol=1e-12)

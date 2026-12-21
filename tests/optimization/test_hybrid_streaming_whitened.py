@@ -249,9 +249,77 @@ def test_covariance_is_unknown_when_it_cannot_be_certified(case, reason):
     assert why == reason
 
 
+@pytest.mark.parametrize("loss", ["soft_l1", "huber", "cauchy", "arctan"])
+def test_covariance_is_unknown_when_a_finite_residual_overflows_the_robust_scaling(loss):
+    # r = 1e155 is finite and has a finite robust cost, but r**2 overflows inside robust_scale
+    # (0 * inf = nan in the curvature): the matrix must be reported unknown, not "computed".
+    x, y = _noisy(40)
+    y = y.copy()
+    y[3] = 1e155
+    p = np.array([0.3, 0.8, 0.2])
+    got, why = hw.data_covariance(_model, x, y, p, n_params_effective=5, chunk_size=13, loss=loss)
+    assert got.shape == (3, 3) and np.all(np.isnan(got))
+    assert why == "non-finite Jacobian or cost"
+
+
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_covariance_is_unknown_when_the_inverse_squares_to_overflow(loss):
+    # One parameter, two unit residuals, Jacobian entries 1e-160: the factor is full rank and
+    # its inverse (7e159) is finite, but the inverse squared is not.
+    x, y = np.zeros((2, 3)), np.ones(2)
+
+    def tiny_slope(rows, a):
+        return a * 1e-160 * jnp.ones(rows.shape[0])
+
+    got, why = hw.data_covariance(
+        tiny_slope, x, y, np.array([0.0]), n_params_effective=0, chunk_size=2, loss=loss
+    )
+    assert got.shape == (1, 1) and np.all(np.isnan(got))
+    assert why == "non-finite covariance"
+
+
 def test_chunked_gradient_matches_half_the_cost():
     model, x, y = _weighted()
     p = np.array([0.1, 1.0, 0.3])
     half_cost = lambda q: 0.5 * jnp.sum(_full_residual(model, x, y)(q) ** 2)  # noqa: E731
     got = hw.half_cost_gradient(model, x, y, chunk_size=13)(p)
     np.testing.assert_allclose(got, np.asarray(jax.grad(half_cost)(jnp.asarray(p))), rtol=1e-12)
+
+
+def _offset_model(x_batch, contrast, offset):
+    """Whitened ``offset + contrast * x`` at sigma = 0.1."""
+    return 10.0 * (offset + contrast * jnp.atleast_2d(x_batch)[:, 0])
+
+
+def _outlier_rows():
+    x = np.column_stack([[0, 0, 0, 1, 1, 1], np.zeros(6), np.zeros(6)]).astype(np.int32)
+    y = 10.0 * np.array([1.0, 1.0, 2.0, 1.2, 1.2, 2.2])
+    return x, y
+
+
+def test_robust_start_keeps_the_pair_that_costs_less_in_the_loss():
+    """One outlier per group: the least-squares offset (4/3) costs more under Huber than the
+    start's (1.0), so the start is kept; the plain sum of squares still takes the refit."""
+    x, y = _outlier_rows()
+    p0 = np.array([0.2, 1.0])
+    cost = lambda p: hw.weighted_cost(_offset_model, x, y, p, chunk_size=4, loss="huber")  # noqa: E731
+    start, used = hw.averaged_scaling_start(
+        _offset_model, x, y, p0, None, chunk_size=4, loss="huber"
+    )
+    refit, _ = hw.averaged_scaling_start(_offset_model, x, y, p0, None, chunk_size=4)
+    assert cost(refit) > cost(p0)  # the premise: the least-squares pair is the costlier one
+    assert not used
+    np.testing.assert_array_equal(start, p0)
+    linear_start, linear_used = hw.averaged_scaling_start(
+        _offset_model, x, y, p0, None, chunk_size=4, loss="linear"
+    )
+    assert linear_used
+    np.testing.assert_array_equal(linear_start, refit)
+
+
+def test_robust_start_takes_the_refit_when_it_costs_less():
+    x, y = _data()
+    p0 = np.array([0.1, 1.0, 0.2])
+    start, used = hw.averaged_scaling_start(_model, x, y, p0, None, chunk_size=7, loss="huber")
+    assert used
+    np.testing.assert_allclose(start, [0.3, 0.8, 0.2], atol=1e-10)

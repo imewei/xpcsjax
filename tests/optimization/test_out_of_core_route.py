@@ -132,3 +132,38 @@ def test_wrapper_has_a_single_out_of_core_call_site():
         "a different (unpinned) path, reintroducing the initial-vs-recheck "
         "divergence this module's extraction fixed"
     )
+
+
+@pytest.mark.parametrize(("loss_name", "denominator"), [("soft_l1", 500 - 9), ("linear", 1000 - 9)])
+def test_static_out_of_core_reduced_chi2_counts_the_rows_the_solve_used(
+    loss_name: str, denominator: int
+) -> None:
+    """1000 input rows, 500 observed (the rest masked), nine parameters, SSR 130: a robust fit's
+    denominator is the accumulator's observed-row count, as its covariance uses. ``linear`` keeps
+    its count (every input row)."""
+
+    def fit(*, initial_params, **kwargs):
+        popt, pcov, info = _canned_ooc(initial_params=initial_params, **kwargs)
+        return popt, pcov, {**info, "n_params_effective": 9, "n_observed": 500}
+
+    popt = np.zeros(9)
+    result = run_out_of_core_route(
+        stratified_data=None,
+        data=object(),
+        per_angle_scaling=False,
+        physical_param_names=[f"p{i}" for i in range(9)],
+        initial_params=popt,
+        bounds=None,
+        logger=_NullLogger(),
+        config=_FakeConfig({}),
+        analysis_mode=AnalysisMode.STATIC_ANISOTROPIC,
+        n_points=1000,
+        n_phi=1,
+        resolved_physical=None,
+        start_time=0.0,
+        strategy_reason="forced",
+        recovery_tag="out_of_core_delegation",
+        fit_ooc=fit,
+        loss_name=loss_name,
+    )
+    assert result.reduced_chi_squared == pytest.approx(130.0 / denominator)

@@ -214,8 +214,10 @@ def test_streaming_executor_not_available_raises(monkeypatch: pytest.MonkeyPatch
 
 def test_streaming_executor_success(monkeypatch: pytest.MonkeyPatch) -> None:
     _enable_streaming(monkeypatch, _FakeOpt)
+    # ``linear``: this test pins the executor's call contract; a robust loss recomputes the
+    # covariance by tracing the residual, which this numpy stub cannot do (see test_unified_loss_stage2).
     res = ex.StreamingExecutor({"chunk_size": 5000}).execute(
-        _resid, np.zeros(2), np.zeros(2), np.array([1.0, 2.0]), None, "soft_l1", 1.0, _logger()
+        _resid, np.zeros(2), np.zeros(2), np.array([1.0, 2.0]), None, "linear", 1.0, _logger()
     )
     assert res.convergence_status == "converged"
     assert res.info["strategy"] == "hybrid_streaming"
@@ -228,7 +230,8 @@ def test_streaming_executor_calls_real_fit_api(monkeypatch: pytest.MonkeyPatch) 
     xdata = np.zeros(2)
     ydata = np.array([3.0, 4.0])
     p0 = np.array([1.0, 2.0])
-    ex.StreamingExecutor().execute(_resid, xdata, ydata, p0, None, "soft_l1", 1.0, _logger())
+    # ``linear``: the unwrapped model is what is pinned here; the robust wrapper has its own test.
+    ex.StreamingExecutor().execute(_resid, xdata, ydata, p0, None, "linear", 1.0, _logger())
     call = _FakeOpt.last_call
     # data_source is a (row ids, ydata) tuple, not the residual fn: the optimizer hands the model
     # chunks of the ids, and the model gathers those rows of xdata/ydata itself.
@@ -254,7 +257,7 @@ def test_streaming_executor_missing_pcov_is_nan_placeholder(
 
     _enable_streaming(monkeypatch, _NoPcov)
     res = ex.StreamingExecutor().execute(
-        _resid, np.zeros(2), np.zeros(2), np.array([1.0, 2.0]), None, "soft_l1", 1.0, _logger()
+        _resid, np.zeros(2), np.zeros(2), np.array([1.0, 2.0]), None, "linear", 1.0, _logger()
     )
     # Missing covariance -> unknown: NaN + flag, never an identity.
     assert np.all(np.isnan(res.pcov)) and res.pcov.shape == (2, 2)

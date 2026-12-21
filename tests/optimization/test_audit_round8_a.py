@@ -84,10 +84,12 @@ def test_null_string_fields_take_defaults():
         "cmaes_preset",
         "cmaes_restart_strategy",
         "cmaes_refinement_workflow",
-        "cmaes_refinement_loss",
     ):
         assert getattr(got, name) is not None, name
         assert getattr(got, name) == getattr(want, name), name
+    # A null refinement_loss means "follow loss": the unset value is None, same as absent.
+    assert got.cmaes_refinement_loss is None
+    assert want.cmaes_refinement_loss is None
 
 
 # --- index 9: recovery.max_attempts bounds the recovery loop ------------------------------

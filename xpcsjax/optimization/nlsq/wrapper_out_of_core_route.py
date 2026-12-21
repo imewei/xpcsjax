@@ -16,6 +16,7 @@ This module is the single owner of that route now; both call sites in
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,7 @@ from xpcsjax.optimization.nlsq.results import (
     quality_flag_from_reduced_chi2,
     sigma_basis_of,
 )
+from xpcsjax.optimization.nlsq.robust_loss import stamp_accumulated_cost
 from xpcsjax.optimization.nlsq.strategies.out_of_core import (
     fit_with_out_of_core_accumulation,
 )
@@ -65,6 +67,8 @@ def run_out_of_core_route(
     recovery_tag: str,
     fast_mode_override: bool = False,
     fit_ooc: Callable[..., tuple[np.ndarray, np.ndarray, dict]] = fit_with_out_of_core_accumulation,
+    loss_name: str = "linear",
+    rank_loss: str | None = None,
 ) -> OptimizationResult:
     """Run the out-of-core accumulator and assemble its ``OptimizationResult``.
 
@@ -72,6 +76,10 @@ def run_out_of_core_route(
     already had in hand -- see the module docstring for why this now lives in
     one place. ``n_phi`` is accepted from both call sites and not used: the
     degrees of freedom come from the strategy's ``n_params_effective``.
+
+    ``loss_name`` is the configured robust loss the accumulator minimizes (both call sites
+    pass it; ``"linear"`` is plain least squares). ``rank_loss`` is the wrapper's ranking loss
+    (``None`` unless a ranking caller asked): the result then carries the accumulated cost.
     """
     import time
 
@@ -108,14 +116,32 @@ def run_out_of_core_route(
         anti_degeneracy_config=ad_cfg,
         resolved_physical=resolved_physical,
         analysis_mode=analysis_mode,
+        loss=loss_name,
     )
 
     execution_time = time.time() - start_time
 
+    # A robust fit that observed no row has a zero cost and sum of squares by construction: it is
+    # no fit, and never a finite ranking score. (``linear`` is unchanged: no stamp, and the
+    # strategy already reports it failed.)
+    no_observations = loss_name != "linear" and info.get("n_observed") == 0
+    if no_observations:
+        info = {
+            **info,
+            "convergence_status": "failed",
+            "failure_reason": "no observations: every row is masked",
+            "cost": math.inf,
+        }
+
     # The strategy's count (fixed parameters removed) is the one its covariance used.
     dof = info.get("n_params_effective", len(popt))
-    # laminar_flow counts the rows that carry a residual, as the covariance does.
-    n_observed = info.get("n_observed") if analysis_mode == AnalysisMode.LAMINAR_FLOW else None
+    # laminar_flow, and any robust fit, count the rows that carry a residual, as the covariance does
+    # (``linear`` static keeps the input row count).
+    n_observed = (
+        info.get("n_observed")
+        if analysis_mode == AnalysisMode.LAMINAR_FLOW or loss_name != "linear"
+        else None
+    )
     no_observed_dof = n_observed is not None and n_observed <= dof
     quality_flag: QualityFlag
     if no_observed_dof:
@@ -135,7 +161,7 @@ def run_out_of_core_route(
     # placeholder (NaN) covariance.
     uncertainties = zero_fixed_uncertainties(uncertainties, resolved_physical)
 
-    return OptimizationResult(
+    result = OptimizationResult(
         parameters=popt,
         uncertainties=uncertainties,
         covariance=pcov,
@@ -160,5 +186,14 @@ def run_out_of_core_route(
         nlsq_diagnostics={
             **_laminar_anti_degeneracy_block(None),
             "covariance_is_placeholder": bool(is_placeholder),
+            # Why a robust fit is not converged (a non-finite cost or sum of squares), if it is not.
+            **({"failure_reason": info["failure_reason"]} if "failure_reason" in info else {}),
         },
     )
+    # The accumulator minimized the loss (linear: nothing to rank), so the cost it accumulated at
+    # the returned point is the fit's data-only cost; the full unstrided refresh produced it.
+    if rank_loss is not None and "cost" in info:
+        stamp_accumulated_cost(
+            result, info["cost"], info["chi_squared"], rank_loss, loss_aware=True
+        )
+    return result

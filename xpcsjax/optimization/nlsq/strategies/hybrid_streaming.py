@@ -9,6 +9,7 @@ This module provides:
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from typing import Any, cast
@@ -46,6 +47,12 @@ from xpcsjax.optimization.nlsq.parameter_utils import (
 from xpcsjax.optimization.nlsq.parameter_utils import (
     compute_quantile_per_angle_scaling as _compute_quantile_per_angle_scaling,
 )
+from xpcsjax.optimization.nlsq.robust_loss import (
+    robust_cost,
+    robust_streaming_model,
+    streaming_fit_failure,
+    with_row_ids,
+)
 from xpcsjax.optimization.nlsq.shear_weighting import (
     ShearSensitivityWeighting,
 )
@@ -63,6 +70,34 @@ from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+
+def _install_warmup_shear_weights(optimizer: Any, warmup_model: Callable[..., Any]) -> None:
+    """Make ``optimizer`` warm up on ``warmup_model``, the loss-transformed weighted residual.
+
+    nlsq builds its warm-up loss from the model every phase shares; here only that loss gets
+    ``warmup_model`` (``rho(w * r**2)``), so the Gauss-Newton phase keeps the unweighted one.
+    The ``NormalizedModelWrapper`` / ``build_warmup_loss`` pair is what
+    ``AdaptiveHybridStreamingOptimizer._create_warmup_loss_fn`` builds, with weights off.
+    shortcut: mirrors that private method (nlsq>=0.8.2), upgrade if nlsq exposes a warm-up model.
+    """
+    from nlsq.precision.parameter_normalizer import NormalizedModelWrapper
+    from nlsq.streaming.phases.warmup import build_warmup_loss
+
+    def create_warmup_loss_fn() -> Callable[..., Any]:
+        cfg = optimizer.config
+        scales, offsets = optimizer.normalizer.scales, optimizer.normalizer.offsets
+        return build_warmup_loss(
+            NormalizedModelWrapper(model_fn=warmup_model, normalizer=optimizer.normalizer),
+            denormalize=lambda p: p * scales + offsets,
+            var_reg_enabled=cfg.enable_group_variance_regularization,
+            var_lambda=cfg.group_variance_lambda,
+            var_indices=cfg.group_variance_indices,
+            weights=None,
+        )
+
+    optimizer._create_warmup_loss_fn = create_warmup_loss_fn
+
+
 # Try importing AdaptiveHybridStreamingOptimizer
 try:
     from nlsq import AdaptiveHybridStreamingOptimizer, HybridStreamingConfig
@@ -74,25 +109,7 @@ except ImportError:
     HybridStreamingConfig = None
 
 
-def _sigma_weighted_residuals(residuals: Any, sigma: Any | None) -> Any:
-    """Per-point residuals divided by sigma, EXCLUDING invalid points.
-
-    Mirrors the safe_sigma/valid_sigma EPS-guard convention used in
-    strategies/residual_jit.py EXACTLY: points with sigma <= EPS are excluded
-    from the loss entirely (residual set to zero for that point, matching
-    residual_jit.py's `jnp.where(valid_sigma, (obs-theory)/safe_sigma, 0.0)`)
-    rather than falling back to the raw unweighted residual, which would be a
-    materially different (and uncited) aggregation behavior. When sigma is
-    None, this is the identity (residuals unchanged) -- both call sites below
-    then reduce to their pre-existing unweighted form.
-    """
-    if sigma is None:
-        return residuals
-    EPS = 1e-10
-    sigma_jax = jnp.asarray(sigma)
-    valid_sigma = sigma_jax > EPS
-    safe_sigma = jnp.where(valid_sigma, sigma_jax, 1.0)
-    return jnp.where(valid_sigma, residuals / safe_sigma, 0.0)
+_sigma_weighted_residuals = whitened.sigma_weighted_residuals  # layer 2: data term and covariance
 
 
 def fit_with_hybrid_streaming_optimizer(
@@ -104,8 +121,20 @@ def fit_with_hybrid_streaming_optimizer(
     logger: Any,
     nlsq_config: Any = None,
     fast_mode: bool = False,
+    loss: str = "linear",
+    sigma: np.ndarray | None = None,
+    residual_is_prediction: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets.
+
+    A non-linear ``loss`` is applied by wrapping the model (``robust_streaming_model``): the
+    solve minimizes ``sum(rho(r**2))`` and the covariance is the one nlsq reports for that loss,
+    computed from the raw residual (``whitened.data_covariance``). ``linear`` is unchanged.
+
+    ``residual_is_prediction`` says ``residual_fn`` is a model ``f(x, *p) -> y`` rather than the
+    residual this function otherwise reads it as (it has no effect on a ``jax_residual`` callable);
+    with it the residual is ``(y - f) / sigma`` (``sigma`` ``None``: unweighted). Callers pass it
+    only under a robust loss: ``linear`` keeps reading the callable as a residual.
 
     This method uses NLSQ's four-phase hybrid optimizer to fix three key issues:
     1. Shear-term weak gradients (scale imbalance) - via parameter normalization
@@ -220,6 +249,34 @@ def fit_with_hybrid_streaming_optimizer(
     # The optimizer hands ``func`` one chunk of the streamed ``x`` at a time, so the
     # stream carries integer row ids and each call gathers its own rows (same
     # pattern as ``StreamingExecutor`` in executors.py).
+    if (
+        loss != "linear"
+        and residual_is_prediction
+        and sigma is not None
+        and not hasattr(residual_fn, "jax_residual")
+    ):
+        # A +inf-sigma row has a zero residual (it is not an observation) but would still feed the
+        # backend's ``var(y)`` start normalization: compact target, source and sigma by one mask.
+        observed = np.isfinite(sigma)
+        if not observed.any():
+            # Every residual is zero for every parameter vector: a zero SSR would read as a perfect
+            # fit. Report the failure instead of solving.
+            _reason = "no observations: every row has a non-finite sigma"
+            logger.warning("%s; not reporting convergence.", _reason)
+            _start = np.asarray(initial_params, dtype=np.float64)
+            return (
+                _start,
+                np.full((_start.size, _start.size), np.nan),
+                {
+                    "success": False,
+                    "failure_reason": _reason,
+                    "message": _reason,
+                    "covariance_is_placeholder": True,
+                    "hybrid_streaming_diagnostics": {},
+                },
+            )
+        if not observed.all():
+            xdata, ydata, sigma = xdata[observed], ydata[observed], sigma[observed]
     x_full = jnp.asarray(xdata)
     y_full = jnp.asarray(ydata)
     row_ids = np.arange(int(np.shape(ydata)[0]), dtype=np.float64)
@@ -235,9 +292,19 @@ def fit_with_hybrid_streaming_optimizer(
     else:
         # Standard residual function
 
+        sigma_full = None if sigma is None else jnp.asarray(sigma, dtype=y_full.dtype)
+
         def model_fn(ids: Any, *params: float) -> Any:
             rows = jnp.asarray(ids).astype(jnp.result_type(int))
-            return y_full[rows] - residual_fn(x_full[rows], *params)
+            if not residual_is_prediction:
+                return y_full[rows] - residual_fn(x_full[rows], *params)
+            prediction = residual_fn(x_full[rows], *params)
+            if sigma_full is None:
+                return prediction
+            return y_full[rows] - (y_full[rows] - prediction) / sigma_full[rows]
+
+    # The solver sees the transformed model; the covariance below uses the raw one.
+    solve_fn = robust_streaming_model(model_fn, y_full, loss)
 
     # T029/T030: progressive-recovery retry. On failure, retry up to
     # ``max_retries`` times with a more conservative config (increased
@@ -279,7 +346,7 @@ def fit_with_hybrid_streaming_optimizer(
         try:
             result = optimizer.fit(
                 data_source=(row_ids, ydata),
-                func=model_fn,
+                func=solve_fn,
                 p0=initial_params,
                 bounds=bounds,
                 sigma=None,  # TODO: Add sigma support if needed
@@ -324,10 +391,54 @@ def fit_with_hybrid_streaming_optimizer(
             ) from e
 
         # Extract results
+        _kept_start = False
+        if loss != "linear" and np.all(np.isfinite(np.asarray(result["x"], dtype=np.float64))):
+            # The backend's success flag does not see the configured loss: a vector costing more
+            # than the start is replaced by the start (a non-finite one keeps its own reason).
+            result = dict(result)
+            _kept_start = whitened.keep_start_if_costlier(
+                result,
+                initial_params,
+                bounds,
+                lambda q: whitened.weighted_cost(
+                    model_fn,
+                    row_ids,
+                    np.asarray(ydata, dtype=np.float64),
+                    q,
+                    chunk_size=int(config.chunk_size),
+                    loss=loss,
+                ),
+            )
         popt = np.asarray(result["x"])
         _raw = result.get("pcov")
+        if loss != "linear":
+            # nlsq's pcov belongs to the transformed model's Jacobian: recompute it from the raw
+            # residual (the covariance nlsq reports for this loss); NaN + flag when unknown.
+            _raw, _ = whitened.data_covariance(
+                model_fn,
+                row_ids,
+                np.asarray(ydata, dtype=np.float64),
+                popt,
+                n_params_effective=len(popt),
+                chunk_size=int(config.chunk_size),
+                loss=loss,
+            )
         pcov, perr, _ph = finalize_covariance(
             None if _raw is None else np.asarray(_raw, dtype=np.float64), len(popt)
+        )
+        # A bounded loss keeps the cost finite where the sum of squares overflows; nlsq's own
+        # success flag says nothing about that.
+        _failure = (
+            None
+            if loss == "linear"
+            else streaming_fit_failure(
+                model_fn,
+                row_ids,
+                np.asarray(ydata, dtype=np.float64),
+                popt,
+                chunk_size=int(config.chunk_size),
+                loss=loss,
+            )
         )
 
         # Build info dict with phase diagnostics
@@ -337,11 +448,19 @@ def fit_with_hybrid_streaming_optimizer(
             "hybrid_streaming_diagnostics": result.get("streaming_diagnostics", {}),
             "perr": perr,
             "covariance_is_placeholder": bool(_ph),
-            "sigma_sq": result.get("streaming_diagnostics", {})
+            # the solver's final cost describes the discarded iterate when the start was kept
+            "sigma_sq": None
+            if _kept_start
+            else result.get("streaming_diagnostics", {})
             .get("gauss_newton_diagnostics", {})
             .get("final_cost"),
             "phase_timings": result.get("streaming_diagnostics", {}).get("phase_timings", {}),
         }
+        if _kept_start:
+            _failure = _failure or result["failure_reason"]
+        if _failure is not None:
+            info["success"] = False
+            info["failure_reason"] = _failure
         if attempt > 0:
             info["recovery_attempt"] = attempt
 
@@ -512,8 +631,19 @@ def fit_with_stratified_hybrid_streaming(
     hybrid_config: dict | None = None,
     anti_degeneracy_config: dict | None = None,
     resolved_physical: ResolvedPhysicalParameters | None = None,
+    loss: str = "linear",
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fit using NLSQ AdaptiveHybridStreamingOptimizer for large datasets.
+
+    A non-linear ``loss`` makes the plain (non-layer-2) solve minimize ``sum(rho(r**2))`` on
+    the whitened residual: the solver's model is wrapped by ``robust_streaming_model``, which
+    finds each streamed row's target through a trailing row-id column (``with_row_ids``); the
+    start/end guard compares costs and the covariance is the one nlsq reports for the loss,
+    computed from the raw residual. nlsq's residual weighting stays warm-up only. The layer-2
+    branch minimizes ``sum(rho(w * r**2))`` (``w`` the shear weight, ``r`` the sigma-weighted
+    residual), its penalty sees that cost, and its covariance is the reweighted Gauss-Newton one
+    over the observed rows (all NaN with ``covariance_is_placeholder`` when unusable). ``linear``
+    is unchanged.
 
     This method implements the 4-phase hybrid optimization from NLSQ:
     - Phase 0: Parameter normalization setup (bounds-based)
@@ -860,7 +990,23 @@ def fit_with_stratified_hybrid_streaming(
         )
     # The reduced solve replaces layer 2, which carried sigma; the solver takes none, so divide
     # data and model by it here, as the whitened route does.
-    _whiten_held = _head_free_mask is not None and not whitened_route
+    use_hierarchical = (
+        hierarchical_optimizer is not None
+        and anti_degeneracy_components.get("hierarchical_optimizer") is not None
+        and ad_config.get("enable", True)
+        and _head_free_mask is None
+    )
+    # A robust plain solve (individual mode, no layer 2) has the same problem: NLSQ refuses sigma,
+    # and ``linear`` keeps handing it over (the caller then falls back, as before).
+    _whiten_plain = (
+        loss != "linear"
+        and not use_hierarchical
+        and (
+            getattr(stratified_data, "sigma", None) is not None
+            or getattr(stratified_data, "sigma_rows", None) is not None
+        )
+    )
+    _whiten_held = (_head_free_mask is not None or _whiten_plain) and not whitened_route
     # ===================================================================== #
     if enable_group_variance_regularization and group_variance_indices_raw is None:
         if is_laminar_flow and per_angle_scaling and n_phi > 3:
@@ -936,7 +1082,11 @@ def fit_with_stratified_hybrid_streaming(
     # Prepare residual weighting for NLSQ optimizer (Layer 5 of Anti-Degeneracy)
     # Homodyne computes shear-sensitivity weights and passes them to NLSQ
     # as generic residual weights - NLSQ doesn't need to know about XPCS physics
-    enable_residual_weighting = shear_weighter is not None
+    # A non-linear loss takes the weights inside the residual in warm-up (``rho(w * r**2)``, layer
+    # 2's objective): nlsq would multiply the already transformed residual's square (``w *
+    # rho(r**2)``). The later phases stay unweighted, as before. ``linear`` keeps nlsq's weighting.
+    _warmup_fold = loss != "linear" and shear_weighter is not None and not use_hierarchical
+    enable_residual_weighting = shear_weighter is not None and not _warmup_fold
     residual_weights_list = None
     if enable_residual_weighting:
         # Compute shear-sensitivity weights in xpcsjax, pass to NLSQ as generic weights
@@ -1288,12 +1438,6 @@ def fit_with_stratified_hybrid_streaming(
     # Anti-Degeneracy Defense System - EXECUTION INTEGRATION
     # =====================================================================
     # Transform parameters and execute appropriate optimization path
-    use_hierarchical = (
-        hierarchical_optimizer is not None
-        and anti_degeneracy_components.get("hierarchical_optimizer") is not None
-        and ad_config.get("enable", True)
-        and _head_free_mask is None
-    )
     # Track params for fitting
     fit_initial_params, fit_bounds = forward_transform_per_angle_params(
         initial_params=initial_params,
@@ -1442,6 +1586,9 @@ def fit_with_stratified_hybrid_streaming(
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
     used_least_squares_start = False
     start_cost = end_cost = float("nan")
+    solve_applied_loss = False  # set where the plain solve below ran with the loss applied
+    no_observed_rows = False  # set where layer 2 finds every row masked
+    n_static_observed: int | None = None  # a robust static layer-2 fit's observed-row count
     covariance_unknown_reason: str | None = None
     if whitened_route:
         active_model_fn = whitened.whiten_model(active_model_fn, inv_sigma)
@@ -1455,6 +1602,7 @@ def fit_with_stratified_hybrid_streaming(
                 fit_initial_params,
                 fit_bounds,
                 chunk_size=chunk_size,
+                loss=loss,
             )
             start_source = (
                 "weighted least-squares pair" if used_least_squares_start else "fallback values"
@@ -1464,7 +1612,7 @@ def fit_with_stratified_hybrid_streaming(
                 f"offset={fit_initial_params[1]:.6f})"
             )
         start_cost = whitened.weighted_cost(
-            active_model_fn, x_data, y_data, fit_initial_params, chunk_size=chunk_size
+            active_model_fn, x_data, y_data, fit_initial_params, chunk_size=chunk_size, loss=loss
         )
 
     # Run hybrid optimization
@@ -1489,6 +1637,8 @@ def fit_with_stratified_hybrid_streaming(
         # iteration by ``shear_weight_update_callback``) rebinds that array,
         # so the phi0 feedback loop would be silently frozen at iteration 0.
         _shear_enabled = shear_weighter_local is not None
+        # A disabled weighter leaves the data unweighted (apply_weights_to_loss's own rule).
+        _shear_active = shear_weighter_local is not None and shear_weighter_local.config.enable
 
         def _current_shear_weights() -> Any:
             return (
@@ -1497,6 +1647,9 @@ def fit_with_stratified_hybrid_streaming(
 
         def _data_term(params: Any, rows: tuple[Any, ...], shear_w: Any) -> Any:
             """Sum over ``rows`` of the layer-5-weighted, sigma-weighted squared residuals.
+
+            A non-linear ``loss`` replaces each squared term by ``rho(w * r**2)`` (the cost); the
+            CV penalty then sees the accumulated cost in place of the sum of squares.
 
             CRITICAL: Must use jnp (JAX) operations, NOT np (NumPy).
             Using np.mean breaks the JAX autodiff computation graph,
@@ -1514,6 +1667,11 @@ def fit_with_stratified_hybrid_streaming(
             residuals = _sigma_weighted_residuals(
                 y_rows - active_model_fn(x_rows, *params), sigma_chunk
             )
+            if loss != "linear":
+                # rho(w * r**2): the weight belongs to the residual, so it scales sqrt(w) * r.
+                if _shear_active:
+                    residuals = residuals * jnp.sqrt(shear_w[x_rows[:, 0].astype(jnp.int32)])
+                return robust_cost(residuals, loss)
             if _shear_enabled:
                 # Emphasizes angles parallel/antiparallel to the flow direction,
                 # evaluated on the TRACED weight table so phi0 updates reach the
@@ -1586,26 +1744,110 @@ def fit_with_stratified_hybrid_streaming(
             outer_iteration_callback=shear_weight_update_callback,
         )
 
+        l2_failure: str | None = None
+        l2_retained_objective: float | None = None
+        if loss != "linear":
+            # The block stages carry no descent guarantee across outer iterations (and the L5
+            # weights move between them). On the final weights, points with a non-finite full
+            # objective (penalty included) are ineligible; eligible ones compare by DATA cost only
+            # (the plan: the penalty shapes the solve, not this comparison). ``linear`` is as before.
+            _weights = _current_shear_weights()
+            data_objective = (
+                objective
+                if adaptive_regularizer is None
+                else ChunkedObjective(
+                    _data_term, (x_data, np.asarray(y_data), sigma), chunk_size=chunk_size
+                )
+            )
+
+            def _ssr_term(params: Any, rows: tuple[Any, ...], _aux: Any) -> Any:
+                """Return the published sum of squares: sigma-weighted residuals (no L5 weights)."""
+                x_rows, y_rows, sigma_chunk = rows
+                return jnp.sum(
+                    _sigma_weighted_residuals(
+                        y_rows - active_model_fn(x_rows, *params), sigma_chunk
+                    )
+                    ** 2
+                )
+
+            ssr_objective = ChunkedObjective(
+                _ssr_term, (x_data, np.asarray(y_data), sigma), chunk_size=chunk_size
+            )
+            keep_iterate, l2_failure, l2_retained_objective = whitened.layer2_keep_iterate(
+                np.asarray(fit_initial_params, dtype=np.float64),
+                hier_result.x,
+                lambda q: float(objective.value_and_grad(q, _weights)[0]),
+                None
+                if data_objective is objective
+                else lambda q: float(data_objective.value_and_grad(q, _weights)[0]),
+                lambda q: float(ssr_objective.value_and_grad(q)[0]),
+            )
+            if not keep_iterate:
+                hier_result = dataclasses.replace(
+                    hier_result,
+                    x=np.asarray(fit_initial_params, dtype=np.float64).copy(),
+                    fun=float(objective.value_and_grad(fit_initial_params, _weights)[0]),
+                    success=False,
+                    message=l2_failure or "Layer 2 raised the cost; kept the start",
+                )
+            if l2_failure is not None:
+                logger.warning(f"{l2_failure}; not reporting convergence.")
+
         # Compute covariance from Hessian of loss function (BUG-15 fix)
         # Gauss-Newton approximation: H ≈ 2 * J^T J for least-squares loss
         # So pcov = s² * inv(J^T J) ≈ 2 * s² * inv(H)
         # laminar_flow counts the observed rows: the diagonal is already
-        # filtered out, and a masked sigma adds nothing to the loss.
+        # filtered out, and a masked sigma adds nothing to the loss. A robust loss does so in
+        # every mode (the objective masks the same rows); ``linear`` static keeps its row count.
+        counts_observed = is_laminar_flow or loss != "linear"
         n_hier_data = len(y_data)
-        if is_laminar_flow and sigma is not None:
+        if counts_observed and sigma is not None:
             n_hier_data = int(np.count_nonzero(observed_sigma_mask(sigma)))
         n_hier_params = len(hier_result.x)
-        no_observed_dof = is_laminar_flow and n_hier_data <= n_hier_params
+        no_observed_dof = counts_observed and n_hier_data <= n_hier_params
+        if counts_observed and not is_laminar_flow:
+            n_static_observed = n_hier_data  # published: the public chi-squared divides by it
+        # Every residual is zero: a zero cost is no fit (robust loss only; ``linear`` is as before).
+        no_observed_rows = loss != "linear" and n_hier_data == 0
         s2_hier = hier_result.fun / max(n_hier_data - n_hier_params, 1)
-        try:
-            # The FINAL L5 weights, evaluated chunk by chunk after the solve.
-            H = objective.hessian(hier_result.x, _current_shear_weights())
-        except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
-            logger.warning(f"Could not compute Hessian: {e}. Using a NaN placeholder.")
-            H = None
+        # A robust loss: the Hessian of rho is not the normal matrix nlsq reports, so the
+        # covariance is the reweighted Gauss-Newton one (below); ``linear`` keeps the Hessian.
+        reweighted_covariance = loss != "linear" and not no_observed_dof
+        H = None
+        if not reweighted_covariance:
+            try:
+                # The FINAL L5 weights, evaluated chunk by chunk after the solve.
+                H = objective.hessian(hier_result.x, _current_shear_weights())
+            except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
+                logger.warning(f"Could not compute Hessian: {e}. Using a NaN placeholder.")
 
         covariance_is_placeholder = False
-        if no_observed_dof:
+        if reweighted_covariance:
+            # The FINAL L5 weights again; the observed count (not the rows) is the dof.
+            # A failed factorization keeps the completed fit (as the Hessian branch does).
+            try:
+                pcov_hier, hier_unknown_reason = whitened.data_covariance(
+                    active_model_fn,
+                    x_data,
+                    np.asarray(y_data),
+                    np.asarray(hier_result.x, dtype=np.float64),
+                    n_params_effective=n_hier_params,
+                    chunk_size=chunk_size,
+                    loss=loss,
+                    sigma=sigma,
+                    shear_weights=_current_shear_weights() if _shear_active else None,
+                    n_observations=n_hier_data,
+                )
+            except (ValueError, RuntimeError, MemoryError, np.linalg.LinAlgError) as e:
+                pcov_hier = np.full((n_hier_params, n_hier_params), np.nan)
+                hier_unknown_reason = f"factorization failed: {e}"
+            covariance_is_placeholder = hier_unknown_reason is not None
+            if covariance_is_placeholder:
+                logger.error(
+                    f"Reweighted covariance in hierarchical path is unknown ({hier_unknown_reason}); "
+                    "covariance is a NaN placeholder — reported uncertainties are NOT meaningful."
+                )
+        elif no_observed_dof:
             logger.error(
                 f"No observed degrees of freedom ({n_hier_data} observed rows, "
                 f"{n_hier_params} parameters); covariance is a NaN placeholder."
@@ -1652,6 +1894,12 @@ def fit_with_stratified_hybrid_streaming(
             "message": hier_result.message,
             "function_evaluations": hier_result.n_outer_iterations * 150,  # Estimate
             "covariance_is_placeholder": covariance_is_placeholder,
+            **({"failure_reason": l2_failure} if l2_failure is not None else {}),
+            **(
+                {"retained_objective": l2_retained_objective}
+                if l2_retained_objective is not None
+                else {}
+            ),
             "streaming_diagnostics": {
                 "phase_iterations": {
                     "phase1": 0,
@@ -1665,6 +1913,7 @@ def fit_with_stratified_hybrid_streaming(
                 "covariance_is_placeholder": covariance_is_placeholder,
             },
         }
+        solve_applied_loss = loss != "linear"  # the layer-2 data term is rho(w * r**2)
         logger.info(f"  Hierarchical result: success={hier_result.success}")
         logger.info(f"  Outer iterations: {hier_result.n_outer_iterations}")
         logger.info(f"  Final loss: {hier_result.fun:.6e}")
@@ -1675,14 +1924,34 @@ def fit_with_stratified_hybrid_streaming(
             assert gradient_monitor is not None
             callback_kwargs["callback"] = build_gradient_collapse_callback(
                 gradient_monitor,
-                whitened.half_cost_gradient(active_model_fn, x_data, y_data, chunk_size=chunk_size),
+                whitened.half_cost_gradient(
+                    active_model_fn, x_data, y_data, chunk_size=chunk_size, loss=loss
+                ),
             )
         # Standard hybrid streaming optimization path. sigma is None on the
         # whitened route; other routes pass it, NLSQ refuses it and the caller
         # falls back.
+        # A robust loss: the solver's model is wrapped (target = the data, residual = g(r)); the
+        # raw ``active_model_fn`` stays what the guard, the start and the covariance evaluate.
+        solve_x, solve_fn = x_data, active_model_fn
+        if loss != "linear":
+            solve_x = with_row_ids(x_data)
+            solve_fn = robust_streaming_model(active_model_fn, y_data, loss)
+            solve_applied_loss = True
+            if _warmup_fold:
+                assert shear_weighter is not None  # guarded by _warmup_fold
+                _install_warmup_shear_weights(
+                    optimizer,
+                    robust_streaming_model(
+                        active_model_fn,
+                        y_data,
+                        loss,
+                        group_weights=shear_weighter.get_weights(),
+                    ),
+                )
         result = optimizer.fit(
-            data_source=(x_data, y_data),
-            func=active_model_fn,
+            data_source=(solve_x, y_data),
+            func=solve_fn,
             p0=fit_initial_params,
             bounds=fit_bounds,
             sigma=sigma,
@@ -1724,7 +1993,7 @@ def fit_with_stratified_hybrid_streaming(
         raw = np.asarray(result["x"], dtype=np.float64)
         result["x"] = raw if fit_bounds is None else np.clip(raw, *fit_bounds)
         end_cost = whitened.weighted_cost(
-            active_model_fn, x_data, y_data, result["x"], chunk_size=chunk_size
+            active_model_fn, x_data, y_data, result["x"], chunk_size=chunk_size, loss=loss
         )
         # The unprojected vector: projection turns an infinity into a bound.
         whitened.check_streaming_result(raw, start_cost, end_cost)
@@ -1742,9 +2011,19 @@ def fit_with_stratified_hybrid_streaming(
             result["x"],
             n_params_effective=n_params_effective,
             chunk_size=chunk_size,
+            loss=loss,
         )
 
     elif _whiten_held:
+        if loss != "linear":
+            whitened.keep_start_if_costlier(
+                result,
+                fit_initial_params,
+                fit_bounds,
+                lambda q: whitened.weighted_cost(
+                    active_model_fn, x_data, y_data, q, chunk_size=chunk_size, loss=loss
+                ),
+            )
         # The solve was whitened here; NLSQ's covariance counts the reduced width, so recompute
         # it with the count the wrapper uses for reduced chi-squared.
         result["pcov"], covariance_unknown_reason = whitened.data_covariance(
@@ -1758,6 +2037,27 @@ def fit_with_stratified_hybrid_streaming(
                 else len(result["x"])
             ),
             chunk_size=chunk_size,
+            loss=loss,
+        )
+
+    elif solve_applied_loss and not use_hierarchical:
+        # Neither whitened nor held: the solver's pcov belongs to the transformed model.
+        whitened.keep_start_if_costlier(
+            result,
+            fit_initial_params,
+            fit_bounds,
+            lambda q: whitened.weighted_cost(
+                active_model_fn, x_data, y_data, q, chunk_size=chunk_size, loss=loss
+            ),
+        )
+        result["pcov"], covariance_unknown_reason = whitened.data_covariance(
+            active_model_fn,
+            x_data,
+            y_data,
+            np.asarray(result["x"], dtype=np.float64),
+            n_params_effective=len(result["x"]),
+            chunk_size=chunk_size,
+            loss=loss,
         )
 
     # Extract results
@@ -1944,6 +2244,27 @@ def fit_with_stratified_hybrid_streaming(
         "n_held_scaling": _n_held_expanded,  # held scaling slots are not parameters in the DOF
         "held_scaling_slots": None if _dense_hold is None else _dense_hold[0],
     }
+    info["solve_applied_loss"] = solve_applied_loss
+    if loss != "linear" and result.get("failure_reason"):
+        # The keep-the-start guard's reason, for the wrapper to publish beside ``success``.
+        info["failure_reason"] = result["failure_reason"]
+        info["convergence_reason"] = result.get("convergence_reason")
+    if loss != "linear" and "retained_objective" in result:
+        # The full objective (penalty included) where the fit ended: ranking's eligibility check.
+        info["retained_objective"] = result["retained_objective"]
+    if (
+        n_static_observed is None
+        and not use_hierarchical
+        and not is_laminar_flow
+        and loss != "linear"
+    ):
+        # The plain robust solve's rows: after the diagonal filter and any sigma mask.
+        n_static_observed = len(y_data)
+    if n_static_observed is not None:
+        info["n_observed"] = n_static_observed
+    if no_observed_rows:
+        info["success"] = False
+        info["failure_reason"] = "no observations: every row is masked"
     if whitened_route:
         info["whitened"] = True
         info["n_params_effective"] = n_params_effective

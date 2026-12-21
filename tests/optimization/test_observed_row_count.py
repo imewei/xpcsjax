@@ -173,10 +173,11 @@ def test_reduced_chi2_and_covariance_use_the_observed_rows(monkeypatch, route):
 
         monkeypatch.setattr(whitened, "data_covariance", spy)
     else:
-        # With H = 2 I the hierarchical covariance is s^2 on the diagonal.
+        # With H = 2 I the hierarchical covariance is s^2 on the diagonal (``linear``: the
+        # Hessian covariance; a robust loss has the reweighted one, counted in the next test).
         monkeypatch.setattr(hs.jax, "hessian", lambda f: lambda p: 2.0 * hs.jnp.eye(p.size))
 
-    result = _fit(monkeypatch, route, sigma, n_tile)
+    result = _fit(monkeypatch, route, sigma, n_tile, loss="linear" if route == "layer2" else None)
 
     assert result.reduced_chi_squared * (n_observed - _N_PARAMS) == pytest.approx(
         result.chi_squared, rel=1e-12
@@ -187,6 +188,26 @@ def test_reduced_chi2_and_covariance_use_the_observed_rows(monkeypatch, route):
         )
     else:
         assert counts == [n_observed]
+
+
+def test_layer2_reweighted_covariance_counts_the_observed_rows(monkeypatch):
+    sigma, n_tile = _masked_sigma(), 3
+    n_observed = _observed_rows(sigma, n_tile)
+    seen = []
+    original = whitened.data_covariance
+
+    def spy(model_fn, x, y, params, **kwargs):
+        seen.append((kwargs["n_observations"], kwargs["n_params_effective"], len(y)))
+        return original(model_fn, x, y, params, **kwargs)
+
+    monkeypatch.setattr(whitened, "data_covariance", spy)
+    result = _fit(monkeypatch, "layer2", sigma, n_tile)  # the default loss, soft_l1
+
+    assert seen == [(n_observed, _N_PARAMS, seen[0][2])]
+    assert seen[0][2] > n_observed  # the masked rows are in the arrays, not in the count
+    assert result.reduced_chi_squared * (n_observed - _N_PARAMS) == pytest.approx(
+        result.chi_squared, rel=1e-12
+    )
 
 
 @pytest.mark.parametrize("route", list(_ROUTES))

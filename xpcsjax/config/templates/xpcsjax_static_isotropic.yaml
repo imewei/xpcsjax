@@ -254,8 +254,6 @@ optimization:
       refinement_gtol: 1.0e-10
       # Evaluation limit of the polish.
       refinement_max_nfev: 500
-      # Loss of the polish: linear | soft_l1 | huber | cauchy | arctan.
-      refinement_loss: "linear"
 
     # Local fits from many starting points (CMA-ES takes precedence).
     multi_start:

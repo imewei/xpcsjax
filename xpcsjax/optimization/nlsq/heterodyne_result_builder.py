@@ -401,6 +401,10 @@ def build_result_from_nlsq(
             val = nlsq_result.get(key)
             if val is not None:
                 merged_meta[key] = val
+        if nlsq_result.get("failure_reason"):
+            # A driver-set structured reason (the keep-the-start guard's), with its label.
+            merged_meta["failure_reason"] = nlsq_result["failure_reason"]
+            merged_meta["convergence_reason"] = nlsq_result.get("convergence_reason")
 
         logger.debug("Normalized StreamingOptimizer dict result")
 
@@ -857,6 +861,8 @@ def build_hybrid_streaming_result(
         "hybrid_streaming_diagnostics",
         {k: info[k] for k in ("nit", "success") if k in info},
     )
+    if "failure_reason" in info:
+        diagnostics["failure_reason"] = info["failure_reason"]
 
     # ------------------------------------------------------------------
     # SSR + noise-normalized reduced chi^2
@@ -887,7 +893,10 @@ def build_hybrid_streaming_result(
     # (already dense). Falls back to len(popt) for non-resolved/unknown tokens.
     _resolved_mode = ad_block.get("per_angle_mode")
     _n_params_for_dof = n
-    if _resolved_mode in ("constant", "averaged", "individual"):
+    if "n_params_effective" in info:
+        # The driver counted the constrained model's parameters once (held slots already out).
+        _n_params_for_dof = int(info["n_params_effective"])
+    elif _resolved_mode in ("constant", "averaged", "individual"):
         from xpcsjax.optimization.nlsq.per_angle_mode import effective_constrained_dof
 
         try:
@@ -907,7 +916,8 @@ def build_hybrid_streaming_result(
             _eff = effective_constrained_dof(_resolved_mode, n_phi=n_phi, n_physical=_n_physics)
             if _eff is not None:
                 _n_params_for_dof = int(_eff)
-    _n_params_for_dof -= int(info.get("n_held_scaling", 0))  # held slots are not parameters
+    if "n_params_effective" not in info:
+        _n_params_for_dof -= int(info.get("n_held_scaling", 0))  # held slots are not parameters
     n_dof = max(1, n_data - _n_params_for_dof)
     # Noise-normalized reduced chi^2 (targets ~1.0 for a good fit), mirroring the
     # in-memory averaged joint paths (heterodyne_core: noise_normalized_
@@ -919,10 +929,13 @@ def build_hybrid_streaming_result(
     # Falls back to plain MSE when the noise estimate is absent/degenerate,
     # matching ``noise_normalized_reduced_chi2``.
     sigma2_noise = float(info.get("sigma2_noise", 0.0))
-    # Masked down to no data dof (``n_data_rows`` counts the masked rows too):
-    # the statistic is undefined, not 0 and not SSR / 1.
+    # No data dof left (masked down: ``n_data_rows`` counts the masked rows too; or, with the
+    # driver's parameter count, at most as many observations as parameters): the statistic is
+    # undefined, not 0 and not SSR / 1.
     _n_rows = info.get("n_data_rows")
-    if _n_rows is not None and int(_n_rows) != n_data and n_data <= _n_params_for_dof:
+    _masked = _n_rows is not None and int(_n_rows) != n_data
+    _no_data_dof = n_data <= _n_params_for_dof and (_masked or "n_params_effective" in info)
+    if _no_data_dof:
         reduced_chi2 = float("nan")
     elif ssr <= 0:
         reduced_chi2 = 0.0
@@ -964,7 +977,11 @@ def build_hybrid_streaming_result(
     # fit must not advertise "good". A genuinely failed solve is forced to "poor";
     # a max_iter solve is graded on its actual reduced chi^2 (it produced a fit).
     if convergence_status in ("converged", "max_iter"):
-        quality_flag = classify_quality_flag(reduced_chi2=reduced_chi2)
+        quality_flag = (
+            "unknown"
+            if _no_data_dof and "n_params_effective" in info
+            else classify_quality_flag(reduced_chi2=reduced_chi2)
+        )
     else:
         quality_flag = "poor"
 

@@ -35,6 +35,10 @@ from xpcsjax.optimization.nlsq.chunked_gls import (  # noqa: E402
     flag_chunked_gls,
 )
 from xpcsjax.optimization.nlsq.recovery import capture_dropped_chunks  # noqa: E402
+from xpcsjax.optimization.nlsq.robust_loss import (  # noqa: E402
+    robust_streaming_model,
+    streaming_fit_failure,
+)
 
 # Try importing AdaptiveHybridStreamingOptimizer (available in recent NLSQ)
 # The old StreamingOptimizer was removed in a recent NLSQ release
@@ -442,10 +446,13 @@ class StreamingExecutor(OptimizationExecutor):
                 rows = jnp.asarray(ids).astype(jnp.result_type(int))
                 return y_full[rows] - residual_fn(x_full[rows], *params)
 
+        # A robust loss: the solver minimizes sum(rho(r**2)) through the wrapped model; the
+        # covariance below is recomputed from the raw model (nlsq's belongs to the wrapped one).
+        solve_fn = robust_streaming_model(model_fn, y_full, loss_name)
         try:
             result = optimizer.fit(
                 data_source=(row_ids, ydata),
-                func=model_fn,
+                func=solve_fn,
                 p0=initial_params,
                 bounds=bounds,
                 sigma=None,
@@ -458,7 +465,49 @@ class StreamingExecutor(OptimizationExecutor):
                 "streaming_diagnostics": result.get("streaming_diagnostics", {}),
             }
 
+            if loss_name != "linear":
+                from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_whitened import (
+                    data_covariance,
+                    keep_start_if_costlier,
+                    weighted_cost,
+                )
+
+                # The backend's success flag does not see the configured loss: a result costing
+                # more than the start is replaced by the start before the covariance is read.
+                result = dict(result)
+                # (a non-finite vector keeps its own failure reason, from the check below)
+                if np.all(np.isfinite(np.asarray(result["x"], dtype=np.float64))):
+                    keep_start_if_costlier(
+                        result,
+                        initial_params,
+                        bounds,
+                        lambda q: weighted_cost(
+                            model_fn,
+                            row_ids,
+                            np.asarray(ydata, dtype=np.float64),
+                            q,
+                            chunk_size=int(self.checkpoint_config.get("chunk_size", 10000)),
+                            loss=loss_name,
+                        ),
+                    )
+                info["success"] = result.get("success", False)
+                if result.get("failure_reason"):
+                    info["failure_reason"] = result["failure_reason"]
+
             popt = np.asarray(result["x"])
+            if loss_name != "linear":
+                robust_pcov, unknown = data_covariance(
+                    model_fn,
+                    row_ids,
+                    np.asarray(ydata, dtype=np.float64),
+                    popt,
+                    n_params_effective=len(popt),
+                    chunk_size=int(self.checkpoint_config.get("chunk_size", 10000)),
+                    loss=loss_name,
+                )
+                result = {**result, "pcov": robust_pcov}
+                if unknown is not None:
+                    info["covariance_is_placeholder"] = True
             if "pcov" not in result:
                 # Missing covariance is UNKNOWN: all-NaN + placeholder flag.
                 _module_logger.warning(
@@ -470,12 +519,36 @@ class StreamingExecutor(OptimizationExecutor):
             else:
                 pcov = np.asarray(result["pcov"])
 
+            # A bounded loss keeps the cost finite where the sum of squares overflows.
+            failure = (
+                None
+                if loss_name == "linear"
+                else streaming_fit_failure(
+                    model_fn,
+                    row_ids,
+                    np.asarray(ydata, dtype=np.float64),
+                    popt,
+                    chunk_size=int(self.checkpoint_config.get("chunk_size", 10000)),
+                    loss=loss_name,
+                )
+            )
+            failure = failure or info.get("failure_reason")  # incl. the keep-the-start guard's
+            if failure is not None:
+                info["success"] = False
+                info["failure_reason"] = failure
+
             return ExecutionResult(
                 popt=popt,
                 pcov=np.asarray(pcov),
                 info=info,
                 recovery_actions=[],
-                convergence_status="converged" if info["success"] else "partial",
+                convergence_status=(
+                    "failed"
+                    if failure is not None
+                    else "converged"
+                    if info["success"]
+                    else "partial"
+                ),
             )
 
         except (ValueError, RuntimeError, TypeError, OSError, MemoryError) as e:

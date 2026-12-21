@@ -1452,8 +1452,10 @@ def test_wrapper_lm_with_a_robust_loss_warns_and_uses_trf(monkeypatch, caplog, t
     assert sum("'lm'" in r.getMessage() and "'trf'" in r.getMessage() for r in caplog.records) == 1
 
 
-@pytest.mark.parametrize("loss", ["soft_l1", "linear"])
-def test_streaming_tier_warns_that_it_ignores_a_robust_loss(monkeypatch, caplog, loss):
+@pytest.mark.parametrize("loss", ["linear"])
+def test_streaming_tier_does_not_warn_about_the_loss(monkeypatch, caplog, loss):
+    # The tier used to warn that it ignored a robust loss; it minimizes it now (the robust path
+    # is exercised in test_unified_loss_stage2). This keeps the linear call untouched.
     from xpcsjax.optimization.nlsq import heterodyne_adapter as ad
 
     class _Streaming:
@@ -1470,10 +1472,7 @@ def test_streaming_tier_warns_that_it_ignores_a_robust_loss(monkeypatch, caplog,
         )
     assert out == "streamed"
     warned = [r.getMessage() for r in caplog.records if "STREAMING" in r.getMessage()]
-    if loss == "linear":
-        assert warned == []
-    else:
-        assert len(warned) == 1 and repr(loss) in warned[0]
+    assert warned == []
 
 
 def test_wrapper_lm_with_the_linear_loss_is_unchanged(monkeypatch, caplog):
@@ -1588,13 +1587,11 @@ def test_the_best_complete_candidate_wins_whichever_tier_produced_it(monkeypatch
 
 
 @pytest.mark.parametrize(
-    ("loss", "kept", "tier"), [("soft_l1", _POOR, "standard"), ("linear", _BEST, "streaming")]
+    ("loss", "kept", "tier"), [("soft_l1", _BEST, "streaming"), ("linear", _BEST, "streaming")]
 )
-def test_a_scored_poor_fit_outranks_a_streaming_one_under_a_robust_loss(
-    monkeypatch, loss, kept, tier
-):
-    # The STREAMING tier minimizes plain least squares: its fit is unscored and ranks below every
-    # scored fit (the lower robust cost of _BEST does not count). ``linear`` keeps chi^2 order.
+def test_a_streaming_fit_ranks_by_the_loss_like_any_other_tier(monkeypatch, loss, kept, tier):
+    # The STREAMING tier minimizes the configured loss now (Task 10), so its fit is scored and
+    # the lower data-only cost of _BEST wins under a robust loss as well as under ``linear``.
     script = [("STREAMING", [_BEST]), ("STANDARD", [_POOR])]
     result = _scripted(monkeypatch, script, loss, poor=True)
     assert _free(result) == pytest.approx(kept) and result.metadata["strategy"] == tier
@@ -1606,12 +1603,12 @@ def _native(free, fun):
     return {"x": np.array(free), "pcov": np.eye(2), "fun": fun, "cost": 0.5 * float(fun @ fun)}
 
 
-def test_streaming_retries_rank_among_themselves_by_reduced_chi_squared(monkeypatch):
-    # Unscored (STREAMING) fits order by reduced chi^2, not by robust cost: _BEST has the lower
-    # data-only cost (0) but the larger chi^2 here, so the earlier _POOR attempt is kept.
+def test_streaming_retries_rank_among_themselves_by_the_data_only_cost(monkeypatch):
+    # STREAMING fits are scored now (Task 10): _BEST has the lower data-only cost (0) although the
+    # solver's own residual for it is larger, so the later _BEST attempt is kept, not the first.
     script = [("STREAMING", [_native(_POOR, [0.1, 0.1]), _native(_BEST, [10.0, 10.0])])]
     result = _scripted(monkeypatch, script, "soft_l1", max_retries=2, poor=True)
-    assert _free(result) == pytest.approx(_POOR) and result.metadata["strategy"] == "streaming"
+    assert _free(result) == pytest.approx(_BEST) and result.metadata["strategy"] == "streaming"
 
 
 def test_without_a_data_only_residual_the_penalty_rows_decide_the_ranking(monkeypatch):
