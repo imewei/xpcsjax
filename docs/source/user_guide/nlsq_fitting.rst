@@ -135,6 +135,30 @@ warn-and-skip.)
        - {name: alpha,    min: -1.0,   max: 1.0}
        - {name: D_offset, min: -1.0e+3, max: 1.0e+3}
 
+Loss function
+-------------
+
+``optimization.nlsq.loss`` (``linear``, ``soft_l1``, ``huber``, ``cauchy`` or
+``arctan``; the templates ship ``soft_l1``) is minimized on every route: the
+in-memory, stratified least-squares, sequential per-angle, hybrid-streaming,
+out-of-core and CMA-ES routes, and the ``two_component`` fallback tiers. Routes
+whose solver cannot take ``loss=`` from NLSQ minimize the equivalent
+transformed residual instead. ``loss: linear`` is plain least squares.
+
+* ``chi_squared`` and ``reduced_chi_squared`` are always the plain sum of
+  squares of the raw residual, whatever the loss. The out-of-core route's
+  ``info`` also carries ``cost`` and ``loss`` under a non-linear loss.
+* Under a non-linear loss, candidates are ranked by the cost under the
+  configured loss, not by ``chi_squared``: multistart starts, layer 2/3
+  candidates, fallback tiers and CMA-ES keep-better comparisons. A kept
+  candidate can therefore have a higher ``chi_squared`` than the one it beat. A
+  candidate whose cost is not finite is never kept.
+* An unknown loss name is rejected when the fit starts, before any solve.
+* On ``two_component`` fits ``lm`` is changed to ``trf`` under a non-linear
+  loss, because NLSQ's ``lm`` supports only ``linear``.
+* ``cmaes.refinement_loss`` is unset by default, so the CMA-ES polish follows
+  ``loss``. An explicit value applies to the polish only.
+
 Convergence criteria
 --------------------
 

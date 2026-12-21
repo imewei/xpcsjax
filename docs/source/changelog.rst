@@ -8,7 +8,30 @@ current release line.
 Unreleased
 ----------
 
-*Nothing yet.*
+* **Behaviour change:** the configured ``optimization.nlsq.loss`` (the templates
+  ship ``soft_l1``) is now minimized on every route, not only on single-angle
+  fits. Under a non-linear loss (``soft_l1``, ``huber``, ``cauchy``, ``arctan``)
+  fitted values and uncertainties change, first of all for multi-angle fits of
+  1M points and up. ``loss: linear`` keeps the previous fits. See
+  :doc:`/user_guide/nlsq_fitting`.
+* ``chi_squared`` and ``reduced_chi_squared`` stay the plain sum of squares.
+  Candidates and keep-better gates (multistart, layer 2/3, fallback tiers,
+  CMA-ES) rank by the cost under the configured loss, so a kept candidate can
+  have a higher ``chi_squared`` than the one it beat.
+* An unknown loss name is rejected when a fit starts. ``cmaes.refinement_loss``
+  is unset by default, so the CMA-ES polish follows ``loss``; an unknown value
+  raises when the configuration is parsed.
+* The out-of-core ``fast_chi2_mode`` (opt-in) now accepts a step on the
+  full-data cost, so the returned point never costs more than the start. It is
+  slower than before.
+* Fixed: the APS-U reader mislabelled (q, phi) when the dynamic partition is
+  sparse. It now uses ``xpcs/qmap/dynamic_index_mapping``, and the NPZ cache
+  version is 2.2, so older caches are rebuilt. Not checked against a real APS-U
+  file.
+* Fixed: a chunked laminar CMA-ES search (``cmaes.data_chunk_size`` below the
+  number of rows) failed under every loss.
+* Fixed: ``two_component`` fits with a fixed or tied physics parameter produced
+  no fitted surface, plots or fit-quality metrics.
 
 v0.1.9 — shear-factor fix, stricter inputs, large-data fit fixes, far-lag noise diagnostic
 ------------------------------------------------------------------------------------------

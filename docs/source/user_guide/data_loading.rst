@@ -132,7 +132,13 @@ practice at synchrotron beamlines:
 
 * **APS old format.** Per-angle datasets are indexed by phi group.
 * **APS-U new format.** Datasets are stored under the standardized
-  NeXus-flavoured layout produced by current APS-U beamlines.
+  NeXus-flavoured layout produced by current APS-U beamlines. The loader
+  maps each dynamic bin to its (q, phi) cell through
+  ``xpcs/qmap/dynamic_index_mapping`` and raises on an unusable mapping. A
+  file without that dataset is read with dense indexing and a warning when it
+  has fewer dynamic bins than grid cells, since a sparse file without the
+  mapping is still mislabelled. The NPZ cache is rebuilt from the HDF5 when its
+  version (now 2.2) differs.
 
 For homodyne datasets the canonical correlation array is stored under
 the dataset path documented by the originating beamline. The loader

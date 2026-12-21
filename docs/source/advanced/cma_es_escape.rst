@@ -140,6 +140,13 @@ recovers the covariance — and hence the uncertainties — which the
 CMA-ES search itself does not produce. The result reports
 ``nlsq_refined`` and ``method_used`` in its ``diagnostics``.
 
+The search and the refinement minimize the configured ``loss``
+(:doc:`/user_guide/nlsq_fitting`). The refinement follows ``loss`` unless
+``cmaes.refinement_loss`` names another one, which applies to the refinement
+only. Keep-better comparisons rank by the cost under that loss, which
+``diagnostics["ranking_cost"]`` holds; under ``loss: linear`` it is the sum of
+squares.
+
 What the fit returns
 --------------------
 
@@ -149,8 +156,9 @@ What the fit returns
   step converged; if it was not adopted, the global search's verdict applies.
   A joint ``two_component`` fit that keeps the search's values also needs the
   global search to have converged.
-* In ``laminar_flow`` and static fits, a search whose result has a higher
-  chi-squared than its starting values is discarded: the starting values are
+* In ``laminar_flow`` and static fits, a search whose result costs more than
+  its starting values (cost under the configured loss; the chi-squared under
+  ``loss: linear``) is discarded: the starting values are
   returned, ``"failed"`` with ``quality_flag`` ``"poor"`` and no covariance,
   and a warning is logged.
 
