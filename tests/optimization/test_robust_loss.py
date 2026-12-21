@@ -209,6 +209,7 @@ def test_robust_scale_linear_returns_the_inputs_and_plain_ssr():
     assert float(cost) == 14.0
 
 
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")  # overflow is the input
 @pytest.mark.parametrize("extreme", [1e100, 1e154, 1.3e154, -1e154])
 @pytest.mark.parametrize("loss", LOSSES)
 def test_one_extreme_row_leaves_the_ordinary_rows_normal_equations(loss, extreme):

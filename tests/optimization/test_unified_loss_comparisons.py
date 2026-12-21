@@ -575,6 +575,7 @@ def test_stratified_ls_route_attaches_the_data_only_cost(monkeypatch) -> None:
     assert take_cost(plain) is None  # nothing is attached unless a ranking caller asks
 
 
+@pytest.mark.filterwarnings("ignore:Optimization may be oscillating:RuntimeWarning")  # nlsq diagnostic on a deliberately flat start
 def test_stratified_ls_multistart_winner_is_chosen_by_the_route_cost(monkeypatch) -> None:
     from xpcsjax.optimization.nlsq import core, wrapper_stratified_route
     from xpcsjax.optimization.nlsq.robust_loss import stamp_cost

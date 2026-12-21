@@ -600,6 +600,7 @@ def test_two_component_skipped_baseline_seed_whose_chi2_overflows_is_replaced(mo
     assert np.isfinite(result.chi_squared)
 
 
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")  # overflow is the input
 def test_two_component_stratified_arctan_overflow_is_neither_adopted_nor_converged(monkeypatch):
     from xpcsjax.optimization.nlsq import heterodyne_stratified_ls as hsl
 

@@ -864,6 +864,7 @@ def test_joint_escape_does_not_publish_the_carried_cost(monkeypatch: pytest.Monk
 # --- a bounded loss must not make a point with an overflowing sum of squares eligible ----------
 
 
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")  # overflow is the input
 def test_configured_cost_is_inf_when_the_sum_of_squares_overflows_under_a_bounded_loss() -> None:
     from xpcsjax.optimization.nlsq.cmaes_wrapper import _configured_cost
 

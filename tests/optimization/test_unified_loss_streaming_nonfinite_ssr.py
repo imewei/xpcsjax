@@ -18,6 +18,8 @@ from xpcsjax.optimization.nlsq.heterodyne_stratified_data import build_heterodyn
 from xpcsjax.optimization.nlsq.robust_loss import nonfinite_fit_reason
 from xpcsjax.optimization.nlsq.strategies import heterodyne_hybrid_streaming as streaming
 
+pytestmark = pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")  # 1e154 rows
+
 
 def test_nonfinite_fit_reason() -> None:
     assert nonfinite_fit_reason(1.0, 2.0) is None
