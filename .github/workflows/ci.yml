@@ -36,7 +36,16 @@ jobs:
         # against the uv.lock-pinned versions rather than any installed state.
         run: uv export --format requirements-txt --no-hashes --extra dev -o requirements-audit.txt
       - name: Dependency vulnerability scan
-        run: uv run pip-audit --requirement requirements-audit.txt --desc
+        # Temporary ignores (2026-12-21); remove each once it can be upgraded.
+        # CVE-2026-144963/-144966: docutils 0.22.4, Python 3.12 only, where
+        #   Sphinx 9.1 requires docutils<0.23 (fixed in 0.23.1).
+        # CVE-2026-137940: pillow ImageMath crash; no fixed release yet and
+        #   xpcsjax does not use ImageMath.
+        run: >-
+          uv run pip-audit --requirement requirements-audit.txt --desc
+          --ignore-vuln CVE-2026-144963
+          --ignore-vuln CVE-2026-144966
+          --ignore-vuln CVE-2026-137940
       - name: Lint
         run: uv run ruff check .
       - name: Type check
