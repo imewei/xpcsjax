@@ -5,8 +5,10 @@ The authoritative changelog lives in the top-level ``CHANGELOG.md`` of the
 repository. This page surfaces the major user-facing milestones for the
 current release line.
 
-Unreleased
-----------
+v0.1.10 — configured loss on every fit route, APS-U (q, phi) mapping fix
+------------------------------------------------------------------------
+
+*Released 2026-12-21.*
 
 * **Behaviour change:** the configured ``optimization.nlsq.loss`` (the templates
   ship ``soft_l1``) is now minimized on every route, not only on single-angle

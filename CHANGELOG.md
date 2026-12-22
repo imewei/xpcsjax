@@ -11,6 +11,8 @@ the rendered documentation.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-21
+
 ### Changed
 
 - **The configured `optimization.nlsq.loss` is now minimized on every Stage-1 route, not only
@@ -1720,7 +1722,8 @@ results, public API, and config formats are identical to 0.1.0.
 - GPU support. v0.1 sets `NLSQ_SKIP_GPU_CHECK=1` and runs CPU-only;
   GPU paths are planned for v0.2+.
 
-[Unreleased]: https://github.com/imewei/xpcsjax/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/imewei/xpcsjax/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/imewei/xpcsjax/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/imewei/xpcsjax/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/imewei/xpcsjax/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/imewei/xpcsjax/compare/v0.1.6...v0.1.7
