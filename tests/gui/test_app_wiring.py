@@ -1,5 +1,8 @@
 """pytest-qt tests for app wiring + worker cleanup."""
 
+import subprocess
+import sys
+
 import pytest
 
 pytest.importorskip("PySide6")
@@ -29,3 +32,40 @@ def test_close_triggers_shutdown(qtbot, monkeypatch):
     monkeypatch.setattr(queue, "shutdown", lambda: called.__setitem__("n", called["n"] + 1))
     window.closeEvent(QCloseEvent())
     assert called["n"] == 1
+
+
+def test_main_collects_garbage_on_the_gui_thread_only():
+    """Cycles are freed while the app runs, and never by a worker thread (Qt would crash)."""
+    code = """
+import os, threading
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from xpcsjax.gui import app
+
+gui, freed, real_exec = threading.get_ident(), [], QApplication.exec
+
+class Cycle:
+    def __init__(self):
+        self.me = self
+    def __del__(self):
+        freed.append(threading.get_ident())
+
+def fake_exec(*_):
+    def work():
+        for _ in range(20000):
+            Cycle()
+    worker = threading.Thread(target=work)
+    worker.start()
+    worker.join()
+    QTimer.singleShot(3000, QApplication.quit)
+    return real_exec()
+
+QApplication.exec = fake_exec
+app.main([])
+print(len(freed) > 0, set(freed) <= {gui}, flush=True)
+os._exit(0)
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert out.stdout.split() == ["True", "True"], out.stdout + out.stderr

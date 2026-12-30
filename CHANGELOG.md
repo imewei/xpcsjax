@@ -18,6 +18,9 @@ the rendered documentation.
   were replaced by a hard-coded 30, 20 and at most 5, so a truncated fit could be reported as
   converged. Absent or `null` stage limits now mean unlimited: a stage stops on its tolerance,
   or when the loss falls by less than 1e-9 (relative) over 20 iterations.
+- **The GUI could crash while showing a result.** Python's garbage collector ran on the background
+  thread that loads the result file and destroyed old plot items while Qt was still using them.
+  The GUI now collects garbage only on its main thread.
 
 ## [0.1.10] - 2026-12-21
 

@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from typing import cast
 
+    from pyqtgraph.util.garbage_collector import GarbageCollector
     from PySide6.QtWidgets import QApplication
 
     from xpcsjax.gui import theme
@@ -90,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     # (its stub is shared with QCoreApplication.instance()); this process only
     # ever constructs a QApplication, so the runtime type is always right.
     app = cast(QApplication, QApplication.instance() or QApplication([sys.argv[0], *qt_extra]))
+    # Python collects cycles on whichever thread allocates. A worker thread that frees old plot
+    # items while Qt walks their scene crashes the process, so collect from a GUI-thread timer.
+    _gc = GarbageCollector()  # keep the reference: it owns the timer
     # Apply the system-aware "instrument console" theme before any window is built
     # so every widget is born styled (no first-paint flash of unstyled defaults).
     palette = theme.apply_theme(app)
