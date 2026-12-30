@@ -66,10 +66,14 @@ class FitOverrides:
     multistart_n : int or None
         Number of random starts. ``None`` leaves the config key untouched.
     max_iterations : int or None
-        Maximum solver iterations. ``None`` leaves the config key untouched.
+        Maximum solver evaluations/iterations applied to
+        ``optimization.nlsq.max_iterations``, ``optimization.nlsq.max_nfev``
+        (read by ``two_component``), and ``optimization.max_iterations`` (read
+        by out-of-core). ``None`` leaves all three config keys untouched.
     tolerance : float or None
-        Convergence tolerance applied to ``ftol``, ``xtol``, and ``gtol``
-        simultaneously. ``None`` leaves all three config keys untouched.
+        Convergence tolerance applied to ``ftol``, ``xtol``, ``gtol``, and
+        ``tolerance`` (read by the sequential route) under
+        ``optimization.nlsq``. ``None`` leaves all four config keys untouched.
     verbose : bool
         When ``True`` (and ``quiet`` is ``False``), sets ``nlsq.verbose=2``.
     quiet : bool
@@ -117,8 +121,15 @@ def apply_overrides(config_manager: ConfigManager, overrides: FitOverrides) -> N
         logger.info("Override: multi_start.n_starts = %d", int(overrides.multistart_n))
 
     if overrides.max_iterations is not None:
-        _set_nested(cfg, (*_NLSQ_SECTION, "max_iterations"), int(overrides.max_iterations))
-        logger.info("Override: nlsq.max_iterations = %d", int(overrides.max_iterations))
+        max_iter = int(overrides.max_iterations)
+        _set_nested(cfg, (*_NLSQ_SECTION, "max_iterations"), max_iter)
+        # Heterodyne routes read nlsq.max_nfev; out-of-core reads optimization.max_iterations.
+        _set_nested(cfg, (*_NLSQ_SECTION, "max_nfev"), max_iter)
+        _set_nested(cfg, ("optimization", "max_iterations"), max_iter)
+        logger.info(
+            "Override: nlsq.max_iterations = nlsq.max_nfev = optimization.max_iterations = %d",
+            max_iter,
+        )
 
     if overrides.tolerance is not None:
         ftol = float(overrides.tolerance)
@@ -127,7 +138,9 @@ def apply_overrides(config_manager: ConfigManager, overrides: FitOverrides) -> N
         # Relax gtol too: on degenerate fits trf often stops on gtol before
         # ftol/xtol, so omitting it makes --tolerance a partial no-op there.
         _set_nested(cfg, (*_NLSQ_SECTION, "gtol"), ftol)
-        logger.info("Override: nlsq.ftol = nlsq.xtol = nlsq.gtol = %g", ftol)
+        # The sequential per-angle route reads nlsq.tolerance instead of ftol.
+        _set_nested(cfg, (*_NLSQ_SECTION, "tolerance"), ftol)
+        logger.info("Override: nlsq.ftol = nlsq.xtol = nlsq.gtol = nlsq.tolerance = %g", ftol)
 
     if overrides.verbose or overrides.quiet:
         # 0 = silent, 1 = default, 2 = chatty; quiet wins.

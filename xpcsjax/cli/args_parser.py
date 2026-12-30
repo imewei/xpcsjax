@@ -178,13 +178,16 @@ Exit codes:
         "--max-iterations",
         type=positive_int,
         default=None,
-        help="Maximum trust-region iterations (overrides config).",
+        help=(
+            "Maximum solver evaluations/iterations (overrides config; per-angle "
+            "max_nfev for two_component, outer passes for out-of-core)."
+        ),
     )
     nlsq_group.add_argument(
         "--tolerance",
         type=positive_float,
         default=None,
-        help="NLSQ convergence tolerance (overrides config).",
+        help="NLSQ convergence tolerance (overrides config ftol/xtol/gtol and tolerance).",
     )
 
     # ------------------------------------------------------------------

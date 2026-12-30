@@ -91,9 +91,12 @@ Key fit flags:
 ``--multistart`` / ``--no-multistart`` / ``--multistart-n N``
    Enable, disable, or size the Latin-hypercube multistart.
 ``--max-iterations`` / ``--tolerance``
-   Trust-region iteration cap and convergence tolerance. ``--max-iterations``
-   has no effect on ``two_component`` or out-of-core fits; ``--tolerance`` has
-   none on the sequential route.
+   Solver evaluation/iteration cap and convergence tolerance (overrides
+   config). ``--max-iterations`` sets ``optimization.nlsq.max_iterations`` on
+   homodyne routes, ``optimization.nlsq.max_nfev`` (per-angle evaluation cap)
+   on ``two_component`` fits, and ``optimization.max_iterations`` (outer
+   passes) on out-of-core fits. ``--tolerance`` sets ``ftol``, ``xtol``,
+   ``gtol``, and ``tolerance`` under ``optimization.nlsq``.
 ``--initial-*``
    Per-parameter initial-value overrides:
 
