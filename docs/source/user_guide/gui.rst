@@ -74,9 +74,9 @@ order, each with a keyboard shortcut and hover tooltip:
 
 **Load Config** (``Ctrl+L``)
    Add a config as a new *dataset* to the project (see below); the freshly
-   loaded dataset is auto-selected as Run's target only until the first run of
-   the session starts or a run is viewed (opening a project resets this). After
-   that, click the dataset to target it.
+   loaded dataset is auto-selected as Run's target unless a run is queued or
+   running, or a run result is being viewed in the sidebar (in which case,
+   click the dataset to target it).
 
 **Run** (``F5``) / **Cancel** (``Shift+F5``)
    Enqueue a fit for the active dataset, or cancel the selected run. Run and

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from xpcsjax.gui.controllers.fit_queue import FitQueueController
 from xpcsjax.gui.error_presenter import present_failure
-from xpcsjax.gui.project.model import DONE, Project
+from xpcsjax.gui.project.model import DONE, QUEUED, RUNNING, STARTING, Project
 from xpcsjax.gui.project.persist import load_project, save_project
 from xpcsjax.gui.result_loader import load_result_summary
 from xpcsjax.gui.theme import repolish
@@ -63,6 +63,10 @@ class MainWindow(QMainWindow):
         self._project = Project()
         self._queue = FitQueueController()
         self._active_run_id: str | None = None
+        # Runs currently queued, starting, or running (tracked separately from
+        # _active_run_id so _active_run_id stays attached for late logs/status
+        # updates after a run ends while add_dataset can retarget safely).
+        self._in_flight_runs: set[str] = set()
         # The run the user is deliberately viewing (set by a sidebar click). The
         # queue-driven finish refresh must not yank the central panel/inspector away
         # from it. ``None`` means "follow the active run" (the common single-run path).
@@ -360,7 +364,11 @@ class MainWindow(QMainWindow):
         self._result_presenter.show_error(message)
 
     def _on_run_status(self, run_id: str, status: str) -> None:
-        if status in ("starting", "running"):
+        if status in (QUEUED, STARTING, RUNNING):
+            self._in_flight_runs.add(run_id)
+        else:
+            self._in_flight_runs.discard(run_id)
+        if status in (STARTING, RUNNING):
             # Attach the monitor as soon as the run begins (a cold spawn streams
             # nothing until the worker is up).
             if self._active_run_id != run_id:
@@ -389,6 +397,7 @@ class MainWindow(QMainWindow):
             self.append_log(level, msg)
 
     def _on_run_failed(self, run_id: str, error_text: str) -> None:
+        self._in_flight_runs.discard(run_id)
         title, friendly, details = present_failure(error_text)
         if run_id == self._active_run_id:
             self._set_status_state("failed")
@@ -404,6 +413,7 @@ class MainWindow(QMainWindow):
     def _on_run_finished(
         self, run_id: str, result_path: str, summary: ResultSummary | None
     ) -> None:
+        self._in_flight_runs.discard(run_id)
         # _on_run_status already set the terminal status; here we attach the result.
         found = self._project.run_by_id(run_id)
         if found is not None:
@@ -547,6 +557,18 @@ class MainWindow(QMainWindow):
         self.set_status(f"created config: {written.name} (mode={mode})")
         return written
 
+    def _has_in_flight_run(self) -> bool:
+        """Return True while any run is queued, starting, or running."""
+        if self._in_flight_runs:
+            return True
+        if self._queue.active_count() > 0 or self._queue.pending_count() > 0:
+            return True
+        return any(
+            run.status in (QUEUED, STARTING, RUNNING)
+            for dataset in self._project.datasets
+            for run in dataset.runs
+        )
+
     def add_dataset(self, config_path: str) -> None:
         """Add a dataset to the project and refresh the sidebar.
 
@@ -561,10 +583,10 @@ class MainWindow(QMainWindow):
         dataset = self._project.add_dataset(config_path)
         self._sidebar.set_project(self._project)
         # Auto-select the freshly added dataset so a single-dataset Run works —
-        # but only when nothing is already active/viewed, so loading a second
-        # config while a run is in flight or on screen doesn't silently
-        # retarget what "Run" acts on out from under the user.
-        if self._active_run_id is None and self._viewing_run_id is None:
+        # unless a run is currently queued/running or the user is deliberately
+        # viewing a result, so loading another config doesn't silently retarget
+        # what "Run" acts on out from under the user.
+        if not self._has_in_flight_run() and self._viewing_run_id is None:
             self._active_dataset_id = dataset.dataset_id
         self._update_target_label()
         self.set_status(f"config: {Path(config_path).name}")
@@ -663,6 +685,7 @@ class MainWindow(QMainWindow):
         # touches disk.
         self._queue.cancel_all()
         self._active_run_id = None
+        self._in_flight_runs.clear()
         self._viewing_run_id = None
         self._result_presenter.invalidate_pending()  # a late bundle load must not repopulate
         self._comparison.show_runs([])
