@@ -228,9 +228,11 @@ class HomodyneModel:
         phi_angles : np.ndarray
             Scattering angles in degrees, shape ``(n_phi,)``.
         contrast : float, default=0.5
-            Speckle contrast (β in the literature).
+            Scalar speckle contrast (β in the literature), applied to every
+            angle. For per-angle values, call :meth:`compute_c2_single_angle`.
         offset : float, default=1.0
-            Baseline offset.
+            Scalar baseline offset, applied to every angle. For per-angle
+            values, call :meth:`compute_c2_single_angle`.
 
         Returns
         -------
@@ -238,6 +240,12 @@ class HomodyneModel:
             C2 correlation matrices, shape ``(n_phi, n_time, n_time)``, where
             ``n_time = end_frame - start_frame + 1``. Returned as a NumPy array
             (the JAX result is materialized on the host).
+
+        Raises
+        ------
+        ValueError
+            If ``contrast`` or ``offset`` is not a scalar (0-d array or scalar
+            number).
 
         See Also
         --------
@@ -252,6 +260,15 @@ class HomodyneModel:
         >>> c2.shape  # (5, 100, 100) for 5 angles, 100 time points
         (5, 100, 100)
         """
+        for name, value in (("contrast", contrast), ("offset", offset)):
+            shape = np.shape(value)
+            if shape:
+                raise ValueError(
+                    f"{name} must be a scalar, got shape {shape}. "
+                    "For per-angle contrast or offset, call compute_c2_single_angle "
+                    "once per angle."
+                )
+
         # Convert to JAX arrays
         params_jax = jnp.array(params)
         phi_angles_jax = jnp.array(phi_angles)
