@@ -145,7 +145,8 @@ Public methods
 ~~~~~~~~~~~~~~
 
 :meth:`xpcsjax.config.ConfigManager.load_config`
-    Reads ``config_file``, validates the result, and stores it on the
+    Reads ``config_file``, validates it, normalizes mode synonyms such as
+    ``heterodyne`` to ``two_component``, and stores the result on the
     ``config`` attribute. The constructor already calls it when there is no
     ``config_override``; calling it again rereads the file and discards an
     override or in-memory edits. Returns ``None`` — use ``get_config`` (or
@@ -220,10 +221,18 @@ Both modes accept a ``parameter_space.bounds`` block — the list format shown
 in every shipped template. Each entry names a single parameter and supplies
 an explicit ``[min, max]`` window (plus optional ``value`` and ``vary``
 overrides); a partial list overrides just those parameters and leaves the
-rest at their registry defaults. ``value`` and ``vary`` are read for
-``two_component`` only; in the homodyne modes set
-``initial_parameters.values``, and hold a parameter with
-``initial_parameters.fixed_parameters`` or equal bounds:
+rest at their registry defaults. In static and laminar flow modes, ``vary: false``
+sets both bounds to ``value`` or, if absent or null, to the corresponding
+entry in ``initial_parameters.values``. If both are missing or null, the
+hold raises ``ValueError``. The held value must lie within the bounds.
+Use boolean ``true`` or ``false`` or numeric ``1`` or ``0`` for ``vary``.
+Quoted strings such as ``"false"`` raise ``ValueError``.
+For multiple per-angle starting values,
+give a single ``value`` to hold across angles. With ``vary: true`` or no
+``vary`` key, a bounds ``value`` is ignored with a warning. Set starting
+values in ``initial_parameters.values`` instead.
+
+In ``two_component``, ``value`` can also set a starting value:
 
 .. code-block:: yaml
 
@@ -443,8 +452,8 @@ Validation behaviour
 --------------------
 
 :meth:`xpcsjax.config.ConfigManager.load_config` raises ``FileNotFoundError``
-for a missing file. A file that does not parse, or is not a mapping, logs an error
-and is replaced by a default ``static_anisotropic`` configuration, so check the log.
+for a missing file. An empty file, malformed YAML or JSON, or a document
+without a top-level mapping raises ``ValueError`` with the filename and reason.
 Other problems only warn (for example unknown top-level keys or an unknown
 ``analysis_mode``). Instrument settings,
 bounds and parameter names are checked when the data loader, model or fit uses

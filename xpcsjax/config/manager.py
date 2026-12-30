@@ -103,18 +103,17 @@ class ConfigManager:
     ----------
     config : dict
         The parsed, normalized configuration mapping. Guaranteed to be a dict
-        after construction (never ``None``) — a missing or non-mapping file
-        falls back to :meth:`_get_default_config`.
+        after successful construction.
     config_file : str
-        The path passed at construction (retained even when an override was
-        used).
+        The path passed at construction (retained even when an override was used).
 
     Raises
     ------
     FileNotFoundError
         From :meth:`__init__` via :meth:`load_config` when ``config_override``
-        is ``None`` and ``config_file`` does not exist. Other parse/IO errors
-        fall back to defaults rather than propagating.
+        is ``None`` and ``config_file`` does not exist.
+    ValueError
+        If the file cannot be parsed as a mapping.
 
     See Also
     --------
@@ -160,22 +159,17 @@ class ConfigManager:
             ``config_override`` is provided.
         config_override : dict, optional
             In-memory configuration mapping used instead of loading from file.
-            A shallow copy is stored as :attr:`config`.
+            A deep copy is stored as :attr:`config`.
 
         Raises
         ------
         FileNotFoundError
             When ``config_override`` is ``None`` and ``config_file`` does not
             exist (re-raised from :meth:`load_config`).
+        ValueError
+            If the file cannot be parsed as a mapping.
         """
         self.config_file = config_file
-        # M-1: config is non-optional — always a dict after __init__ (load_config
-        # and the override path both guarantee it, and load_config coerces any
-        # non-mapping load to defaults). The vestigial ``| None`` and the
-        # ``if self.config is None`` guards it forced are gone. Annotated
-        # ``dict[str, Any]`` (not the closed ``XpcsConfig`` TypedDict) because
-        # update_config assigns dynamic dot-notation keys; ``XpcsConfig`` in
-        # config/types.py documents the schema for typed consumers.
         self.config: dict[str, Any] = {}
 
         # Cache for ParameterManager to avoid repeated instantiation
@@ -193,19 +187,11 @@ class ConfigManager:
             # write a derived file_path back into the caller's dict.
             self.config = copy.deepcopy(config_override)
             logger.info("Configuration loaded from override data")
-        else:
-            self.load_config()
-
-        # Normalize schema for backward compatibility
-        self._normalize_schema()
-
-        # Validate config for config_override path (load_config() path validates
-        # inside load_config; override path skipped it, so validate here).
-        if config_override is not None:
-            import os
-
+            self._normalize_schema()
             if os.environ.get("XPCSJAX_VALIDATE_CONFIG", "true").lower() == "true":
                 self._validate_config()
+        else:
+            self.load_config()
 
     @property
     def analysis_mode(self) -> "AnalysisMode":
@@ -238,13 +224,13 @@ class ConfigManager:
         """Load and parse the YAML/JSON configuration file into :attr:`config`.
 
         Dispatches on the file extension (``.yaml`` / ``.yml`` → YAML,
-        ``.json`` → JSON, anything else → YAML-then-JSON best effort). On a
-        successful load the result is normalized to a mapping, and validation
-        runs unless ``XPCSJAX_VALIDATE_CONFIG=false``. Parse and IO failures
-        (other than a missing file) fall back to :meth:`_get_default_config`.
+        ``.json`` → JSON, anything else → YAML-then-JSON best effort). Reloading
+        applies the same schema normalization as construction.
 
         Raises
         ------
+        ValueError
+            If the file is empty, malformed or does not contain a mapping.
         FileNotFoundError
             If :attr:`config_file` does not exist. This is re-raised rather
             than silenced so a wrong path is reported instead of producing
@@ -252,22 +238,16 @@ class ConfigManager:
         ImportError
             If a ``.yaml`` / ``.yml`` file is requested but PyYAML is not
             installed.
-
-        Notes
-        -----
-        An empty/null file or a non-mapping document (scalar or list) is
-        treated as a load failure and replaced with the default config, which
-        is what keeps :attr:`config` a non-optional dict.
         """
-        # A reload replaces self.config; the cached manager belongs to the old one.
-        self._cached_param_manager = None
-        # Reset up front: the early-return load-failure paths below must not keep a
-        # stale validation error from a previous load.
-        self.config_validation_error = None
-        try:
-            if self.config_file is None:
-                raise ValueError("Configuration file path cannot be None")
+        if self.config_file is None:
+            logger.error("Configuration file path cannot be None")
+            self._cached_param_manager = None
+            self.config_validation_error = None
+            self.config = self._get_default_config()
+            self._normalize_schema()
+            return
 
+        try:
             config_path = Path(self.config_file)
             if not config_path.exists():
                 raise FileNotFoundError(
@@ -289,72 +269,41 @@ class ConfigManager:
             # Use 8KB buffering for improved I/O performance on large config files
             with open(config_path, buffering=8192, encoding="utf-8") as f:
                 if file_extension in [".yaml", ".yml"] and HAS_YAML and yaml_module:
-                    self.config = yaml_module.safe_load(f)
+                    parsed = yaml_module.safe_load(f)
                 elif file_extension == ".json":
-                    self.config = json.load(f)
+                    parsed = json.load(f)
                 elif HAS_YAML and yaml_module:
                     # Try YAML first for unknown extensions
                     content = f.read()
                     try:
-                        self.config = yaml_module.safe_load(content)
+                        parsed = yaml_module.safe_load(content)
                     except yaml_module.YAMLError:
                         # Fallback to JSON
-                        self.config = json.loads(content)
+                        parsed = json.loads(content)
                 else:
                     # Only JSON available
-                    self.config = json.load(f)
+                    parsed = json.load(f)
 
-            logger.info(f"Configuration loaded from: {self.config_file}")
+            if not isinstance(parsed, dict):
+                raise ValueError(f"expected a mapping, got {type(parsed).__name__}")
+        except (ValueError, TypeError, KeyError, _YAMLError) as e:
+            raise ValueError(f"Cannot parse configuration '{self.config_file}': {e}") from e
 
-            # M-1: guarantee config is always a mapping. An empty/null file
-            # parses to None; a scalar/list YAML parses to a non-dict. Both fall
-            # back to defaults so self.config is never None and never a
-            # non-mapping — the invariant that lets it be typed non-optional.
-            if not isinstance(self.config, dict):
-                logger.warning(
-                    "Configuration file '%s' did not parse to a mapping; using defaults",
-                    self.config_file,
-                )
-                self.config = self._get_default_config()
-                return
+        self.config = parsed
+        self._cached_param_manager = None
+        self.config_validation_error = None
+        logger.info(f"Configuration loaded from: {self.config_file}")
+        metadata = self.config.get("metadata")
+        if isinstance(metadata, dict):
+            version = metadata.get("config_version", "Unknown")
+            logger.info(f"Configuration version: {version}")
 
-            metadata = self.config.get("metadata")
-            if isinstance(metadata, dict):
-                version = metadata.get("config_version", "Unknown")
-                logger.info(f"Configuration version: {version}")
+        # Anchor relative data paths to the config file's directory so the
+        # same config loads identically from the CLI (run inside the data
+        # folder) and the GUI worker subprocess (run elsewhere).
+        self._resolve_data_paths()
 
-            # Anchor relative data paths to the config file's directory so the
-            # same config loads identically from the CLI (run inside the data
-            # folder) and the GUI worker subprocess (run elsewhere).
-            self._resolve_data_paths()
-
-        except json.JSONDecodeError as e:
-            logger.error(f"JSON parsing error: {e}")
-            logger.info("Using default configuration...")
-            self.config = self._get_default_config()
-            return
-        except FileNotFoundError:
-            # Re-raise immediately: wrong config path must be reported, not silenced.
-            # Proceeding with stub defaults would produce confusing downstream errors.
-            raise
-        except (
-            OSError,
-            ValueError,
-            UnicodeDecodeError,
-            TypeError,
-            KeyError,
-            _YAMLError,
-        ) as e:
-            logger.error(f"Configuration parsing error: {e}")
-            logger.info("Using default configuration...")
-            self.config = self._get_default_config()
-            return
-
-        # Optional validation (can be disabled via environment variable). Kept
-        # OUTSIDE the parse/IO try-block above: a validation-stage error must
-        # not fall into the same handler that discards a successfully-parsed
-        # user config in favor of stub defaults — only a genuine parse/IO
-        # failure should do that.
+        # Keep post-load validation failures separate from parse failures.
         if os.environ.get("XPCSJAX_VALIDATE_CONFIG", "true").lower() == "true":
             try:
                 self._validate_config()
@@ -364,6 +313,7 @@ class ConfigManager:
                     "configuration as-is (validation failure, not a parse failure)"
                 )
                 self.config_validation_error = e
+        self._normalize_schema()
 
     # Path keys under ``experimental_data`` that name a file or directory. These
     # are the keys the loader resolves against ``data_folder_path`` / reads
@@ -429,7 +379,7 @@ class ConfigManager:
         """Build the minimal fallback configuration mapping.
 
         Returns a minimal configuration that supports the basic analysis modes,
-        used whenever loading fails or the file is missing/non-mapping. Logs the
+        used for a None path. Logs the
         fallback application at DEBUG level. CPU-only.
 
         Returns

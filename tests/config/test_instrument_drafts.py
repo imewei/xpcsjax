@@ -143,10 +143,8 @@ def test_validate_config_reports_three_states():
     assert rep.status == "invalid" and not rep.ok
 
 
-def test_fallback_config_carries_no_instrument_values(tmp_path):
-    bad = tmp_path / "bad.json"
-    bad.write_text("{not json")
-    cm = ConfigManager(str(bad))
+def test_fallback_config_carries_no_instrument_values():
+    cm = ConfigManager(config_file=None)  # type: ignore[arg-type]
     assert cm.config["analyzer_parameters"] == {}
 
 

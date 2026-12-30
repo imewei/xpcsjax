@@ -105,8 +105,18 @@ def test_config_validation_error_reset_on_early_return(tmp_path) -> None:
     good.write_text("a: 1\n")
     cm = ConfigManager(str(good))
     cm.config_validation_error = ValueError("stale")
+    cm.config_file = None  # type: ignore[assignment]  # the remaining early return
+    cm.load_config()
+    assert cm.config_validation_error is None
+
+
+def test_failed_reload_keeps_the_loaded_config(tmp_path) -> None:
+    good = tmp_path / "ok.yaml"
+    good.write_text("a: 1\n")
+    cm = ConfigManager(str(good))
     bad = tmp_path / "bad.json"
     bad.write_text("{not json")
     cm.config_file = str(bad)
-    cm.load_config()
-    assert cm.config_validation_error is None
+    with pytest.raises(ValueError, match="bad.json"):
+        cm.load_config()
+    assert cm.config["a"] == 1

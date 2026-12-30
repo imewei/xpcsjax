@@ -10,7 +10,7 @@ from typing import Any
 
 from xpcsjax.config.parameter_manager import ParameterManager
 from xpcsjax.config.parameter_registry import AnalysisMode
-from xpcsjax.config.types import PARAMETER_NAME_MAPPING, coerce_finite_float, dict_section
+from xpcsjax.config.types import PARAMETER_NAME_MAPPING, dict_section
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -173,25 +173,9 @@ class ParameterSpace:
             # Get config entry (if exists)
             config_entry = config_bounds_lookup.get(param_name, {})
 
-            # Extract bounds (with fallback to ParameterManager defaults)
-            if config_entry.get("min") is not None and config_entry.get("max") is not None:
-                min_val = coerce_finite_float(
-                    config_entry["min"], context=f"parameter_space.bounds[{param_name!r}].min"
-                )
-                max_val = coerce_finite_float(
-                    config_entry["max"], context=f"parameter_space.bounds[{param_name!r}].max"
-                )
-            else:
-                # Fallback to ParameterManager defaults. get_parameter_bounds
-                # with a single-name list either returns a 1-element list or
-                # raises KeyError — it never returns an empty/falsy list — so
-                # there is no third fallback tier to reach here.
-                default_bounds = param_manager.get_parameter_bounds([param_name])
-                min_val = default_bounds[0]["min"]
-                max_val = default_bounds[0]["max"]
-                logger.debug(f"Using default bounds for '{param_name}': [{min_val}, {max_val}]")
-
-            bounds_dict[param_name] = (min_val, max_val)
+            # Use the merged bounds, including any vary: false hold.
+            bound = param_manager.get_parameter_bounds([param_name])[0]
+            bounds_dict[param_name] = (bound["min"], bound["max"])
 
             # Extract unit (optional)
             unit = config_entry.get("unit", "")

@@ -83,7 +83,10 @@ initial_parameters:
   # Physics parameters held at a value, e.g. {D_offset: 0.0}; null = none.
   fixed_parameters: null
 
-# Fit bounds; equal min and max holds a physics parameter fixed.
+# Equal min and max hold a parameter fixed. Alternatively, set vary: false
+# to hold it at value or its entry in initial_parameters.values. One must be
+# non-null and within bounds. Use true/false or 1/0, never quoted strings.
+# Without vary: false (or 0), value is ignored with a warning.
 parameter_space:
   # Lower (min) and upper (max) limit of each parameter.
   bounds:

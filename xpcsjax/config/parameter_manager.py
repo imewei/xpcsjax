@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from xpcsjax.config.heterodyne_parameter_space import _parse_vary
 from xpcsjax.config.parameter_registry import AnalysisMode, get_registry
 from xpcsjax.config.types import (
     PARAMETER_NAME_MAPPING,
@@ -241,7 +242,54 @@ class ParameterManager:
                     f"min {merged['min']} exceeds max {merged['max']}."
                 )
 
+            if self.analysis_mode == AnalysisMode.TWO_COMPONENT:
+                continue
+            vary = _parse_vary(
+                bound_dict.get("vary", True), f"parameter_space.bounds[{param_name!r}].vary"
+            )
+            raw = bound_dict.get("value")
+            if not vary:
+                lower, upper = merged["min"], merged["max"]
+                if raw is None:
+                    raw = self._hold_initial(param_name)
+                if raw is None:
+                    raise ValueError(
+                        f"Cannot hold {param_name} without an initial value, set value or initial_parameters.values"
+                    )
+                value = coerce_finite_float(
+                    raw, context=f"parameter_space.bounds[{param_name!r}].value"
+                )
+                if not lower <= value <= upper:
+                    raise ValueError(
+                        f"{param_name} fixed value {value} is outside bounds [{lower}, {upper}]"
+                    )
+                merged["min"] = merged["max"] = value
+            elif raw is not None:
+                logger.warning(
+                    "parameter_space.bounds[%r].value is ignored without vary: false", param_name
+                )
+
         logger.debug(f"Loaded bounds from config for {len(config_bounds)} parameters")
+
+    def _hold_initial(self, name: str) -> Any:
+        """Resolve a homodyne hold before collapsing the original bounds."""
+        initial = dict_section(self.config_dict, "initial_parameters", warn=False)
+        scaling = dict_section(initial, "per_angle_scaling", warn=False).get(name)
+        if isinstance(scaling, list):
+            if len(scaling) > 1:
+                raise ValueError(
+                    f"Multiple initial values for {name}, specify a single bounds value with vary: false"
+                )
+            scaling = scaling[0] if scaling else None
+        if scaling is not None:
+            return scaling
+        names = initial.get("parameter_names")
+        values = initial.get("values")
+        if isinstance(names, list) and isinstance(values, list):
+            for key, value in zip(names, values, strict=True):
+                if self._param_name_mapping.get(key, key) == name:
+                    return value
+        return None
 
     def _extract_base_param_name(self, name: str) -> str | None:
         """Extract base parameter name from indexed parameter names.
