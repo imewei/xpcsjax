@@ -609,9 +609,6 @@ class NLSQConfig:
     hierarchical_max_outer_iterations: int = 20
     hierarchical_inner_tolerance: float = 1e-6
     hierarchical_outer_tolerance: float = 1e-4
-    # Per-stage L-BFGS-B limits of the stratified Layer-2 solve; None = run to tolerance.
-    hierarchical_physical_max_iterations: int | None = None
-    hierarchical_per_angle_max_iterations: int | None = None
 
     # ------------------------------------------------------------------
     # Adaptive regularization
@@ -705,9 +702,12 @@ class NLSQConfig:
 
     validation: NLSQValidationConfig = field(default_factory=NLSQValidationConfig)
 
-    # Declared last so positional construction keeps the existing field order.
+    # Append new fields below so positional construction keeps the existing field order.
     # Loss for the post-search NLSQ polish only (CMA-ES); None follows ``loss``.
     cmaes_refinement_loss: str | None = None
+    # Per-stage L-BFGS-B limits of the stratified Layer-2 solve; None = run to tolerance.
+    hierarchical_physical_max_iterations: int | None = None
+    hierarchical_per_angle_max_iterations: int | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle

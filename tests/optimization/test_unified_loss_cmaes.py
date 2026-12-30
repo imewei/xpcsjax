@@ -797,12 +797,14 @@ _HOMODYNE_CONFIG_FIELDS_BEFORE = [
 ]
 
 
-def test_heterodyne_config_field_order_is_main_plus_refinement_loss_last() -> None:
+def test_heterodyne_config_new_fields_are_appended_in_order() -> None:
     import dataclasses
 
     assert [f.name for f in dataclasses.fields(NLSQConfig)] == [
         *_HETERODYNE_CONFIG_FIELDS_BEFORE,
         "cmaes_refinement_loss",
+        "hierarchical_physical_max_iterations",
+        "hierarchical_per_angle_max_iterations",
     ]
 
 
