@@ -109,11 +109,12 @@ def scipy_reference_cost(residual_fn, p0, bounds, loss, at: str | None = None) -
     return solved if at is None else float(robust_cost(residual_fn(jnp.asarray(solution.x)), at))
 
 
-def scalar_minimum(objective, gradient, p0, bounds) -> np.ndarray:
+def scalar_minimum(objective, gradient, p0, bounds, *, limit_ok=False) -> np.ndarray:
     """Minimizer of a scalar ``objective`` (bounded L-BFGS-B on scaled variables) from ``p0``.
 
     Asserts that L-BFGS-B stopped on its own ftol/gtol test (``success``), so an under-resolved
-    reference cannot pass or fail a cell silently.
+    reference cannot pass or fail a cell silently. ``limit_ok`` also accepts a stop at the iteration
+    or evaluation limit (``status`` 1), for a caller that checks the returned point itself.
     """
     scale = np.maximum(np.abs(np.asarray(p0, dtype=np.float64)), 1e-3)
     lower, upper = (np.asarray(b, dtype=np.float64) for b in bounds)
@@ -127,7 +128,9 @@ def scalar_minimum(objective, gradient, p0, bounds) -> np.ndarray:
         # step) yet reachable: 1e-15 / 1e-12 ran into maxiter on the noisy cauchy objectives.
         options={"maxiter": 20000, "maxfun": 200000, "ftol": 1e-13, "gtol": 1e-9},
     )
-    assert solution.success, f"the L-BFGS-B reference did not converge: {solution.message}"
+    assert solution.success or (limit_ok and solution.status == 1), (
+        f"the L-BFGS-B reference did not converge: {solution.message}"
+    )
     return solution.x * scale
 
 
@@ -646,7 +649,10 @@ def _check_layer2(route, loss, run):
     plain, plain_gradient = independent_objective(
         residual, "linear", layer["penalty"], layer["n_phi"]
     )
-    plain_x = scalar_minimum(plain, plain_gradient, layer["p0"], layer["bounds"])
+    # Plain SSR has a flat valley here: 10158 iterations on one CPU, over 20000 on CI runners. Its
+    # exact minimum is not needed, only a point that beats our fit on plain SSR.
+    plain_x = scalar_minimum(plain, plain_gradient, layer["p0"], layer["bounds"], limit_ok=True)
+    assert plain(plain_x) < plain(run.parameters), f"{route} {loss}: plain-SSR solve stalled"
     gap = (objective(plain_x) - reference) / reference
     print(f"SEPARATION route={route} loss={loss} plain-SSR layer-2 gap={gap:+.3e}")
     assert gap > TOLERANCE, f"{route} {loss}: layer 2 does not separate the loss ({gap:.2e})"
