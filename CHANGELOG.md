@@ -11,6 +11,14 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`two_component` stratified fits (1M points and up) read their Layer-2 limits from the config.**
+  `hierarchical.physical_max_iterations`, `per_angle_max_iterations` and `max_outer_iterations`
+  were replaced by a hard-coded 30, 20 and at most 5, so a truncated fit could be reported as
+  converged. Absent or `null` stage limits now mean unlimited: a stage stops on its tolerance,
+  or when the loss falls by less than 1e-9 (relative) over 20 iterations.
+
 ## [0.1.10] - 2026-12-21
 
 ### Changed

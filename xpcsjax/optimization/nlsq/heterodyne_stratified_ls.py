@@ -15,6 +15,7 @@ and solves physics-only (n_scaling = 0).
 from __future__ import annotations
 
 import dataclasses
+import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -1146,32 +1147,15 @@ def fit_heterodyne_stratified_least_squares(
             if (l3_configured and not use_constant)
             else None
         )
-        # Config-derived iteration / tolerance budget for the (expensive)
-        # hierarchical escape (Fix 2). At ≥1 M points each inner pass materialises
-        # the full prediction, so the escape is costly (measured ~3.5x baseline
-        # wall-time on C044). Two affordability levers, both safe because the
-        # keep-better guard protects quality (fewer iterations only risk a
-        # *rejected* — never a *worse* — escape):
-        #   * outer: ``hierarchical_max_outer_iterations`` defaults to 20 on the
-        #     heterodyne config (tuned for the in-memory path); 20 full-≥1M outer
-        #     passes are prohibitive, so the escape CAPS it at ``_ESCAPE_MAX_OUTER``.
-        #     Lower it further in config for an even cheaper escape.
-        #   * inner: the per-angle / physical inner caps fall back to low defaults
-        #     (cheaper than the in-memory 100/50) but honour the config fields if
-        #     present (forward-compatible with the laminar controller path).
-        _ESCAPE_MAX_OUTER = 5
+        # Limits come from the config. No cap here: a truncated stage leaves the physics
+        # near its starting values, and the outer test then reads that as convergence.
+        _physical_max = getattr(config, "hierarchical_physical_max_iterations", None)
+        _per_angle_max = getattr(config, "hierarchical_per_angle_max_iterations", None)
         _hier_cfg = {
-            "max_outer_iterations": min(
-                int(getattr(config, "hierarchical_max_outer_iterations", _ESCAPE_MAX_OUTER)),
-                _ESCAPE_MAX_OUTER,
-            ),
+            "max_outer_iterations": int(getattr(config, "hierarchical_max_outer_iterations", 5)),
             "outer_tolerance": float(getattr(config, "hierarchical_outer_tolerance", 1e-6)),
-            "physical_max_iterations": int(
-                getattr(config, "hierarchical_physical_max_iterations", 30)
-            ),
-            "per_angle_max_iterations": int(
-                getattr(config, "hierarchical_per_angle_max_iterations", 20)
-            ),
+            "physical_max_iterations": sys.maxsize if _physical_max is None else _physical_max,
+            "per_angle_max_iterations": sys.maxsize if _per_angle_max is None else _per_angle_max,
         }
 
         if enable_hier and n_scaling > 0 and not use_constant:

@@ -44,6 +44,7 @@ Why It Works
 
 from __future__ import annotations
 
+import sys
 import time
 import warnings
 from collections.abc import Callable
@@ -65,6 +66,10 @@ from xpcsjax.optimization.nlsq.config import safe_float, safe_int
 from xpcsjax.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# An unlimited block solve ends when the loss falls by less than this fraction over this many iterations.
+_STALL_RTOL = 1e-9
+_STALL_ITERATIONS = 20
 
 
 class _OptimizeResult(NamedTuple):
@@ -715,13 +720,24 @@ class HierarchicalOptimizer:
 
         # Run L-BFGS-B on this block only
         x0 = jnp.asarray(current_params[block_indices])
-        result = solver.run(x0, bounds=block_bounds)
+        params, state = x0, solver.init_state(x0, bounds=block_bounds)
+        best_loss, best_iter = float(state.value), 0
+        stalled = False
+        # jaxopt stops only on the gradient error or maxiter. Rounding can keep that error above
+        # tol forever, so an unlimited stage also stops once the loss no longer decreases.
+        unlimited = maxiter == sys.maxsize
+        while state.error > tol and state.iter_num < maxiter and not stalled:
+            params, state = solver.update(params, state, bounds=block_bounds)
+            loss, n_iterations = float(state.value), int(state.iter_num)
+            if best_loss - loss > _STALL_RTOL * abs(loss):
+                best_loss, best_iter = loss, n_iterations
+            stalled = unlimited and n_iterations - best_iter >= _STALL_ITERATIONS
 
         # Convert jaxopt result to compatible format
-        optimized_params = np.asarray(result.params)
-        final_loss = float(result.state.value)
-        n_iterations = int(result.state.iter_num)
-        converged = result.state.error < tol
+        optimized_params = np.asarray(params)
+        final_loss = float(state.value)
+        n_iterations = int(state.iter_num)
+        converged = state.error <= tol
 
         # Update full params
         full_result_x = current_params.copy()
@@ -732,7 +748,13 @@ class HierarchicalOptimizer:
             fun=final_loss,
             nit=n_iterations,
             success=converged,
-            message="Converged" if converged else "Max iterations reached",
+            message=(
+                "Converged"
+                if converged
+                else "Loss no longer decreasing"
+                if stalled
+                else "Max iterations reached"
+            ),
         )
 
     def get_diagnostics(self) -> dict:

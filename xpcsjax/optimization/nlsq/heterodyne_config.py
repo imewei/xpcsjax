@@ -609,6 +609,9 @@ class NLSQConfig:
     hierarchical_max_outer_iterations: int = 20
     hierarchical_inner_tolerance: float = 1e-6
     hierarchical_outer_tolerance: float = 1e-4
+    # Per-stage L-BFGS-B limits of the stratified Layer-2 solve; None = run to tolerance.
+    hierarchical_physical_max_iterations: int | None = None
+    hierarchical_per_angle_max_iterations: int | None = None
 
     # ------------------------------------------------------------------
     # Adaptive regularization
@@ -728,6 +731,13 @@ class NLSQConfig:
             raise ValueError("loss_scale must be positive")
         if self.hierarchical_max_outer_iterations < 1:
             raise ValueError("hierarchical_max_outer_iterations must be >= 1")
+        for _name in (
+            "hierarchical_physical_max_iterations",
+            "hierarchical_per_angle_max_iterations",
+        ):
+            _limit = getattr(self, _name)
+            if _limit is not None and _limit < 1:
+                raise ValueError(f"{_name} must be >= 1 or null (unlimited), got {_limit}")
         if self.gradient_consecutive_triggers < 1:
             raise ValueError("gradient_consecutive_triggers must be >= 1")
         if self.cmaes_sigma0 <= 0:
@@ -958,6 +968,8 @@ class NLSQConfig:
             "hierarchical_max_outer_iterations": "int",
             "hierarchical_inner_tolerance": "float",
             "hierarchical_outer_tolerance": "float",
+            "hierarchical_physical_max_iterations": "int_or_none",
+            "hierarchical_per_angle_max_iterations": "int_or_none",
             # Adaptive regularization
             "regularization_mode": "str",
             "group_variance_lambda": "float",
@@ -1043,6 +1055,14 @@ class NLSQConfig:
                 _set_from_nested(
                     "hierarchical_outer_tolerance",
                     hierarchical.get("outer_tolerance", _SENTINEL),
+                )
+                _set_from_nested(
+                    "hierarchical_physical_max_iterations",
+                    hierarchical.get("physical_max_iterations", _SENTINEL),
+                )
+                _set_from_nested(
+                    "hierarchical_per_angle_max_iterations",
+                    hierarchical.get("per_angle_max_iterations", _SENTINEL),
                 )
             elif hierarchical is not None:
                 logger.warning(
@@ -1380,6 +1400,8 @@ class NLSQConfig:
             "hierarchical_max_outer_iterations": self.hierarchical_max_outer_iterations,
             "hierarchical_inner_tolerance": self.hierarchical_inner_tolerance,
             "hierarchical_outer_tolerance": self.hierarchical_outer_tolerance,
+            "hierarchical_physical_max_iterations": self.hierarchical_physical_max_iterations,
+            "hierarchical_per_angle_max_iterations": self.hierarchical_per_angle_max_iterations,
             # Adaptive regularization
             "regularization_mode": self.regularization_mode,
             "group_variance_lambda": self.group_variance_lambda,

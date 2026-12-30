@@ -23,6 +23,7 @@ All fits use tiny synthetic data and call the driver directly (bypassing the
 from __future__ import annotations
 
 import dataclasses
+import sys
 
 import numpy as np
 import pytest
@@ -35,6 +36,7 @@ from xpcsjax.optimization.nlsq.heterodyne_core import _resolve_effective_mode
 from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import (
     fit_heterodyne_stratified_least_squares,
 )
+from xpcsjax.optimization.nlsq.hierarchical import HierarchicalConfig, HierarchicalOptimizer
 
 
 def _fit(model, c2, phi, cfg):
@@ -456,3 +458,56 @@ def test_execute_layers_covariance_recompute_skipped_over_memory_budget(monkeypa
     assert res.nlsq_diagnostics["covariance_is_placeholder"] is True
     assert np.all(np.isnan(res.uncertainties))
     assert np.all(np.isfinite(res.parameters))
+
+
+@pytest.mark.parametrize(
+    ("hierarchical", "expected"),
+    [
+        ({"physical_max_iterations": None, "per_angle_max_iterations": None}, (sys.maxsize,) * 2),
+        ({}, (sys.maxsize,) * 2),
+        ({"physical_max_iterations": 7, "per_angle_max_iterations": 3}, (7, 3)),
+    ],
+)
+def test_layer2_limits_come_from_the_config(monkeypatch, hierarchical, expected):
+    """C044 (2026-12-24): the stages stopped at a hard-coded 30/20 and 5 outer passes."""
+    model, c2, phi = make_synthetic_two_component(n_phi=3, n_t=20)
+    cfg = NLSQConfig.from_dict(
+        {
+            "loss": "linear",
+            "anti_degeneracy": {
+                "per_angle_mode": "individual",
+                "execute_layers": True,
+                "hierarchical": {"enable": True, "max_outer_iterations": 12, **hierarchical},
+            },
+        }
+    )
+    seen = {}
+
+    def _spy(*, p0_start, hier_cfg, **_kwargs):
+        seen.update(hier_cfg)
+        return {"popt": np.asarray(p0_start), "n_outer": 1, "success": True}
+
+    monkeypatch.setattr(_hsl, "_run_hierarchical_layers", _spy)
+    _fit(model, c2, phi, cfg)
+    assert (seen["physical_max_iterations"], seen["per_angle_max_iterations"]) == expected
+    assert seen["max_outer_iterations"] == 12
+
+
+def test_layer2_stage_without_a_limit_terminates():
+    """An unlimited stage runs past the old 30 iterations and still terminates."""
+    scale = np.logspace(0, 3, 6)
+    opt = HierarchicalOptimizer(
+        HierarchicalConfig(
+            physical_max_iterations=sys.maxsize, per_angle_max_iterations=sys.maxsize
+        ),
+        n_phi=1,
+        n_physical=6,
+    )
+
+    def loss(x):
+        z = scale * (x[2:] - 0.3)
+        return float(np.sum(z**2) + 5.0 * np.sum(z[1:] * z[:-1]) ** 2 + np.sum(x[:2] ** 2))
+
+    res = opt.fit(loss, None, np.full(8, 0.9), (np.full(8, -5.0), np.full(8, 5.0)))
+    assert 30 < res.history[0]["stage1_iterations"] < 100_000
+    assert res.fun < 1e-3

@@ -214,10 +214,10 @@ optimization:
         max_outer_iterations: 5
         # Convergence tolerance between alternations.
         outer_tolerance: 1.0e-6
-        # Iteration limit of each physics stage (hybrid streaming only).
-        physical_max_iterations: 100
-        # Iteration limit of each scaling stage (hybrid streaming only).
-        per_angle_max_iterations: 50
+        # Iteration limit of each physics stage; null = unlimited (hybrid streaming: 100).
+        physical_max_iterations: null
+        # Iteration limit of each scaling stage; null = unlimited (hybrid streaming: 50).
+        per_angle_max_iterations: null
       # L3: penalise angle-to-angle spread of contrast and offset (individual scaling).
       regularization:
         # false switches L3 off. The usual fit below 1M points applies no penalty.
