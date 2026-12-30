@@ -141,8 +141,8 @@ class PhysicsModelBase(ABC):
                 for name, val in zip(self.parameter_names, params_arr, strict=False)
             }
         except (TypeError, ValueError, AttributeError):
-            # In JIT context, keep as JAX arrays
-            return dict(zip(self.parameter_names, params_arr, strict=False))
+            # In JIT context, keep as JAX arrays (tracers, not the annotated floats)
+            return dict(zip(self.parameter_names, params_arr, strict=False))  # type: ignore[arg-type]
 
     def __repr__(self) -> str:
         """Return ``ClassName(name=..., n_params=...)``."""
