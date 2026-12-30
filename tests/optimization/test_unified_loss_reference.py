@@ -441,6 +441,10 @@ _OUTER = 1
 # these caps costs ~100 s a fit; smaller caps (20, 10) leave the ``cauchy`` objective 2.3e-3
 # above its minimum, which is the layer's budget, not the loss.
 _LAYER_ITERATIONS = (100, 50)
+# Two outer passes: with one, the ``cauchy`` cell ends 1.2e-3 above its minimum on jax 0.12.2, and
+# more physical iterations make it worse (2.2e-3 at 200), since the scaling is frozen meanwhile. Two
+# passes give 4.8e-4, three 2.9e-4.
+_LAMINAR_OUTER = 2
 _TC_PENALTY = (
     0.01  # two_component ``group_variance_lambda``: penalty = lambda * (CV_c^2 + CV_o^2) * cost
 )
@@ -538,7 +542,7 @@ def _run_laminar_layer2(monkeypatch, loss, outliers, *, regularized=False):
                 "execute_layers": execute_layers,
                 "hierarchical": {
                     "enable": True,
-                    "max_outer_iterations": _OUTER,
+                    "max_outer_iterations": _LAMINAR_OUTER,
                     "physical_max_iterations": _LAYER_ITERATIONS[0],
                     "per_angle_max_iterations": _LAYER_ITERATIONS[1],
                 },

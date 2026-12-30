@@ -112,7 +112,9 @@ def test_homodyne_stratified_route_honours_a_plain_dict_configs_loss(monkeypatch
     assert set(losses) == {loss or "soft_l1"}
 
 
-# Parameters of the ``linear`` fit, captured once on 8a6536e (the solver ignored the loss there).
+# Parameters of the ``linear`` fit, captured on 8a6536e (the solver ignored the loss there). They
+# depend on the jax build: ``laminar_flow`` is from jax 0.12.2 (0.12.1 differs by up to 9e-4). After
+# a jax upgrade, re-record them by running 8a6536e, never the current code.
 _LINEAR_PARAMETERS = {
     "static_isotropic": [
         0.29889880280887066,
@@ -126,18 +128,18 @@ _LINEAR_PARAMETERS = {
         52458.48333955097,
     ],
     "laminar_flow": [
-        0.2988204962529913,
-        0.2988204962529913,
-        0.2988204962529913,
-        0.8040967026271562,
-        0.8040967026271562,
-        0.8040967026271562,
-        8209.48601466626,
-        -1.1976870108849293,
-        74598.09420678849,
-        1.000000044177634e-06,
-        -1.5373365420031824,
-        0.003232439636518935,
+        0.29882081770497854,
+        0.29882081770497854,
+        0.29882081770497854,
+        0.8040962520062016,
+        0.8040962520062016,
+        0.8040962520062016,
+        8210.08475841925,
+        -1.1976755921964928,
+        74530.97969793258,
+        1.0000000359772545e-06,
+        -1.5373386247762262,
+        0.003232374299197248,
         -9.999999999999998,
     ],
 }
@@ -1022,17 +1024,17 @@ def test_sequential_forwards_a_configured_budget_unchanged(loss):
 
 
 # Parameters of the ``linear`` sequential fit (3 angles), recorded from base 8a6536e in a fresh
-# interpreter (see ``_fresh_process_parameters``).
+# interpreter (see ``_fresh_process_parameters``) with jax 0.12.2 (0.12.1 differs by up to 4e-2).
 _SEQUENTIAL_LINEAR_PARAMETERS = [
-    0.34567575253312494,
-    0.35600183698121335,
-    0.34173850320707844,
-    0.7637495016962029,
-    0.752977592782349,
-    0.7737041568962796,
-    15228.90939323672,
-    -1.0568665584902535,
-    23353.351046776123,
+    0.3433381489805049,
+    0.35335469685659393,
+    0.3476139508325904,
+    0.7657416920116377,
+    0.7554806622511562,
+    0.7703612720105681,
+    15380.457290788225,
+    -1.0414452982012121,
+    24370.461541485773,
 ]
 
 
