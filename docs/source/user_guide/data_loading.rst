@@ -94,7 +94,7 @@ The returned dictionary
 -----------------------
 
 Regardless of how the loader is invoked, the returned object is a
-plain Python ``dict`` with exactly five keys:
+plain Python ``dict`` with at least these five keys:
 
 .. list-table::
    :header-rows: 1
@@ -137,8 +137,8 @@ practice at synchrotron beamlines:
   ``xpcs/qmap/dynamic_index_mapping`` and raises on an unusable mapping. A
   file without that dataset is read with dense indexing and a warning when it
   has fewer dynamic bins than grid cells, since a sparse file without the
-  mapping is still mislabelled. The NPZ cache is rebuilt from the HDF5 when its
-  version (now 2.2) differs.
+  mapping is still mislabelled. The NPZ cache is rebuilt from the HDF5, if that
+  file is present, when its version (now 2.2) differs.
 
 For homodyne datasets the canonical correlation array is stored under
 the dataset path documented by the originating beamline. The loader
@@ -187,10 +187,11 @@ fitting:
 
 .. note::
 
-   Phi-angle filtering only removes angles; it does not interpolate or
-   rebin. The ``c2_exp`` tensor returned by the loader is full-fidelity
-   experimental data, even if downstream code chooses to fit only a
-   subset of it.
+   Phi-angle filtering removes angles and maps the rest to [−180°, 180°] (the
+   mapping also happens with filtering off); it does not interpolate or
+   rebin. The ``c2_exp`` tensor returned by the loader is the experimental
+   data with the ``t1 = t2`` diagonal corrected, even if downstream code
+   chooses to fit only a subset of it.
 
 Validation hooks
 ----------------
@@ -201,11 +202,10 @@ The loader runs a series of validation checks at I/O boundaries:
   the phi/q lists.
 * Detection of NaN or non-finite entries in the correlation tensor.
 * Monotonicity of the time axes.
-* Plausibility of phi-angle and q-vector ranges.
 
 A validation failure raises one of the loader-specific exceptions
-(:class:`xpcsjax.data.xpcs_loader.XPCSDataFormatError`, :class:`xpcsjax.data.xpcs_loader.XPCSConfigurationError`,
-:class:`xpcsjax.data.xpcs_loader.XPCSDependencyError`), all of which inherit from the standard
+(:class:`xpcsjax.data.xpcs_loader.XPCSDataFormatError` or
+:class:`xpcsjax.data.xpcs_loader.XPCSConfigurationError`), both of which inherit from the standard
 ``Exception`` base. Catch the specific class when you want to
 distinguish a malformed HDF5 file from a misconfigured YAML schema.
 

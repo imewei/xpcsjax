@@ -45,13 +45,13 @@ schema. A minimal homodyne config looks like:
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
-     values: [1.0e-4, 1.0, 0.0]
+     values: [1.0e+3, 0.0, 1.0e+1]     # D0 and D_offset in Å²/s
 
    parameter_space:
      bounds:
-       - {name: D0,       min: 1.0e-8,  max: 1.0e-2}
-       - {name: alpha,    min: -2.0,    max: 2.0}
-       - {name: D_offset, min: -1.0e-4, max: 1.0e-4}
+       - {name: D0,       min: 1.0,  max: 1.0e+6}
+       - {name: alpha,    min: -2.0, max: 2.0}
+       - {name: D_offset, min: 0.0,  max: 1.0e+4}
 
    optimization:
      nlsq:
@@ -120,19 +120,22 @@ For the homodyne path:
 .. code-block:: python
 
    >>> result.parameters             # contrast, offset per angle, then physics
-   array([0.31, 1.0, 1.02e-04, 0.97, 5.3e-06])
+   array([0.31, 1.0, 2.52e+03, -0.198, 25.1])
    >>> result.uncertainties          # std-devs from covariance diagonal
-   array([2.0e-03, 1.0e-03, 1.1e-06, 0.03, 4.2e-07])
+   array([4.4e-05, 4.9e-05, 18.2, 1.1e-03, 18.5])
    >>> result.chi_squared            # sum of squared residuals
-   12345.6
+   12.5
    >>> result.reduced_chi_squared    # χ² / (n_data − n_params)
-   1.02
-   >>> result.convergence_status     # 'converged' | 'max_iter' | 'failed' | 'partial'
+   1.25e-05
+   >>> result.convergence_status     # 'converged', 'max_iter', 'failed', 'partial', ...
    'converged'
    >>> result.iterations
-   47
+   13
    >>> result.success                # bool property
    True
+
+The fit is unweighted unless the data carries ``sigma``, so the reduced χ² follows
+the noise level of the data; do not compare it with 1.
 
 The full field list — including diagnostics like ``device_info``,
 ``recovery_actions``, ``quality_flag``, ``streaming_diagnostics``,
@@ -147,11 +150,11 @@ The single :func:`~xpcsjax.optimization.nlsq.fit_nlsq` call ran the full xpcsjax
 1. **ConfigManager** loaded and validated the YAML, normalised the analysis
    mode, and produced bounds + initial parameters from the registry.
 2. **Strategy selection** — :func:`xpcsjax.optimization.nlsq.select_nlsq_strategy`
-   consulted the dataset size, available RAM, and angle count to pick between
+   consulted the dataset size, available RAM, and parameter count to pick between
    the in-memory, stratified, streaming, or out-of-core paths.
-3. **5-layer anti-degeneracy controller** wrapped the residual to prevent the
-   well-known XPCS parameter degeneracies; see
-   :doc:`advanced/anti_degeneracy`.
+3. **Anti-degeneracy layers** guard against the well-known XPCS parameter
+   degeneracies. Which of the five run depends on the path; a small in-memory
+   fit runs no Layer 2, 3 or 5. See :doc:`advanced/anti_degeneracy`.
 4. **NLSQ** ran the trust-region (Levenberg–Marquardt) solve via the JIT
    ``CurveFit`` cache. xpcsjax never calls NLSQ's higher-level ``fit()``
    wrapper.

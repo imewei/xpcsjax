@@ -18,7 +18,7 @@ JAX_ENABLE_X64
     os.environ["JAX_ENABLE_X64"] = "1"
 
 XPCS fit parameters span six or more orders of magnitude (e.g.
-``D0`` in the ``[1, 1e6]`` range, ``D_offset`` in the ``[0, 1e4]``
+``D0`` in the ``[100, 1e5]`` range, ``D_offset`` in the ``[-1e5, 1e5]``
 range, ``alpha`` near ``-1.5``). Float32 has only seven decimal
 digits of precision, which is insufficient to express a Jacobian
 that mixes those scales — the trust-region solve would lose

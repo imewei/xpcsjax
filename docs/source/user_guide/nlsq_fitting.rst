@@ -230,8 +230,9 @@ Multistart
 
 The multistart driver (:mod:`xpcsjax.optimization.nlsq.multistart`)
 samples ``n_starts`` initial points from a Latin Hypercube over the
-bounded parameter region, runs an independent NLSQ fit from each, and
-returns the best by reduced :math:`\chi^2`. The cost is linear in
+bounded parameter region, screens them (half are kept by default), runs an
+independent NLSQ fit from each start left, and returns the best by cost under the
+configured ``loss``. The run time is linear in
 ``n_starts``; for any non-trivial XPCS analysis this is essentially
 always worth running.
 
@@ -267,8 +268,8 @@ by default. Its layers (gating declared in ``_LAYER_GATES``):
 
 1. **L1 — Per-Angle Reparameterization.** Collapse per-angle scaling
    onto a shared, identifiable parameterisation.
-2. **L2 — Hierarchical Optimization.** Two-stage warm-start that fits
-   per-angle scaling before the joint physics solve.
+2. **L2 — Hierarchical Optimization.** Fits the physics with the
+   per-angle scaling frozen, then the scaling (or the joint vector).
 3. **L3 — Adaptive CV-based Regularization.** Coefficient-of-variation
    regularisation on the per-angle parameters.
 4. **L4 — Gradient Collapse Monitoring.** Strictly diagnostic

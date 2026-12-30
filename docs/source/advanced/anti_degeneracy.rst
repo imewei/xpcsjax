@@ -27,8 +27,8 @@ Layer 1 — Per-angle reparameterisation
 
 - **What it does.** Resolves how the per-angle scaling tail
   (contrast/offset) is parameterised before the trust-region solve.
-  The three resolved modes are ``constant`` (a single frozen scaling
-  shared across all angles), ``averaged`` (two averaged scaling
+  The three resolved modes are ``constant`` (one contrast/offset pair
+  per angle, estimated from quantiles and frozen), ``averaged`` (two averaged scaling
   parameters spanning all angles), and ``individual`` (a separate
   contrast/offset pair per angle). Choosing the smallest adequate
   layout keeps weakly-constrained scaling directions out of the
@@ -54,10 +54,12 @@ Layer 2 — Hierarchical optimisation
   physics-vs-per-angle, not diffusion-vs-shear.
 - **When it activates.** Only when the resolved per-angle mode is
   ``individual``. ``averaged`` and ``constant`` never run it, even with
-  ``hierarchical.enable: true``. It is not in ``_LAYER_GATES``, so the
+  ``hierarchical.enable: true``. One exception: the direct
+  ``two_component`` joint solve runs an inline two-stage version for
+  ``averaged`` and reports ``hierarchical_active=True``. It is not in ``_LAYER_GATES``, so the
   analysis mode does not limit it.
-- **What it costs.** Roughly 2× the number of trust-region
-  iterations on simple problems; the savings on degenerate problems
+- **What it costs.** Roughly 2× the number of solver iterations
+  (bounded L-BFGS) on simple problems; the savings on degenerate problems
   justify it.
 
 Layer 3 — Adaptive regularisation
@@ -90,7 +92,7 @@ Layer 4 — Gradient collapse monitor
   :doc:`cma_es_escape`).
 - **When it activates.** Checked at every iteration where a solver
   callback fires; otherwise a post-solve covariance-condition fallback.
-- **What it costs.** O(n_params) per iteration for the gradient ratio;
+- **What it costs.** One gradient of the full data loss per check;
   no extra solve.
 
 Layer 5 — Shear sensitivity weighting
@@ -104,7 +106,9 @@ Layer 5 — Shear sensitivity weighting
   (parallel/antiparallel to the flow) carry the most shear-sensitivity
   information and are *up-weighted*; flow-perpendicular angles
   (``|cos| ~ 0``) are damped toward ``w_min``. The ``w_min`` floor keeps
-  every angle contributing.
+  every angle contributing. On the CMA-ES path the angles are converted
+  to radians twice (kept for upstream parity), so the weights there are
+  nearly uniform.
 - **When it activates.** ``laminar_flow`` **only** (gated in
   ``_LAYER_GATES``), when ``anti_degeneracy.shear_weighting.enable`` is
   true. ``two_component`` has a structurally different velocity term, so
@@ -164,9 +168,11 @@ The relevant YAML block:
           shear_weighting:
             enable: true
 
-Setting ``anti_degeneracy.enable: false`` disables all five layers.
-This is useful for parity tests against the unmodified trust-region
-solve but not recommended for production fits.
+``anti_degeneracy.enable: false`` switches the whole controller off only on
+the CMA-ES and ``laminar_flow`` stratified least-squares paths; on
+``laminar_flow`` hybrid streaming it stops Layer 2 only, and elsewhere it is
+ignored. On those paths set ``per_angle_mode: individual`` and switch each
+layer off in its own block. This is not recommended for production fits.
 
 Reading the audit
 -----------------

@@ -49,7 +49,8 @@ The result dataclass
        aborts), ``"unknown"``.
    * - ``iterations``
      - int
-     - Number of trust-region iterations consumed.
+     - Number of trust-region iterations, or of function evaluations on some
+       routes.
    * - ``execution_time``
      - float
      - Wall-clock seconds for the fit. The timer runs around the solve, so a
@@ -78,7 +79,8 @@ The result dataclass
    * - ``sigma_is_default``
      - bool
      - ``True`` if uncertainties were computed from a default
-       :math:`\sigma`; ``False`` if data-driven.
+       :math:`\sigma`; ``False`` if data-driven. Always ``False`` for
+       ``two_component``.
    * - ``n_physics``
      - int or ``None``
      - Length of the trailing physics block of ``parameters`` when the route
@@ -104,7 +106,8 @@ For ``laminar_flow`` and the static modes the vector is
 ``[contrast_0 … contrast_{n-1}, offset_0 … offset_{n-1}, <physics>]`` with
 :math:`n` the number of fitted angles, whatever the per-angle mode (an
 ``averaged`` fit repeats its one contrast/offset pair across the :math:`n`
-slots). The physics tail holds every physics parameter of the mode in registry
+slots). The slots are in ascending-:math:`\phi` order, one per unique angle,
+whatever the order of ``phi_angles_list``. The physics tail holds every physics parameter of the mode in registry
 order, fixed ones included, regardless of the order or subset
 ``active_parameters`` lists. Do not zip the vector with
 :meth:`~xpcsjax.config.ConfigManager.get_active_parameters`; name it from the
@@ -320,7 +323,7 @@ Typical tags are:
   ``"failed"`` stays ``"failed"``; multi-start reports ``"partial"``) with
   ``quality_flag`` ``"unknown"`` and ``NaN`` uncertainties, except that a fixed
   parameter still reports 0.0 on a flagged single fit. Detection reads
-  internals of nlsq 0.8.1; without them such a fit raises
+  internals of nlsq 0.8.2; without them such a fit raises
   ``NLSQInternalsError``.
 
 The trail is a plain ``list[str]``, append-only, and survives
@@ -550,7 +553,8 @@ residuals with the helper in
    from xpcsjax.optimization.nlsq.heterodyne_views import per_angle_chi2
 
    result = xpcsjax.fit_nlsq(data, "heterodyne_config.yaml")
-   chi2 = per_angle_chi2(result)          # one entry per phi stratum
+   chi2 = per_angle_chi2(result)          # one entry per phi stratum (all NaN on
+                                          # hybrid streaming)
    for phi, c in zip(data["phi_angles_list"], chi2):
        print(f"  phi={phi:6.1f}  ssr={c:.3g}")
 
@@ -570,10 +574,12 @@ For a heterodyne fit that routes through hybrid streaming, check
 ``result.covariance`` / ``result.uncertainties`` were filled with ``NaN``
 rather than a fabricated number — treat the fit's point estimate as usable
 but its uncertainties as unavailable. On the L2 (``individual``
-per-angle-mode) branch the covariance is a Gauss-Newton estimate
-(:math:`2 s^2 H^{-1}`) and a singular or indefinite Hessian gives ``NaN``, never
-a pseudo-inverse. On the other branches the streaming solver's covariance is
-kept only if its entries are finite and every variance positive (a parameter
+per-angle-mode) branch the covariance is :math:`2 s^2 H^{-1}` under
+``loss: linear``, and a singular or indefinite Hessian gives ``NaN``, never
+a pseudo-inverse. Under any other loss every branch reports a reweighted
+Gauss-Newton covariance, with or without a data :math:`\sigma`. Under
+``loss: linear`` the other branches keep the streaming solver's covariance
+only if its entries are finite and every variance positive (a parameter
 with an all-``NaN`` row and column is reported as ``NaN`` on its own); a missing or
 rank-deficient covariance, a fit masked down to no data degrees of freedom, or
 a fit that carries a data :math:`\sigma` (withheld until the streaming
@@ -582,7 +588,9 @@ covariance gets a rank check) gives ``NaN`` and sets the flag.
 The same flag is emitted by the :math:`\geq 1\,\mathrm{M}`-point stratified-LS
 path when the ``execute_layers`` L2 or L3 candidate was accepted: that branch
 recomputes a Gauss-Newton covariance (:math:`s^2 (J^\top J)^{-1}`) from the
-data-only Jacobian at the accepted solution. The same recompute runs when the
+data-only Jacobian at the accepted solution. An accepted candidate that included
+the L3 penalty under a loss other than ``linear`` gives an all-``NaN`` covariance
+instead. The same recompute runs when the
 solver returns no usable covariance. It reports NaN when :math:`J^\top J` is
 singular or non-positive on the diagonal, or when the dense Jacobian would
 exceed the memory budget. The one exception is a Jacobian whose only

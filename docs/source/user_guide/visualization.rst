@@ -12,17 +12,18 @@ Quick start
 
    import xpcsjax
 
-   model  = xpcsjax.HomodyneModel(config_dict)
-   data   = xpcsjax.load_xpcs_data(config_dict)
-   result = xpcsjax.fit_nlsq(data, config_dict)
+   if __name__ == "__main__":  # the parallel renderer spawns worker processes
+       model  = xpcsjax.HomodyneModel(config_dict)
+       data   = xpcsjax.load_xpcs_data(config_dict=config_dict)
+       result = xpcsjax.fit_nlsq(data, xpcsjax.ConfigManager(config_override=config_dict))
 
-   xpcsjax.generate_nlsq_plots(
-       model=model,
-       result=result,
-       data=data,
-       config=config_dict,
-       output_dir="results/run_001/",
-   )
+       xpcsjax.generate_nlsq_plots(
+           model=model,
+           result=result,
+           data=data,
+           config=config_dict,
+           output_dir="results/run_001/",
+       )
 
 Output structure
 ----------------
@@ -110,7 +111,7 @@ Two backends are wired into :func:`~xpcsjax.viz.nlsq_plots.generate_nlsq_plots`:
 
 The ``parallel=True`` flag (default) dispatches the per-angle render across
 a ``multiprocessing.Pool`` using the ``spawn`` start method. The pool size
-is ``min(cpu_count(), n_phi)``. Model evaluation stays in the main process
+is the smaller of ``n_phi`` and the CPUs this process may use. Model evaluation stays in the main process
 (models may not be picklable across spawn boundaries); only the rendering
 parallelizes.
 
@@ -136,12 +137,13 @@ Low-level API
 -------------
 
 For notebook use or custom layouts, the low-level plot functions return
-``matplotlib.figure.Figure`` instances:
+``matplotlib.figure.Figure`` instances (``None`` when ``save_path`` is set):
 
 - :func:`~xpcsjax.viz.nlsq_plots.plot_nlsq_fit` — 3-panel comparison
 - :func:`~xpcsjax.viz.nlsq_plots.plot_residual_map` — 4-panel residual diagnostic
 - :func:`~xpcsjax.viz.nlsq_plots.plot_simulated_data` — single-panel fitted heatmap
-- :func:`~xpcsjax.viz.diagnostics.compute_diagonal_overlay_stats` — diagonal-trace stats
+- :func:`~xpcsjax.viz.diagnostics.compute_diagonal_overlay_stats` — diagonal-trace
+  stats, returned as a ``DiagonalOverlayResult``
 
 Pass ``save_path=None`` to keep the Figure open for further customization;
 pass ``save_path=Path(...)`` to save and close.

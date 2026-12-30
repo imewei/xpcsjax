@@ -58,7 +58,6 @@ block. Keep the ``__main__`` guard: the parallel workers re-import the script.
 
         data = load_xpcs_data(str(config_path))
         cm = ConfigManager(str(config_path))
-        cm.load_config()
         data = apply_angle_filtering_for_optimization(data, cm)
 
         ms_result = fit_nlsq_multistart(data, cm)
@@ -72,8 +71,9 @@ block. Keep the ``__main__`` guard: the parallel workers re-import the script.
 enabled there (``optimization.nlsq.multi_start.enable: true``) or the
 call raises ``ValueError``. The return value is a
 :class:`~xpcsjax.optimization.nlsq.multistart.MultiStartResult`; its
-``best`` field is the winning start ("best" is decided by minimum
-unweighted residual sum of squares on converged starts) and
+``best`` field is the winning start ("best" is the lowest cost under the
+configured ``loss`` among eligible starts; for ``loss: linear``, the lowest
+chi-squared) and
 ``to_optimization_result()`` repacks that winner as an ordinary
 :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`.
 
@@ -95,7 +95,8 @@ values are always added. Each remaining start is an independent fit.
 
    ``fit_nlsq_multistart`` runs the starts **in parallel by default**:
    with the default config (``multi_start.n_workers: 0`` → auto =
-   ``min(os.cpu_count(), n_starts)``) it dispatches each start to a
+   the smaller of the CPUs this process may use and the starts left after
+   screening) it dispatches each start to a
    spawn-context ``ProcessPoolExecutor``. It falls back to serial only
    for large datasets (> 500,000 points when ``n_workers > 1``) or when
    ``n_workers == 1``. Set ``multi_start.n_workers: 1`` to force serial

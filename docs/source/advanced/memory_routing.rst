@@ -67,9 +67,8 @@ pure memory-based selector:
 The resulting :class:`xpcsjax.optimization.nlsq.StrategyDecision` carries the chosen strategy,
 the threshold used, both memory estimates, and a human-readable
 ``reason`` string explaining why the branch was taken. That ``reason``
-is surfaced on
-:class:`~xpcsjax.optimization.nlsq.results.OptimizationResult` via
-``result.streaming_diagnostics`` and ``result.stratification_diagnostics``.
+is logged; the result stores it only for out-of-core fits, as
+``result.device_info["decision"]``.
 
 Implementation pieces
 ---------------------
@@ -87,9 +86,8 @@ Implementation pieces
 
 :func:`~xpcsjax.optimization.nlsq.estimate_peak_memory_gb`
     Computes the expected peak working set for the full-Jacobian
-    path. Inputs are ``n_points`` and ``n_params`` (the active
-    parameters from
-    :meth:`~xpcsjax.config.ConfigManager.get_active_parameters`).
+    path. Inputs are ``n_points`` and ``n_params`` (the length of the
+    optimised vector, scaling included).
     The estimate is ``n_points × n_params × 8`` bytes times
     ``jacobian_overhead`` (default 6.5), which covers autodiff and JIT
     intermediates, stratification copies and solver working memory.
@@ -108,15 +106,15 @@ but xpcsjax does not call it. The reasons are concrete:
   chunking under :mod:`xpcsjax.optimization.nlsq.strategies` and the
   parallel accumulator paths. NLSQ's selector cannot reach into
   those layers.
-- The ``HYBRID_STREAMING`` strategy is xpcsjax-specific: NLSQ has
-  no equivalent for it, and forcing NLSQ's selector to act would
-  inappropriately route extreme-scale problems to ``OUT_OF_CORE``.
+- The decision to use ``HYBRID_STREAMING`` is made by xpcsjax; the
+  streaming optimizer itself is NLSQ's.
 
 .. note::
 
    The upstream NLSQ library still owns the actual trust-region
    solve once xpcsjax has assembled the (possibly streamed)
-   Jacobian or normal equations. The split is **strategy** versus
+   Jacobian or normal equations, except on ``OUT_OF_CORE``, which runs
+   xpcsjax's own damped loop. The split is **strategy** versus
    **solver**, not memory versus compute.
 
 Tuning ``memory_fraction``
@@ -139,13 +137,13 @@ The default ``memory_fraction`` is clamped to
           memory_fraction=0.25,
       )
 
-- On a dedicated fitting node, a larger fraction keeps the
-  ``STANDARD`` path active longer:
+- On a dedicated fitting node, a larger fraction than the default 0.75
+  (0.9 is the maximum) keeps the ``STANDARD`` path active longer:
 
   .. code-block:: python
 
       decision = select_nlsq_strategy(
-          n_points=n_points, n_params=n_params, memory_fraction=0.6,
+          n_points=n_points, n_params=n_params, memory_fraction=0.9,
       )
 
 The clamps prevent denial-of-service either way: values below
@@ -166,6 +164,6 @@ The chosen strategy is reported on the returned
     result.nlsq_diagnostics            # upstream NLSQ metadata
 
 If a fit unexpectedly takes the ``HYBRID_STREAMING`` branch on a
-small problem, the ``reason`` field in those diagnostics usually
+small problem, the logged ``reason`` usually
 points to a misconfigured ``memory_fraction`` or a process running
 under another tool's memory limit.

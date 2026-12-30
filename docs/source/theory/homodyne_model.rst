@@ -360,13 +360,12 @@ The signature is
 
    HomodyneModel.compute_c2(
        params, phi_angles, contrast=0.5, offset=1.0
-   ) -> jnp.ndarray  # shape (n_phi, n_time, n_time)
+   ) -> np.ndarray  # shape (n_phi, n_time, n_time)
 
 For ``static_isotropic``/``static_anisotropic`` the ``params``
-vector is truncated to the 3-entry diffusion block. The ``contrast`` and
-``offset`` arguments are scalars when the anti-degeneracy controller uses
-``constant`` or ``averaged`` scaling, and per-angle arrays when it uses
-``individual``. The pipeline that drives this dispatch lives
+vector is truncated to the 3-entry diffusion block. ``contrast`` and
+``offset`` are scalars applied to every angle. For per-angle values, call
+``compute_c2_single_angle`` once per angle. The fitting pipeline lives
 in :mod:`xpcsjax.optimization.nlsq`.
 
 Connection to rheology

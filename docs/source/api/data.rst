@@ -81,6 +81,9 @@ Returned dictionary contract
      - Experimental ``g2`` correlation. Shape ``(n_phi, n_time, n_time)``,
        also for a single angle.
 
+The boolean ``_degraded`` is always present. ``load_degradations`` (the reasons) and
+``frames_clamped_at_end`` appear only when they apply.
+
 The array types above are the loader's internal NumPy form. With the default
 ``v2_features.output_format: "auto"`` the loader converts every array to a
 float64 JAX array before returning (JAX is a hard dependency); set

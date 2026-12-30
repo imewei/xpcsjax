@@ -128,7 +128,7 @@ To run everything in parallel (recommended on multi-core machines):
 
 .. code-block:: shell
 
-   make test-parallel          # tests/ with -n auto
+   make test-all-parallel      # tests/ with -n auto, then the heavy nodes serially
 
 Smoke and verify gates
 ----------------------
@@ -138,7 +138,7 @@ checkpoint.
 
 ``make test-smoke``
     Runs the full ``tests/`` tree in parallel under ``-x`` (fail
-    fast) and ``-q`` (quiet output), with the four heavy/flaky nodes
+    fast) and ``-q`` (quiet output), with the slow or flaky nodes
     listed in the Makefile's ``HEAVY_NODES`` deselected. Equivalent to:
 
     .. code-block:: shell
@@ -169,8 +169,9 @@ checkpoint.
     ``make format && make test-smoke``.
 
 ``make test-quick``
-    Fastest variant: ``pytest tests -v -x --tb=no -q``. Useful for
-    seeing only failures while iterating.
+    Serial run of the whole suite with minimal output
+    (``pytest tests -v -x --tb=no -q``); stops at the first failure.
+    ``make test-smoke`` is faster.
 
 JAX environment for tests
 -------------------------

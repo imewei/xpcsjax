@@ -16,7 +16,7 @@ homodyne pipeline in three places:
    making the multi-angle problem identifiable.
 3. :func:`xpcsjax.optimization.nlsq.fit_nlsq` returns a single
    :class:`xpcsjax.optimization.nlsq.results.OptimizationResult` (as for
-   homodyne); the joint fit's per-angle reduced :math:`\chi^2` is recorded
+   homodyne); the joint fit's per-angle sum of squared residuals is recorded
    under ``result.nlsq_diagnostics['chi2_per_angle']``, and the per-angle
    scaling is reconstructed mode-agnostically with
    :func:`xpcsjax.optimization.nlsq.heterodyne_views.reconstruct_per_angle_scaling`
@@ -39,8 +39,8 @@ The public-API surface is identical to homodyne:
 
 As for homodyne, ``result`` is a single ``OptimizationResult`` for the
 joint multi-angle fit. The per-angle detail lives under
-``result.nlsq_diagnostics`` — read the per-stratum reduced
-:math:`\chi^2` with the helper in
+``result.nlsq_diagnostics`` — read the per-stratum sum of squared
+residuals with the helper in
 :mod:`xpcsjax.optimization.nlsq.heterodyne_views`:
 
 .. code-block:: python
@@ -48,7 +48,7 @@ joint multi-angle fit. The per-angle detail lives under
    from xpcsjax.optimization.nlsq.heterodyne_views import per_angle_chi2
 
    for phi, c in zip(data["phi_angles_list"], per_angle_chi2(result)):
-       print(f"phi={phi:6.1f} deg  reduced chi2={c:.3f}")
+       print(f"phi={phi:6.1f} deg  ssr={c:.3g}")
 
 The per-angle order matches ``phi_angles_list`` in the loaded data
 dictionary.
@@ -118,8 +118,8 @@ The mode is controlled by the ``per_angle_mode`` field of the
 
    optimization:
      nlsq:
-       max_iterations: 2000
-       tolerance: 1.0e-8
+       max_nfev: 2000              # per angle
+       ftol: 1.0e-8
        anti_degeneracy:
          per_angle_mode: auto
 
@@ -155,7 +155,8 @@ Its ``nlsq_diagnostics`` records each stratum's chi-squared under
 so reconstruct it with
 :func:`~xpcsjax.optimization.nlsq.heterodyne_views.reconstruct_per_angle_scaling`
 rather than reading raw keys. The 14 physics parameters are shared across
-strata, while the per-angle scaling is allowed to vary.
+strata. The scaling is one shared pair by default at 3 or more angles, and
+varies per angle only in ``individual`` mode.
 
 A complete heterodyne example
 -----------------------------
@@ -178,8 +179,6 @@ A starter heterodyne YAML:
      time_unit: seconds
      scattering:
        wavevector_q: 0.015
-     geometry:
-       stator_rotor_gap: 1.0e-3
 
    initial_parameters:
      parameter_names:
@@ -203,10 +202,11 @@ A starter heterodyne YAML:
 
      values: [1.0e+4, 0.0, 0.0, 1.0e+4, 0.0, 0.0, 1.0e+3, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
 
-     # per-angle contrast/offset are configured separately, not appended here
-     per_angle_scaling:
-       contrast: null
-       offset: null
+   # starting contrast/offset, used by some individual-scaling solves; the
+   # others estimate them from the data
+   # scaling:
+   #   initial_contrast: 0.5
+   #   initial_offset: 1.0
 
    parameter_space:
      bounds:
@@ -219,8 +219,8 @@ A starter heterodyne YAML:
 
    optimization:
      nlsq:
-       max_iterations: 2000
-       tolerance: 1.0e-8
+       max_nfev: 2000              # per angle
+       ftol: 1.0e-8
 
 And a driver script:
 
@@ -237,21 +237,21 @@ And a driver script:
          f"quality={result.quality_flag}  "
          f"reduced chi2={result.reduced_chi_squared:.3f}")
 
-   # Per-angle reduced chi-squared spots which strata fit worst.
+   # The per-angle sum of squared residuals spots which strata fit worst.
    for phi, c in zip(data["phi_angles_list"], per_angle_chi2(result)):
-       print(f"  phi={phi:6.1f}  reduced_chi2={c:.3f}")
+       print(f"  phi={phi:6.1f}  ssr={c:.3g}")
 
 When to dig into per-stratum results
 ------------------------------------
 
 A heterodyne fit is healthy when the joint ``quality_flag`` is
 ``"good"`` (or ``"marginal"``), ``convergence_status == "converged"``,
-and the per-angle reduced :math:`\chi^2` (``per_angle_chi2``) values are
+and the per-angle sums of squared residuals (``per_angle_chi2``) are
 comparable with each other. The loader supplies no per-point uncertainties, so
 the absolute value depends on the noise level and need not be near 1. Triage by
 stratum:
 
-* If only a handful of strata have a high reduced :math:`\chi^2`,
+* If only a handful of strata have a high sum of squared residuals,
   suspect the underlying data quality at those phi angles (beam-stop,
   detector defects).
 * If most strata fit poorly, the configuration itself is likely
@@ -275,8 +275,8 @@ to keep the schema unified with homodyne:
 
    optimization:
      nlsq:
-       max_iterations: 2000
-       tolerance: 1.0e-8
+       max_nfev: 2000              # per angle
+       ftol: 1.0e-8
        multi_start:
          enable: true
          n_starts: 8
@@ -284,7 +284,9 @@ to keep the schema unified with homodyne:
          enable: true
          per_angle_mode: auto
 
-Unrecognised ``optimization.nlsq`` keys are ignored with a warning. The
+Unrecognised ``optimization.nlsq`` keys are ignored with a warning.
+``max_iterations`` and ``tolerance`` are recognised but have no effect on
+``two_component`` fits; use ``max_nfev`` and ``ftol``. The
 execution strategy (see :doc:`/user_guide/nlsq_fitting`) is chosen once per fit
 from the total number of data points.
 

@@ -85,6 +85,10 @@ result = fit_nlsq(data, "config.yaml")
 print(result.parameters)
 ```
 
+The CLI and the GUI apply the config's `phi_filtering` window. `fit_nlsq` does not: in
+Python, call `xpcsjax.data.apply_angle_filtering_for_optimization(data, config_manager)`
+on the loaded data first.
+
 The YAML config's `analysis_mode` field selects the physics model and parameter set:
 
 | `analysis_mode` | Lineage | Model | Physics params |
@@ -96,8 +100,9 @@ The YAML config's `analysis_mode` field selects the physics model and parameter 
 
 `fit_nlsq` returns a single `OptimizationResult` for every mode (`result.parameters` is a
 NumPy array). Heterodyne (`two_component`) fits all phi angles jointly and packs the
-multi-angle result into that same object. Two per-angle scaling parameters (`contrast`,
-`offset`) are appended automatically for every azimuthal angle in all modes.
+multi-angle result into that same object. Homodyne results hold one `contrast`/`offset`
+pair per angle. `two_component` results hold one shared pair by default at 3 or more
+angles, one pair per angle in `individual` mode, and none in `constant` mode.
 
 ### Data flow
 
@@ -137,8 +142,8 @@ workbench with:
 xpcsjax-gui      # or: xj-gui
 ```
 
-Load a config, run fits, and browse per-angle results and residual maps. The fit
-runs in a JAX-free worker process so the UI stays responsive;
+Load a config, run fits, and browse per-angle results and residual maps. The GUI
+process is JAX-free; fits run in a separate worker process, so the UI stays responsive.
 `xpcsjax-gui -platform offscreen` does a headless smoke run.
 
 **Shell completion.** After install, wire up tab-completion (bash/zsh; fish is a
@@ -226,8 +231,8 @@ their defaults:
 
 The velocity exponent is `v_beta` and the flow angle `phi0_het` in the registry —
 deliberately distinct from homodyne's `beta` / `phi0` to avoid name collisions. As with
-homodyne, 2 per-angle scaling parameters (`contrast`, `offset`) are tracked per azimuthal
-angle but live outside the 14-element physics vector. Per-angle scaling modes
+homodyne, the scaling parameters (`contrast`, `offset`) live outside the 14-element
+physics vector; how many are fitted depends on the per-angle mode (see above). Per-angle scaling modes
 `constant` / `averaged` / `individual` (resolved from `auto`) reach full parity with the
 source heterodyne package's `fit_nlsq_multi_phi`.
 

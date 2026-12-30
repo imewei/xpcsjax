@@ -47,7 +47,8 @@ the same escapes through the ``global_escape_kind`` argument of their own
 solvers (``constant`` searches physics only).
 
 Both escapes are **keep-better** — they are accepted only if their data-only
-SSR beats the plain NLSQ joint fit — and **best-effort fall back** to the plain
+cost under the configured ``loss`` (the SSR for ``linear``) is no worse than the
+plain NLSQ joint fit — and **best-effort fall back** to the plain
 joint fit on failure. This is the joint-fit global escape; the per-angle
 escapes were already real. Together these closed the joint-escape parity gap
 with ``laminar_flow``. The escapes are strategy-level and do **not** touch the
@@ -58,7 +59,10 @@ An escape result is tagged ``nlsq_diagnostics["global_escape"]`` (``"cmaes"`` or
 construction**, carries NaN ``covariance`` / ``uncertainties`` and
 ``n_iterations=0`` — the escape returns a pre-accepted (compared-and-kept)
 vector with no covariance solve, so consumers needing uncertainties should
-detect an escape result via the ``global_escape`` tag.
+detect an escape result via the ``global_escape`` tag. When the search does not
+win, the tag is ``"cmaes_warmstart_kept"``, ``"multistart_warmstart_kept"`` or
+``"multistart_default_kept"``. ``"cmaes_warmstart_auto_skip"`` means the search was
+skipped; it keeps the plain fit's covariance, and the other tags have none.
 
 Defense Layers
 --------------
@@ -72,8 +76,8 @@ A ``two_component`` fit below 1M points normally runs on the shared engine route
 solve (``fit_nlsq_multi_phi``, called the standard path below) runs when CMA-ES
 or flat ``multistart`` is on, or when the engine route declines or fails
 (duplicate phi, masking or non-uniform weights, non-unit weights under a robust
-loss, fixed or tied physics). A single-angle fit runs both and keeps the lower
-chi-squared.
+loss, fixed or tied physics). A single-angle fit runs both and keeps the one
+with the lower cost under the configured loss (chi-squared for ``linear``).
 
 .. list-table:: Layer activation by path
    :header-rows: 1
@@ -136,6 +140,14 @@ L2: Hierarchical optimization
   (used by the STREAMING path below) — see the follow-up tracking item for
   unifying with homodyne's helper.
 
+  **Stratified least-squares path (1M points and up):** runs only with
+  ``execute_layers: true`` and ``individual`` scaling, starting from the
+  baseline solve, and is kept only if it is no worse. ``max_outer_iterations``,
+  ``physical_max_iterations`` and ``per_angle_max_iterations`` come from the
+  ``hierarchical`` block. An absent or ``null`` stage limit means unlimited: the
+  stage stops on its tolerance, or when the loss falls by less than 1e-9
+  (relative) over 20 iterations.
+
   ``constant`` mode is the stage-1 solve itself, so it has no stage 2 and
   reports ``hierarchical_scope='constant_mode_no_stage2'`` when
   ``enable_hierarchical`` was requested anyway.
@@ -153,8 +165,10 @@ L2: Hierarchical optimization
   :class:`~xpcsjax.optimization.nlsq.hierarchical.HierarchicalOptimizer`
   expects, so **no permutation is needed**; the vector is passed straight
   through as ``p0``. The loss, gradient and Hessian are computed in chunks of
-  ``chunk_size`` rows. Covariance on this path is computed from the Hessian
-  of the loss function (``2 s^2 (H^{-1})``, with no pseudo-inverse); it becomes an
+  ``chunk_size`` rows. Under ``loss: linear`` the covariance on this path is
+  computed from the Hessian of the loss function (``2 s^2 (H^{-1})``, with no
+  pseudo-inverse); under any other loss it is the reweighted Gauss-Newton
+  covariance. The Hessian form becomes an
   all-NaN placeholder (``info["covariance_is_placeholder"] = True``) when the
   Hessian computation raises or the Hessian is non-finite, not positive-definite
   or numerically rank-deficient. When the L4 monitor runs its post-solve
@@ -168,10 +182,8 @@ L3: Adaptive CV regularization
   Activated by ``config.regularization_mode != 'none'``. Instantiates
   ``adaptive_regularization.AdaptiveRegularizer`` keyed to the per-angle
   scaling groups (contrast + offset) and appends JAX-traceable penalty
-  rows to the augmented residual. On the standard path, ``'adaptive'``
-  takes the relative/CV penalty branch and every other value except
-  ``'none'`` takes the absolute branch. That currently includes the nested
-  YAML ``mode: "relative"``, which is passed through unchanged.
+  rows to the augmented residual. Every value except ``'none'`` applies the
+  same CV penalty on the standard path.
   Active group indices and penalty weights are recorded in
   ``result.nlsq_diagnostics['regularization']``.
 
@@ -273,9 +285,8 @@ Parity contract: mechanism + objective, not rtol=1e-10
 The parity contract for heterodyne streaming anti-degeneracy is **mechanism +
 objective parity** with ``laminar_flow`` streaming — not the ``rtol=1e-10``
 bit-identical gate used by the homodyne characterization baselines. The
-rtol=1e-10 gate is homodyne-specific: it tests whether xpcsjax's JAX rewrite
-reproduces the upstream ``homodyne`` package's numerical output to near
-machine precision. Heterodyne fits a structurally different model, so the
+rtol=1e-10 gate is homodyne-specific: it tests that the homodyne engine still
+matches its committed golden snapshots. Heterodyne fits a structurally different model, so the
 equivalent contract is:
 
 1. **Mechanism parity** — the same defense layers (L1–L4) are wired on the

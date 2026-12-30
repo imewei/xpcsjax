@@ -83,13 +83,17 @@ Key fit flags:
 ``--phi``
    Space-separated φ angles in degrees to analyse (``type=float``,
    ``nargs="+"``, e.g. ``--phi 0 45 90``); overrides the config. Every angle
-   must be finite (``nan`` and ``inf`` are rejected). The
+   must be finite (``nan`` and ``inf`` are rejected). If any requested angle has
+   no data within 1°, none is selected: a warning is logged and the configured
+   ``phi_filtering`` applies. The
    comma-separated string flag is the separate ``--phi-angles``, scoped to
    simulated-data plotting.
 ``--multistart`` / ``--no-multistart`` / ``--multistart-n N``
    Enable, disable, or size the Latin-hypercube multistart.
 ``--max-iterations`` / ``--tolerance``
-   Trust-region iteration cap and convergence tolerance.
+   Trust-region iteration cap and convergence tolerance. ``--max-iterations``
+   has no effect on ``two_component`` or out-of-core fits; ``--tolerance`` has
+   none on the sequential route.
 ``--initial-*``
    Per-parameter initial-value overrides:
 
@@ -121,7 +125,7 @@ By default a fit also generates diagnostic plots (``--plot``; suppress with
 ``--no-plot``). Plot-specific flags:
 
 ``--save-plots``
-   Write fit-comparison plots to the output directory.
+   Write fit-comparison plots to ``<output>/plots``.
 ``--plotting-backend {auto,matplotlib,datashader}``
    Rendering backend (default ``auto``; Datashader is the fast path).
 ``--parallel-plots``

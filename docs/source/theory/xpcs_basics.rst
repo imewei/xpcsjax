@@ -249,8 +249,9 @@ Fit objective
 -------------
 
 Given measured :math:`\{c_2^{ij,\,\mathrm{meas}}\}` and a forward model
-:math:`c_2^{\mathrm{model}}(\theta)`, the NLSQ engine minimises a weighted
-sum of squared residuals,
+:math:`c_2^{\mathrm{model}}(\theta)`, the NLSQ engine minimises, under
+``loss: linear`` (the default ``soft_l1`` minimises a robust function of the same
+residuals), a weighted sum of squared residuals,
 
 .. math::
 

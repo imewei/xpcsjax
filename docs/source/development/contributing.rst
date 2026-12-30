@@ -41,7 +41,7 @@ This installs Sphinx, the Furo theme, ``sphinx-copybutton``,
    ``uv.lock`` is the single source of truth for dependency versions.
    Never run a bare ``pip install`` in the project virtual environment.
    If you need a new dependency, edit :file:`pyproject.toml` and re-run
-   ``uv sync`` so that the lock file is updated atomically.
+   ``uv sync --extra dev`` so that the lock file is updated atomically.
 
 Verifying the install
 ~~~~~~~~~~~~~~~~~~~~~
@@ -167,7 +167,7 @@ Before pushing a branch or opening a pull request, run:
 1. Linting (``ruff check .``).
 2. Type checking (advisory, output truncated to the summary line).
 3. Smoke tests (``pytest tests -n auto -v --tb=short -x -q``, with the
-   four slow or flaky nodes in the Makefile's ``HEAVY_NODES``
+   slow or flaky nodes in the Makefile's ``HEAVY_NODES``
    deselected; see :doc:`testing`).
 
 If only static checks are needed, use:

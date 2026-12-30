@@ -141,10 +141,13 @@ Fix
 
      names = cfg.get_active_parameters()
      bounds = {b["name"]: b for b in cfg.get_parameter_bounds()}  # also contrast/offset
-     init = cfg.get_initial_parameters()      # dict[str, float], keyed by name
+     # keyed by name; fixed parameters are left out. With ``values: null`` these
+     # are bound midpoints, not the start a homodyne fit uses.
+     init = cfg.get_initial_parameters()
      for n in names:
-         b, x0 = bounds[n], init[n]
-         print(f"{n:>12s} init={x0:.3e}  bounds=[{b['min']:.3e}, {b['max']:.3e}]")
+         b, x0 = bounds[n], init.get(n)
+         start = "fixed" if x0 is None else f"{x0:.3e}"
+         print(f"{n:>12s} init={start}  bounds=[{b['min']:.3e}, {b['max']:.3e}]")
 
 * Widen the bounds on the offending parameters.
 * If the bounds genuinely should be tight, force a multistart with
@@ -383,7 +386,8 @@ Enabling verbose logging
 
 xpcsjax uses standard ``logging``. To see the strategy router, the
 anti-degeneracy controller, and the NLSQ adapter at maximum verbosity,
-configure the root logger before the first xpcsjax call:
+configure the root logger, then set the level of the ``xpcsjax`` logger, which
+the first import resets to ``INFO``:
 
 .. code-block:: python
 
@@ -393,9 +397,11 @@ configure the root logger before the first xpcsjax call:
        format="%(asctime)s %(name)s %(levelname)s %(message)s",
    )
 
-   import xpcsjax
-   data = xpcsjax.load_xpcs_data("config.yaml")
-   result = xpcsjax.fit_nlsq(data, "config.yaml")
+   from xpcsjax import fit_nlsq, load_xpcs_data
+   logging.getLogger("xpcsjax").setLevel(logging.DEBUG)
+
+   data = load_xpcs_data("config.yaml")
+   result = fit_nlsq(data, "config.yaml")
 
 For lower-noise diagnostics, set ``INFO`` instead of ``DEBUG``. The
 JAX backend loggers are silenced at ``ERROR`` level by xpcsjax's

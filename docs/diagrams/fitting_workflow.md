@@ -71,9 +71,10 @@ graph TB
   (the homodyne rtol=1e-10 parity baselines included).
 - **`two_component` joint escapes** (CMA-ES / flat multistart) keep-better vs the plain NLSQ joint fit
   and fall back to it on failure; an escape result is tagged
-  `nlsq_diagnostics["global_escape"]` and carries NaN covariance by construction.
+  `nlsq_diagnostics["global_escape"]` and carries NaN covariance by construction, except
+  `cmaes_warmstart_auto_skip`, which is the plain fit with its own covariance.
 - **Engine route**: the in-memory in-scope-mode path routes through the shared
   `StratifiedResidualFunctionJIT` engine for procedural parity between homodyne
   and heterodyne (no-worse SSR, not bit-identical). If it declines or fails,
   `fit_nlsq_multi_phi` runs instead. A single-angle fit runs both and keeps the
-  lower chi-squared.
+  one with the lower configured-loss cost (chi-squared for `loss: linear`).

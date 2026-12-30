@@ -282,7 +282,9 @@ Fitting the model to data
 -------------------------
 
 Given measured :math:`\{c_2^{kij,\,\mathrm{meas}}\}` and the forward model
-in Equation :eq:`cf_per_angle`, the NLSQ engine in xpcsjax minimises
+in Equation :eq:`cf_per_angle`, the NLSQ engine in xpcsjax minimises, under
+``loss: linear`` (the default ``soft_l1`` minimises a robust function of the same
+residuals),
 
 .. math::
 

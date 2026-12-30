@@ -96,8 +96,8 @@ shear exponent ``beta`` and flow angle ``phi0``.
     optimization:
       method: "nlsq"
       nlsq:
-        max_iterations: 2000
-        tolerance: 1.0e-10
+        max_nfev: 2000              # per angle
+        ftol: 1.0e-10
         xtol: 1.0e-10
         gtol: 1.0e-10
         cmaes:
@@ -123,7 +123,8 @@ Running the fit
     # result.nlsq_diagnostics)
 
     print(type(result).__name__, float(result.reduced_chi_squared))
-    # OptimizationResult 1.07   (illustrative)
+    # OptimizationResult 1.2e-05   (illustrative; unweighted unless the data
+    # carries sigma, so do not compare with 1)
 
 Inspecting per-angle results
 ----------------------------
@@ -148,7 +149,7 @@ recovers the per-angle ``contrast`` / ``offset``.
     chi2 = per_angle_chi2(result)  # one entry per angle
 
     for angle_deg, c in zip(phi, chi2, strict=True):
-        print(f"phi={float(angle_deg):7.2f}  chi2_red={float(c): .4e}")
+        print(f"phi={float(angle_deg):7.2f}  chi2={float(c): .4e}")
 
     scaling = reconstruct_per_angle_scaling(result, phi, "auto", {"n_physics": 14})
     print("physics params:", result.parameters[-14:])
@@ -163,8 +164,8 @@ Per-angle reparameterisation in the multi-angle setting
 -------------------------------------------------------
 
 With many angles, the per-angle scaling space picks up additional null
-directions: angles near ``phi0_het`` are insensitive, angles in the
-flow-perpendicular direction are dominant. Layer 1
+directions: angles along the flow direction carry the velocity signal, and
+flow-perpendicular angles are insensitive to it. Layer 1
 (:class:`~xpcsjax.optimization.nlsq.per_angle_mode.PerAngleScalingPlan`,
 resolved from ``per_angle_mode`` by
 :func:`~xpcsjax.optimization.nlsq.per_angle_mode.resolve_per_angle_mode`)

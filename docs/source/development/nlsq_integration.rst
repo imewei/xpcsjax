@@ -204,7 +204,7 @@ floor in :file:`pyproject.toml` safely.
 
       dependencies = [
           ...
-          "nlsq>=0.8.NN",   # bumped from 0.8.1
+          "nlsq>=0.8.NN",   # bumped from 0.8.2
           ...
       ]
 
@@ -212,7 +212,7 @@ floor in :file:`pyproject.toml` safely.
 
    .. code-block:: shell
 
-      uv sync
+      uv sync --extra dev
 
 3. **Run the integration smoke check.**
 

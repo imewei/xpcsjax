@@ -93,7 +93,6 @@ the YAML to decide which parameters are active.
 
     data = load_xpcs_data(str(config_path))
     cm = ConfigManager(str(config_path))
-    cm.load_config()
     # The CLI applies phi_filtering itself; in Python, apply it explicitly.
     data = apply_angle_filtering_for_optimization(data, cm)
 

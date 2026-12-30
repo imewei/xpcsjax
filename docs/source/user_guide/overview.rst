@@ -34,7 +34,7 @@ analysis is a composition of two calls:
    print(result.parameters)
    print(result.reduced_chi_squared)
 
-:func:`xpcsjax.data.xpcs_loader.load_xpcs_data` returns a plain ``dict`` with five keys:
+:func:`xpcsjax.data.xpcs_loader.load_xpcs_data` returns a plain ``dict`` with at least these five keys:
 ``wavevector_q_list``, ``phi_angles_list``, ``t1``, ``t2``, ``c2_exp``.
 The full layout is documented in :doc:`/user_guide/data_loading`.
 

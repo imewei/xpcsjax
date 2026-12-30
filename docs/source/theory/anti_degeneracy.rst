@@ -68,8 +68,7 @@ The weak shear gradient
 Earlier versions of this page described a sign cancellation of the shear
 gradient between opposite angles. There is none. The shear factor depends on
 :math:`\phi` only through :math:`s = \cos(\phi - \phi_0)\,\Gamma`, inside
-an even function (:math:`\mathrm{sinc}^2` in the derivation,
-:math:`[\sin\Phi/\Phi]^4` in the kernel). By the chain rule,
+an even function (:math:`\mathrm{sinc}^2`, in the derivation and in the kernel). By the chain rule,
 
 .. math::
 
@@ -184,7 +183,7 @@ alternating between two
 optimisation stages that operate on disjoint parameter blocks.
 
 **Stage 1 --- physical parameters only.** Per-angle scaling parameters are
-frozen at their current values. The trust-region solver receives the full
+frozen at their current values. The bounded L-BFGS solver receives the full
 gradient signal on :math:`(D_0, \alpha, D_\mathrm{offset},
 \dot{\gamma}_0, \beta_\gamma, \dot{\gamma}_\mathrm{offset}, \phi_0)`
 without dilution from the scaling block.
@@ -348,6 +347,12 @@ The five layers compose differently depending on the optimisation path. For
      - inactive (no penalty)
      - observes (``averaged``)
      - --
+   * - Hybrid streaming, ``laminar_flow`` (``individual``)
+     - yes
+     - yes
+     - yes
+     - observes
+     - yes (:math:`N_\phi > 3`)
    * - CMA-ES escape
      - yes
      - --
@@ -357,17 +362,20 @@ The five layers compose differently depending on the optimisation path. For
 
 Layers 2--4 are specific to gradient-based solves and do not run in the CMA-ES
 search. Layer 5 does: for ``laminar_flow`` the per-angle weights are folded into
-``sigma``. Layer 1 (parameter-space reduction) is, however, essential for
+``sigma``. On this path the angles are converted to radians twice (kept for
+upstream parity), so the weights are nearly uniform. Layer 1 (parameter-space reduction) is, however, essential for
 CMA-ES too --- it reduces the search dimension from :math:`53` to
 :math:`9` for a 23-angle laminar-flow fit and is the difference between a
 tractable and an intractable global search.
 
-The hybrid-streaming row covers only the ``laminar_flow`` fits that stream.
-They skip Layer 2 and apply no shear weighting. Layer 4 also observes a
+The hybrid-streaming rows cover only the ``laminar_flow`` fits that stream.
+In ``individual`` mode, shear weighting turns Layer 2 on even with
+``hierarchical.enable: false`` (a warning is logged). ``averaged`` and
+``constant`` fits skip Layer 2 and apply no shear weighting. Layer 4 also observes a
 ``constant`` fit whose quantile estimate fails, because the scaling pair is
 then optimised.
 
-With Layer 3 enabled (the default), these fits still build the regularizer, so
+With Layer 3 enabled (the default), ``averaged`` and ``constant`` fits still build the regularizer, so
 ``info["anti_degeneracy"]["adaptive_regularization_enabled"]`` is ``True``. The
 solve carries no penalty, and ``nlsq_diagnostics["regularization_active"]`` is
 ``False``. In ``averaged`` mode, and wherever else the scaling pair is
@@ -476,8 +484,8 @@ Notes on the recommendations:
   cross-group CV penalty is identically zero. L3 only bites once there are
   :math:`\geq 2` groups (``individual``).
 * **CMA-ES** (a separate escape path, not a layer) is rarely needed for static
-  modes, often needed for ``laminar_flow``, and routinely engaged for
-  ``two_component`` (14-D, wide parameter scales).
+  modes and more often useful for ``laminar_flow`` and ``two_component`` (14-D, wide
+  parameter scales). It is off by default; enable it in the config.
 
 Configuration
 -------------
@@ -506,7 +514,7 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
 
      regularization:                      # -> regularization_* fields
        enable: true                       # false switches L3 off
-       mode: "relative"                   # regularization_mode: "absolute" | "relative" | "auto"
+       mode: "relative"                   # regularization_mode: "absolute" | "relative" | "auto" | "none"
        lambda: 1.0                        # regularization_lambda
        target_cv: 0.10                    # regularization_target_cv
        target_contribution: 0.10          # regularization_target_contribution
@@ -521,6 +529,11 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
        enable: true
        min_weight: 0.3
        alpha: 1.0
+
+The two stage limits show the ``laminar_flow`` values. The ``two_component``
+template sets both to ``null``: on its stratified least-squares path
+(``execute_layers``) an absent or ``null`` limit means unlimited, while hybrid
+streaming falls back to 100 and 50. See :doc:`heterodyne_anti_degeneracy`.
 
 ``enable``, ``per_angle_mode``, ``constant_scaling_threshold``, and
 ``execute_layers`` are the only top-level (non-nested) keys; every other

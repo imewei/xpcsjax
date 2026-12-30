@@ -313,9 +313,8 @@ Three consequences follow:
    configured ``dt`` (never inferred from the time array), up to
    :math:`\epsilon` before evaluating :math:`t^\alpha`. A zero or near-zero
    first frame therefore does not itself produce ``inf``/``NaN``. The
-   heterodyne kernel instead sets :math:`t^\alpha = 0` at :math:`t = 0`. In practice the data loader also starts the time grid
-   at the first frame's positive integration time, but xpcsjax does not
-   rely on that convention alone for numerical safety.
+   heterodyne kernel instead sets :math:`t^\alpha = 0` at :math:`t = 0`. The data loader's time
+   grid starts at 0, so this clamp is what protects the first frame.
 3. Because the integral is monotone non-decreasing in :math:`D_0` and is
    evaluated by a vectorised cumulative-trapezoid kernel, the Jacobian is
    dense and well-behaved. This is precisely the property that the

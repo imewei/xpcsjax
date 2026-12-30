@@ -69,20 +69,22 @@ the maintainer machine.
 The upstream NLSQ trust-region (Levenberg–Marquardt) solve is **pure JAX**:
 ``nlsq.common_jax._solve_lsq_trust_region_jax_impl`` is built from
 ``lax.while_loop`` / ``lax.cond`` under ``@jit`` and stays entirely
-on-device. NLSQ 0.6.12 ships **no compiled extensions** (no ``.so``, no
+on-device. NLSQ 0.8.2 ships **no compiled extensions** (no ``.so``, no
 ``.pyx``). Enabling GPU is therefore an *install + device-flag* change, not an
 optimizer rewrite.
 
 This makes the decision cheap to revisit empirically (point 4) and means the
 "deferral" carries no hidden engineering debt.
 
-4. Testing GPU is one command, so the bar is "measure, then decide"
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+4. Testing GPU is a small change, so the bar is "measure, then decide"
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Because ``xpcsjax/__init__.py`` uses ``os.environ.setdefault("JAX_PLATFORMS",
-"cpu")``, an exported ``JAX_PLATFORMS=cuda`` already overrides the pin with no
-code change. With a CUDA-enabled ``jaxlib`` installed, a GPU A/B run against a
-real dataset is immediate. The decision is data-gated, not speculative.
+"cpu")``, an exported ``JAX_PLATFORMS=cuda`` overrides the import-time pin. Every
+fit then calls ``configure_cpu_threading`` (:file:`xpcsjax/device/cpu.py`), which
+sets ``jax_default_device`` back to the CPU. A GPU A/B run against a real dataset
+therefore needs a CUDA-enabled ``jaxlib`` and a change to that function. The
+decision is data-gated, not speculative.
 
 .. _superseded-reasoning:
 

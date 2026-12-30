@@ -150,7 +150,7 @@ in the input data dictionary.
 
 .. note::
 
-   The full sixteen-parameter problem is overdetermined for any single
+   The full sixteen-parameter problem is not identifiable from a single
    phi angle; the multi-angle per-angle reparameterisation is what makes
    the fit identifiable in practice. See
    :doc:`/user_guide/heterodyne_workflow` for details.
@@ -197,12 +197,11 @@ fit is run:
    from xpcsjax import ConfigManager
 
    cfg = ConfigManager("xpcs_config.yaml")
-   cfg.load_config()
 
    print(cfg.analysis_mode)                 # AnalysisMode.LAMINAR_FLOW
    print(cfg.analysis_mode.value)           # "laminar_flow"  (bare string)
    print(cfg.get_active_parameters())       # e.g. ["D0", "alpha", "D_offset", ...]
-   bounds = cfg.get_parameter_bounds()      # list[dict] with 'name'/'min'/'max'/'type'
+   bounds = cfg.get_parameter_bounds()      # list[dict] with 'name'/'min'/'max'; contrast, offset too
    print([(b["name"], b["min"], b["max"]) for b in bounds])
 
 This is the recommended sanity check before launching a long fit on a

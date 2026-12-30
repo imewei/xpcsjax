@@ -136,7 +136,6 @@ overlay it on the data at one ``phi`` slice.
     from xpcsjax import HomodyneModel
 
     cm = ConfigManager(str(config_path))
-    cm.load_config()
     model = HomodyneModel(cm.config)
 
     phi = np.asarray(data["phi_angles_list"])

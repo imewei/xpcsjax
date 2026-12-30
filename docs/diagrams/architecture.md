@@ -70,7 +70,7 @@ graph TB
 
     subgraph front["Front Ends"]
         CLI["cli (argparse)"]
-        WORKER["gui.ipc.worker (subprocess, JAX-free MainWindow)"]
+        WORKER["gui.ipc.worker (subprocess, runs JAX)"]
     end
 
     subgraph out["Results, Visualization, GUI"]
@@ -132,7 +132,7 @@ graph TB
   a fallback after a better route fails, or as the heterodyne `LARGE` tier; a
   result it produced carries
   `chunked_gls_approximation` (`optimization/nlsq/chunked_gls.py`).
-- **`OptimizationResult`** is the cross-cutting bridge node (152 edges) consumed
+- **`OptimizationResult`** is the cross-cutting bridge node consumed
   by visualization and the GUI workbench.
 - **`service`** is the headless, argparse/Qt-free orchestration seam shared by
   the CLI and the GUI worker subprocess — both front ends load data and config

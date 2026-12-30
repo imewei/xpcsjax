@@ -54,8 +54,6 @@ A minimum-viable YAML for a static isotropic fit looks like:
      time_unit: seconds
      scattering:
        wavevector_q: 0.012
-     geometry:
-       stator_rotor_gap: 1.0e-3   # ignored by static modes
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
@@ -79,16 +77,16 @@ The result object can be inspected directly and serialised to disk:
 
 .. code-block:: python
 
-   print(result.parameters)         # 1-D array, length = active params
+   print(result.parameters)         # 1-D: contrasts, offsets, then physics
    print(result.uncertainties)      # same length, 1-sigma
    print(result.covariance.shape)   # (n_params, n_params)
    print(result.iterations)
    print(result.execution_time)     # wall seconds
-   print(result.device_info)        # populated by xpcsjax.device
+   print(result.device_info)        # filled in by the fit route
    print(result.quality_flag)       # 'good' | 'marginal' | 'poor' | 'unknown'
 
 The ``nlsq_diagnostics``, ``streaming_diagnostics``, and
-``stratification_diagnostics`` fields are structured dictionaries that
+``stratification_diagnostics`` fields (two dictionaries and a dataclass)
 record decisions made by the strategy selector, the anti-degeneracy
 controller, and the data-prep stage. They are intended to be machine-
 readable; see :doc:`/user_guide/interpreting_results` for the
@@ -117,7 +115,7 @@ The model takes a single ``config`` ``dict``:
            "dt": 0.05, "start_frame": 1, "end_frame": 2000,
            "frame_step": 1, "time_unit": "seconds",
            "scattering": {"wavevector_q": 0.012},
-           "geometry":   {"stator_rotor_gap": 1.0e-3},
+           "geometry":   {"stator_rotor_gap": 2.0e+6},  # Å; unused by static modes
        },
        "analysis_mode": "static_isotropic",
    }
@@ -134,7 +132,7 @@ After construction, the model exposes:
    * - ``time_array``
      - 1-D array of times derived from ``dt`` and the frame range.
    * - ``t1_grid``, ``t2_grid``
-     - The 2-D index grids used to evaluate :math:`g_2(t_1, t_2)`.
+     - The 2-D time grids (seconds) used to evaluate :math:`g_2(t_1, t_2)`.
    * - ``dt``
      - The frame-to-frame time step (seconds).
    * - ``wavevector_q``
@@ -184,8 +182,7 @@ correlation matrix:
    # c2_single.shape == (n_time, n_time)
 
 Both methods are JIT-compiled on first call and float64 throughout.
-The returned tensor is a ``jax.numpy.ndarray``; convert with
-``np.asarray(...)`` if you need NumPy for plotting.
+``compute_c2`` and ``compute_c2_single_angle`` return a ``numpy.ndarray``.
 
 A complete script
 -----------------
@@ -204,18 +201,19 @@ A complete script
    # Re-build the forward model so we can plot the fitted curve.
    from xpcsjax import HomodyneModel, ConfigManager
    cfg = ConfigManager("homodyne_config.yaml")
-   cfg.load_config()
 
    model = HomodyneModel(cfg.config)
    phi = data["phi_angles_list"]
-   # result.parameters = [contrast per angle, offset per angle, physics]
-   n_phi = len(phi)
+   # result.parameters = [contrast per angle, offset per angle, physics];
+   # the scaling slots are in ascending-phi order, one per unique angle
+   unique_phi, slot = np.unique(phi, return_inverse=True)
+   n_phi = len(unique_phi)
    c2_model = np.stack([
        np.asarray(model.compute_c2_single_angle(
            result.parameters[-3:],   # -7 for laminar_flow
            phi=float(p),
-           contrast=float(result.parameters[i]),
-           offset=float(result.parameters[n_phi + i]),
+           contrast=float(result.parameters[slot[i]]),
+           offset=float(result.parameters[n_phi + slot[i]]),
        ))
        for i, p in enumerate(phi)
    ])

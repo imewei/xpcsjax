@@ -26,6 +26,11 @@ Site                                          What it holds
 :file:`docs/source/changelog.rst`             User-facing milestone heading.
 :file:`CHANGELOG.md`                          Authoritative dated changelog entry.
 :file:`README.md`                             Citation block ``version = {…}``.
+:file:`conda-recipe/xpcsjax/meta.yaml`        ``{% set version = "…" %}``.
+:file:`uv.lock`                               The ``xpcsjax`` entry; ``uv lock`` updates it.
+:file:`xpcsjax/config/templates/`             ``config_version`` in the four templates.
+:file:`xpcsjax/cli/config_template.py`        ``config_version`` of the generated config.
+:file:`xpcsjax/config/manager.py`             ``config_version`` of the fallback config.
 ============================================  ===================================================
 
 ``conf.py`` reads the installed metadata through

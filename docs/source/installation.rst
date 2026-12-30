@@ -176,6 +176,8 @@ v0.1 ships CPU-only. To preview GPU paths in a v0.2 development build, set
 ``NLSQ_SKIP_GPU_CHECK=0`` and ``JAX_PLATFORMS`` (xpcsjax defaults it to ``cpu``)
 *before* importing xpcsjax and follow the JAX CUDA
 install instructions at https://docs.jax.dev/en/latest/installation.html.
+Every fit also selects the CPU again (``configure_cpu_threading`` in
+:file:`xpcsjax/device/cpu.py`), so a GPU run needs a code change there.
 Note that the v0.1 anti-degeneracy controller and CMA-ES escape path are
 not yet validated on GPU; expect regressions in the characterisation gate.
 
@@ -185,12 +187,12 @@ Troubleshooting
 * **``ImportError: nlsq``** — install the NLSQ wheel:
   ``uv pip install 'nlsq>=0.8.2'``.
 
-* **``RuntimeError: WorkflowSelector``** — you are calling an NLSQ pre-0.6.0
-  symbol; xpcsjax uses ``CurveFit`` directly. Upgrade NLSQ.
+* **``AttributeError`` or ``ImportError`` for ``WorkflowSelector``** — the
+  symbol was removed in NLSQ 0.6.0. Call ``fit_nlsq``, or NLSQ's ``CurveFit``.
 
 * **Slow compile on first call** — the XLA flag
   ``--xla_disable_hlo_passes=constant_folding`` is set automatically in
-  ``xpcsjax/__init__.py``. If you've overridden ``XLA_FLAGS`` upstream of
-  importing xpcsjax, prepend that flag to your override.
+  ``xpcsjax/__init__.py``. If you set ``XLA_FLAGS`` yourself before importing
+  xpcsjax, the missing default flags are added to your value.
 
 * **``h5py`` import failures** — pin ``h5py>=3.15,<4.0``.

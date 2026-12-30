@@ -178,7 +178,8 @@ Heterodyne procedural-parity routes
    ``averaged``) ``two_component`` fits through the *same* homodyne
    stratification engine, giving procedural parity. Best-effort: any
    engine-route exception falls back to ``fit_nlsq_multi_phi``. A single-angle
-   fit runs both and keeps the lower chi-squared.
+   fit runs both and keeps the one with the lower cost under the configured loss
+   (chi-squared for ``linear``).
 
 .. autofunction:: xpcsjax.optimization.nlsq.heterodyne_stratified_ls.fit_heterodyne_stratified_least_squares
 

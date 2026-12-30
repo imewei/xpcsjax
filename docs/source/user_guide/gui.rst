@@ -74,8 +74,9 @@ order, each with a keyboard shortcut and hover tooltip:
 
 **Load Config** (``Ctrl+L``)
    Add a config as a new *dataset* to the project (see below); the freshly
-   loaded dataset is auto-selected as Run's target unless a run is already
-   active or being viewed, in which case the target is left alone.
+   loaded dataset is auto-selected as Run's target only until the first run of
+   the session starts or a run is viewed (opening a project resets this). After
+   that, click the dataset to target it.
 
 **Run** (``F5``) / **Cancel** (``Shift+F5``)
    Enqueue a fit for the active dataset, or cancel the selected run. Run and
@@ -133,7 +134,7 @@ Exporting
 Figures are exported through a JAX-free helper, so saving a plot from the GUI
 does not pay the JAX import cost. Numerical results are written by the same
 :doc:`service persistence layer </api/service>` the CLI uses
-(:func:`xpcsjax.service.persist.save_results`), in JSON, NPZ, or both.
+(:func:`xpcsjax.service.persist.save_results`), in JSON and NPZ.
 
 Packaging a standalone app
 --------------------------

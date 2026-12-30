@@ -14,7 +14,7 @@ ConfigManager
 
    The constructor accepts ``config_file`` (path string, default
    ``"xpcsjax_config.yaml"``) and optional ``config_override`` (an
-   in-memory mapping used *instead* of loading from file — a shallow copy
+   in-memory mapping used *instead* of loading from file — a deep copy
    becomes the entire config and ``config_file`` is ignored when it is
    provided). Both YAML and JSON files are supported via auto-detection.
 
@@ -103,6 +103,23 @@ Parameter registry and space
 .. autoclass:: xpcsjax.config.parameter_manager.ParameterManager
 
 
+
+Instrument settings
+-------------------
+
+``dt``, the frame range, ``wavevector_q`` and (``laminar_flow`` only) the gap
+come from the configuration and have no defaults. A missing, invalid or
+misplaced key raises :class:`~xpcsjax.config.InstrumentSettingsError`, which
+lists every problem found.
+
+.. autofunction:: xpcsjax.config.require_instrument_settings
+
+.. autofunction:: xpcsjax.config.instrument_problems
+
+.. autoclass:: xpcsjax.config.InstrumentSettings
+   :members: n_frames
+
+.. autoexception:: xpcsjax.config.InstrumentSettingsError
 
 Physics validators
 ------------------

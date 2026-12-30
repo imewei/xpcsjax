@@ -31,6 +31,10 @@ returns ``True`` when the parameter-bounds scale ratio
 ``1000``) and ``evosax`` is installed. XPCS flow fits routinely exceed
 this because the diffusion and shear parameters span many decades.
 
+For ``two_component`` the flag alone decides. ``preset``,
+``scale_threshold``, ``normalize`` and ``refine_with_nlsq`` are ignored
+there, and a result kept from the joint search has no covariance.
+
 .. note::
 
    The escape is **not** a replacement for the trust-region solve.
@@ -67,7 +71,7 @@ difficulty of each analysis mode:
        multi-modal; enable it when results depend on the starting values.
 
 Override the default by setting ``optimization.nlsq.cmaes.enable``
-in the YAML config (heterodyne uses the flat key ``enable_cmaes``).
+in the YAML config (heterodyne also accepts the flat key ``enable_cmaes``).
 
 BIPOP restart strategy
 ----------------------
@@ -186,8 +190,8 @@ Both the homodyne and heterodyne adapters read this same nested
 ``max_generations``, ...); see :doc:`/examples/heterodyne_multiangle` for
 the heterodyne layout. Internally, heterodyne's ``NLSQConfig.from_dict``
 unpacks that block into flat dataclass fields named ``enable_cmaes`` /
-``cmaes_sigma0`` / ``cmaes_max_iterations`` — those are Python attribute
-names, not YAML keys, so they never appear in the config file itself.
+``cmaes_sigma0`` / ``cmaes_max_iterations``. The flat names are also accepted under ``optimization.nlsq``, and win over
+the nested ones.
 
 Cross-references
 ----------------

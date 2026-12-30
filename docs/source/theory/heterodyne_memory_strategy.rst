@@ -32,8 +32,9 @@ three memory tiers (``STANDARD``, ``LARGE``, ``STREAMING``).  The dispatch in
    below.
 4. **Stratified least-squares** — when hybrid streaming did not take the fit,
    CMA-ES and multistart are off,
-   ``should_use_stratification(n_points, n_phi, per_angle=True, imbalance)``
-   returns ``True`` **and** ``n_points ≥ 1 000 000``; uses
+   ``should_use_stratification(n_points, n_phi, per_angle_scaling=True,
+   imbalance_ratio=0.0)`` returns ``True``, the angle imbalance is within the
+   configured ``max_imbalance_ratio`` **and** ``n_points ≥ 1 000 000``; uses
    ``fit_heterodyne_stratified_least_squares``
    (``xpcsjax/optimization/nlsq/heterodyne_stratified_ls.py``).
 5. **Engine route** — all remaining cases (``fit_two_component_via_engine``),
@@ -173,8 +174,9 @@ Layer activation on the STREAMING path
   :class:`~xpcsjax.optimization.nlsq.hierarchical.HierarchicalOptimizer`
   expects (see its own docstring) -- it is passed straight through with no
   permutation step. The loss, gradient and Hessian are computed in chunks of
-  ``chunk_size`` rows (see below). Covariance is ``2 s^2 (H^{-1})`` from the
-  Hessian of the loss; a Hessian that is non-finite, not positive-definite,
+  ``chunk_size`` rows (see below). Under ``loss: linear`` the covariance is
+  ``2 s^2 (H^{-1})`` from the Hessian of the loss; under any other loss it is the
+  reweighted Gauss-Newton covariance. A Hessian that is non-finite, not positive-definite,
   nearly singular or whose computation raises gives an all-NaN covariance with
   ``covariance_is_placeholder`` (no pseudo-inverse), logged as an error since the
   reported uncertainties are then not meaningful.
@@ -206,7 +208,7 @@ NLSQ's streaming optimizer takes no ``sigma``. The plain (non-hierarchical)
 - Otherwise the solve is declined with ``NotImplementedError``. This path has
   no fallback, so the error reaches the caller. The exception is a fit with a
   held scaling slot: data and model are then divided by ``sigma``.
-- A fit that carries ``sigma`` reports NaN uncertainties with
+- Under ``loss: linear``, a fit that carries ``sigma`` reports NaN uncertainties with
   ``covariance_is_placeholder``: the streaming covariance has no rank check
   yet. Weights that are all one count as no ``sigma``.
 
@@ -231,17 +233,18 @@ if its result is rejected (a non-finite parameter or cost, or a weighted cost
 above the starting cost by more than a relative 1e-9) or if the solve raises
 ``ValueError``, ``RuntimeError``, ``MemoryError`` or ``OSError``.
 
-Other plain-branch solves with ``sigma`` are still refused and fall back, as
-before: ``individual`` mode and the static modes (when layer 2 is off),
+Under ``loss: linear``, other plain-branch solves with ``sigma`` are still refused
+and fall back, as before: ``individual`` mode and the static modes (when layer 2 is off),
 per-angle scaling switched off, custom ``group_variance_indices`` under layer 3,
-and two times within 1e-15 of each other. The layer 2 (hierarchical) branch weights its own loss.
+and two times within 1e-15 of each other. Under a non-linear loss they are divided by
+``sigma`` and streamed. The layer 2 (hierarchical) branch weights its own loss.
 ``device_info`` records ``fallback_occurred`` and ``fallback_reason``.
 
 The layer 2 branch of both ``laminar_flow`` and ``two_component`` computes its
 loss, gradient and Hessian in chunks of ``chunk_size`` rows and adds them up
 (``two_component``: the ``chunk_size`` of the hybrid streaming configuration). The
 input data and the final residual vector stay in memory, and the result is still built
-by evaluating the model on all rows at once. A Hessian that is non-finite, not positive-definite or
+by evaluating the model on all rows at once. Under ``loss: linear``, a Hessian that is non-finite, not positive-definite or
 numerically rank-deficient gives NaN uncertainties with
 ``covariance_is_placeholder``.
 

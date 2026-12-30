@@ -32,9 +32,7 @@ A minimal homodyne configuration, following the shape of the shipped
      frame_step: 1            # must be 1
      time_unit: "seconds"     # must be "seconds"
      scattering:
-       wavevector_q: 0.01
-     geometry:
-       stator_rotor_gap: 1.0e-3
+       wavevector_q: 0.01       # 1/Å
 
    initial_parameters:
      parameter_names: [D0, alpha, D_offset]
@@ -79,7 +77,7 @@ Top-level keys
     ``dt``, ``start_frame``, ``end_frame``, ``frame_step``, ``time_unit``
     — not nested under a ``temporal`` sub-block.
     ``scattering.wavevector_q`` is the :math:`q` of the analysis, and
-    ``geometry.stator_rotor_gap`` is the gap for laminar-flow analyses.
+    ``geometry.stator_rotor_gap`` is the gap in Å for laminar-flow analyses.
     Instrument settings have no defaults: the five time and frame fields and
     ``scattering.wavevector_q`` are required, and ``laminar_flow`` also
     requires the gap.
@@ -95,8 +93,7 @@ Top-level keys
     :ref:`parameter_space_bounds` below). There is no separate flat
     ``parameter_bounds`` mapping — ``parameter_space.bounds`` is the
     only bounds format the config manager reads. Bounds are enforced
-    inside the trust-region solve via the xpcsjax parameter-transform
-    layer (see :doc:`/user_guide/nlsq_fitting`).
+    inside the solve by NLSQ's bounded ``trf`` solver (see :doc:`/user_guide/nlsq_fitting`).
 
 ``optimization.nlsq``
     Optimiser-specific knobs: iteration cap, convergence tolerances,
@@ -122,7 +119,6 @@ The high-level entry point is:
    from xpcsjax import ConfigManager
 
    cfg = ConfigManager("xpcs_config.yaml")
-   cfg.load_config()
    loaded = cfg.get_config()
    print(loaded["analysis_mode"])
 
@@ -140,18 +136,20 @@ Constructor
     Path to the YAML or JSON configuration file.
 
 ``config_override``
-    Optional dictionary merged into the loaded configuration after the
-    file is read. Used for programmatic overrides — for example, to
-    sweep an initial value or a bound without editing the YAML on
-    disk.
+    Optional complete configuration ``dict``, used **instead of** the file:
+    ``config_file`` is not read and nothing is merged. A deep copy is
+    stored. To change single values of a file, see
+    :ref:`programmatic_overrides`.
 
 Public methods
 ~~~~~~~~~~~~~~
 
 :meth:`xpcsjax.config.ConfigManager.load_config`
-    Reads the file (and applies the override), validates the result,
-    and stores it on the ``config`` attribute. Returns ``None`` — use
-    ``get_config`` (or the ``config`` attribute) to retrieve the dict.
+    Reads ``config_file``, validates the result, and stores it on the
+    ``config`` attribute. The constructor already calls it when there is no
+    ``config_override``; calling it again rereads the file and discards an
+    override or in-memory edits. Returns ``None`` — use ``get_config`` (or
+    the ``config`` attribute) to retrieve the dict.
 
 :meth:`xpcsjax.config.ConfigManager.get_config`
     Returns the loaded configuration ``dict``. Equivalent to reading
@@ -161,59 +159,57 @@ Public methods
     Constructs and returns the physics model instance for this config's
     analysis mode — a ``CombinedModel`` for the homodyne modes
     (``static_anisotropic`` / ``static_isotropic`` / ``laminar_flow``) or a
-    ``HeterodyneModel`` for ``two_component`` / ``heterodyne`` — a thin
+    ``HeterodynePhysicsAdapter`` for ``two_component`` / ``heterodyne`` — a thin
     wrapper over :func:`xpcsjax.core.models.make_model`. To read the
     mode string itself, use the ``analysis_mode`` property.
 
 :meth:`xpcsjax.config.ConfigManager.get_target_angle_ranges`
     Returns the ``optimization.angle_filtering`` configuration block as a
-    ``dict``, or ``{"enabled": False}`` when no config is loaded, the block
-    is absent, or it is not a mapping. It never returns ``None``.
+    ``dict``: ``{}`` when the block is absent, and ``{"enabled": False}`` when
+    no config is loaded or the block is not a mapping. It never returns ``None``.
 
 :meth:`xpcsjax.config.ConfigManager.get_parameter_bounds`
-    Returns a ``list[dict]``, one entry per active parameter, each with
-    ``'name'``, ``'min'``, ``'max'``, and ``'type'`` keys — not a
-    ``(lower, upper)`` array pair.
+    Returns a ``list[dict]``, one entry each for contrast, offset and every
+    active parameter, with ``'name'``, ``'min'`` and ``'max'`` keys (``'type'``
+    only when the YAML gives it) — not a ``(lower, upper)`` array pair.
 
 :meth:`xpcsjax.config.ConfigManager.get_active_parameters`
     Returns the ordered list of parameter names for the active analysis
-    mode, drawn from the parameter registry. The length of this list
-    is the dimension of the optimisation problem.
+    mode, drawn from the parameter registry. The list holds physics names only:
+    it leaves out the per-angle scaling and still lists fixed parameters.
 
 :meth:`xpcsjax.config.ConfigManager.get_initial_parameters`
     Returns a ``dict[str, float]`` mapping parameter names to starting values.
-    Index it by name, not by position.
+    Index it by name, not by position. Fixed parameters are left out. With
+    ``values: null`` it returns the middle of each bound, while a homodyne fit
+    starts from its built-in values.
 
 Direct attribute access
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-After :meth:`xpcsjax.config.ConfigManager.load_config` has been called the entire configuration is
-available as ``ConfigManager.config``. Treat this as read-only; if
-you need to mutate values, construct a new manager with
-``config_override``.
+After construction the entire configuration is available as
+``ConfigManager.config``. To change values, edit this ``dict`` before
+the manager is used.
+
+.. _programmatic_overrides:
 
 Programmatic overrides
 ----------------------
 
-The ``config_override`` argument is a shallow-merged ``dict`` applied
-on top of the on-disk YAML. It is the supported way to script
-parameter sweeps:
+To script a parameter sweep, load the file and edit the ``config``
+``dict``, with a new manager for each step:
 
 .. code-block:: python
 
    from xpcsjax import ConfigManager
 
    for q in [0.005, 0.01, 0.02, 0.04]:
-       override = {
-           "analyzer_parameters": {"scattering": {"wavevector_q": q}}
-       }
-       cfg = ConfigManager("base_config.yaml", config_override=override)
-       cfg.load_config()
+       cfg = ConfigManager("base_config.yaml")
+       cfg.config["analyzer_parameters"]["scattering"]["wavevector_q"] = q
        # ... pass cfg straight through to fit_nlsq ...
 
-Override merging is performed key by key down the tree. To replace an
-entire sub-block (rather than merging into it), set the sub-block to
-``None`` in the override and then re-populate it.
+Do not pass a partial ``dict`` as ``config_override``: it becomes the whole
+configuration, without the settings from the file.
 
 .. _parameter_space_bounds:
 
@@ -224,7 +220,10 @@ Both modes accept a ``parameter_space.bounds`` block — the list format shown
 in every shipped template. Each entry names a single parameter and supplies
 an explicit ``[min, max]`` window (plus optional ``value`` and ``vary``
 overrides); a partial list overrides just those parameters and leaves the
-rest at their registry defaults:
+rest at their registry defaults. ``value`` and ``vary`` are read for
+``two_component`` only; in the homodyne modes set
+``initial_parameters.values``, and hold a parameter with
+``initial_parameters.fixed_parameters`` or equal bounds:
 
 .. code-block:: yaml
 
@@ -418,9 +417,9 @@ How :func:`xpcsjax.optimization.nlsq.fit_nlsq` consumes the configuration
    coerced to a :class:`xpcsjax.config.ConfigManager`.
 2. A pre-built :class:`xpcsjax.config.ConfigManager` instance.
 
-A bare ``dict`` is **not** supported. It does not raise, but it is not routed by
-``analysis_mode``: a ``two_component`` ``dict`` is fitted with the homodyne
-model.
+A bare ``dict`` is **not** supported. A ``two_component`` ``dict`` raises
+``ValueError``; a homodyne ``dict`` runs but ignores ``initial_parameters``. Wrap
+it as ``ConfigManager(config_override=...)``.
 
 Internally the function extracts ``analysis_mode`` first and dispatches
 to either the homodyne or the heterodyne entry point. The selected
@@ -443,8 +442,11 @@ does not own any solver state.
 Validation behaviour
 --------------------
 
-:meth:`xpcsjax.config.ConfigManager.load_config` only warns (for example about
-unknown top-level keys or an unknown ``analysis_mode``). Instrument settings,
+:meth:`xpcsjax.config.ConfigManager.load_config` raises ``FileNotFoundError``
+for a missing file. A file that does not parse, or is not a mapping, logs an error
+and is replaced by a default ``static_anisotropic`` configuration, so check the log.
+Other problems only warn (for example unknown top-level keys or an unknown
+``analysis_mode``). Instrument settings,
 bounds and parameter names are checked when the data loader, model or fit uses
 them.
 

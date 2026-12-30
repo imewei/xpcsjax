@@ -227,8 +227,7 @@ Optimisation
    (2016). `arXiv:1604.00772 <https://arxiv.org/abs/1604.00772>`_.
 
    Tutorial on CMA-ES, the global optimiser used by the CMA-ES escape path
-   in xpcsjax when the local NLSQ trust-region step stalls in a
-   degenerate region.
+   in xpcsjax, when enabled in the config.
 
    .. code-block:: bibtex
 

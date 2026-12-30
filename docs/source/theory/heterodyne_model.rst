@@ -450,7 +450,7 @@ Comparison with the homodyne model
      - 3 (static) or 7 (laminar flow)
      - 14
    * - Per-angle scaling
-     - 2 (constant / averaged) -- 2\ :math:`N_\phi` (individual)
+     - 0 (constant), 2 (averaged), 2\ :math:`N_\phi` (individual)
      - same as homodyne (controller-driven)
    * - :math:`c_2` shape
      - Monotone decay from the diagonal
