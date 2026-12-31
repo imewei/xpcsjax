@@ -75,6 +75,13 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "data residual, chi^2 overflow",
     (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "data_cost"): "combined "
     "vector: params, data residual and chi^2 overflow before success is published",
+    (
+        _N + "wrapper.py",
+        "NLSQWrapper.fit.large_fit",
+        "cost_tier",
+    ): "same-route collapse retry uses the stamped data cost and rejects failed or partial solves",
+    (_N + "wrapper.py", "NLSQWrapper.fit.large_fit.score", "take_cost"): "consume the private "
+    "route score unless the multistart caller needs it",
     (_N + "wrapper.py", "NLSQWrapper.fit", "data_cost"): "collapsed fit vs its at most two "
     "retries (#165, #166): "
     "params, data residual; the solve already failed a non-finite native cost under a robust "

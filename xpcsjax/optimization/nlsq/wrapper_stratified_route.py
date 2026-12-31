@@ -120,8 +120,14 @@ def run_stratified_ls_route(
     logger: Any,
     start_time: float,
     stratification_diagnostics: StratificationDiagnostics | None,
+    retry_method: str | None = None,
+    recovery_loss: str | None = None,
 ) -> OptimizationResult | None:
     """Run the >=1M-point stratified-least-squares route.
+
+    A retry already has a dense scaling head. Keep it on the original method,
+    without a second solve on fallback. For recovery only score a first fit
+    with placeholder covariance, since both collapse checks require it.
 
     Parameters mirror what ``NLSQWrapper.fit`` has in hand at the point it
     used to inline this block -- see the module docstring for why this now
@@ -181,6 +187,14 @@ def run_stratified_ls_route(
     # Convert bounds
     nlsq_bounds = wrapper._convert_bounds(bounds)
 
+    def ranking_loss(result: OptimizationResult) -> str | None:
+        requested = getattr(wrapper, "_rank_loss", None)
+        if retry_method is not None or (result.nlsq_diagnostics or {}).get(
+            "covariance_is_placeholder"
+        ):
+            return requested or recovery_loss
+        return requested
+
     # Get physical parameter names for this analysis mode
     physical_param_names = wrapper._get_physical_param_names(analysis_mode)
     logger.info(f"Physical parameters for {analysis_mode}: {physical_param_names}")
@@ -195,7 +209,7 @@ def run_stratified_ls_route(
     # Config provides: n_physical + 2 parameters (single contrast, single offset)
     # We must expand: [contrast, offset] → [c0, c1, ..., cN-1, o0, o1, ..., oN-1]
 
-    if per_angle_scaling:
+    if per_angle_scaling and retry_method is None:
         # Determine number of angles from stratified data
         n_angles = len(np.unique(stratified_data.phi_flat))
         n_physical = len(physical_param_names)
@@ -306,7 +320,9 @@ def run_stratified_ls_route(
     )
 
     # Route to OUT_OF_CORE if peak memory exceeds threshold
-    if strategy_recheck.strategy == NLSQStrategy.OUT_OF_CORE:
+    if retry_method == "out_of_core_recheck_delegation" or (
+        retry_method is None and strategy_recheck.strategy == NLSQStrategy.OUT_OF_CORE
+    ):
         # Safety check: warn if anti-degeneracy would have prevented this
         if effective_n_params < actual_n_params:
             logger.warning(
@@ -347,7 +363,7 @@ def run_stratified_ls_route(
             fast_mode_override=wrapper.fast_mode,
             # The same default as NLSQWrapper.fit's loss_name.
             loss_name=wrapper._extract_nlsq_settings(config).get("loss") or "soft_l1",
-            rank_loss=getattr(wrapper, "_rank_loss", None),
+            rank_loss=getattr(wrapper, "_rank_loss", None) or recovery_loss,
         )
 
     # Route to HYBRID_STREAMING if index array exceeds threshold (extreme scale)
@@ -415,6 +431,8 @@ def run_stratified_ls_route(
     streaming_fallback_reason: str | None = None
 
     # Use streaming optimizer if needed
+    if retry_method is not None:
+        use_streaming_mode = retry_method == "hybrid_streaming_optimizer_method"
     if use_streaming_mode:
         # Prefer AdaptiveHybridStreamingOptimizer when available
         # It fixes shear-term gradients, convergence, and covariance issues
@@ -609,7 +627,7 @@ def run_stratified_ls_route(
                 # The start is scored by the data-only cost of the final residuals only when the
                 # solve reported that it applied the loss (``solve_applied_loss``); otherwise it
                 # stays unscored.
-                rank_loss = getattr(wrapper, "_rank_loss", None)
+                rank_loss = ranking_loss(result)
                 if rank_loss is not None:
                     stamp_cost(
                         result,
@@ -625,6 +643,8 @@ def run_stratified_ls_route(
             except AntiDegeneracyConfigError:
                 raise
             except (ValueError, RuntimeError, MemoryError, OSError) as e:
+                if retry_method is not None:
+                    raise
                 logger.warning(
                     f"Hybrid streaming optimization failed: {e}\n"
                     f"Falling back to stratified least-squares...",
@@ -789,7 +809,7 @@ def run_stratified_ls_route(
         )
         logger.info("=" * 80)
 
-        rank_loss = getattr(wrapper, "_rank_loss", None)
+        rank_loss = ranking_loss(result)
         if rank_loss is not None:
             stamp_cost(
                 result,
@@ -810,6 +830,8 @@ def run_stratified_ls_route(
     except AntiDegeneracyConfigError:
         raise  # configuration error, not a solver failure
     except (ValueError, RuntimeError, OSError) as e:
+        if retry_method is not None:
+            raise
         logger.error(
             f"Stratified least_squares failed: {e}\n"
             f"Falling back to standard curve_fit_large path..."

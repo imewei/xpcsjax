@@ -1002,3 +1002,83 @@ def raise_d_offset_bound(
     start[index] = max(start[index], floor)
     lower[index] = floor
     return start, (lower, upper)
+
+
+def large_route_start(
+    data: Any,
+    start: np.ndarray,
+    bounds: tuple[np.ndarray, np.ndarray] | None,
+    n_physical: int,
+    resolved: Any,
+    scaling: dict[str, list[float]] | None,
+) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
+    """Estimate dense scaling starts on at most four angles and 64 frames.
+
+    Move a diffusion-free start toward zero D_offset when allowed. Keep the
+    caller's bounds so the single retry can still fit a negative D_offset.
+    """
+    import jax.numpy as jnp
+
+    from xpcsjax.core.physics_nlsq import compute_g2_scaled
+    from xpcsjax.core.physics_utils import diffusion_term_is_lost
+    from xpcsjax.optimization.nlsq.data_prep import expand_per_angle_parameters
+    from xpcsjax.optimization.nlsq.parameter_utils import parse_per_angle_scaling_overrides
+
+    phi = np.asarray(data.phi).ravel()
+    n = phi.size
+    start = np.array(start, dtype=np.float64)
+    if start.size == 2 + n_physical:
+        expanded = expand_per_angle_parameters(start, bounds, n, n_physical)
+        start, bounds = expanded.params, expanded.bounds
+    if resolved is not None:
+        start[-n_physical:] = resolved.values_full
+    if (
+        bounds is not None
+        and (resolved is None or resolved.free_mask[2])
+        and diffusion_term_is_lost(data.t1, start[-n_physical:], data.dt)
+    ):
+        start, _ = raise_d_offset_bound(start, bounds, 2 - n_physical, start_is_lost=True)
+    # Hand-built stratified rows need not span a grid. Keep their scaling head.
+    if np.ndim(data.g2) != 3:
+        return start, bounds
+    rows = np.linspace(0, n - 1, min(4, n), dtype=np.int64)
+    axis = np.asarray(data.t1)
+    t = jnp.asarray(axis[:64, 0] if axis.ndim == 2 else axis[:64], dtype=jnp.float64)
+    y = np.asarray(data.g2)[rows, : len(t), : len(t)]
+    signal = np.asarray(
+        compute_g2_scaled(
+            jnp.asarray(start[-n_physical:]),
+            t,
+            t,
+            jnp.asarray(phi[rows]),
+            data.q,
+            data.L,
+            1.0,
+            0.0,
+            data.dt,
+        )
+    )
+    sigma = getattr(data, "sigma", None)
+    divisor = np.ones_like(y) if sigma is None else np.asarray(sigma)[rows, : len(t), : len(t)]
+    off = ~np.eye(len(t), dtype=bool)
+    valid = off & (divisor > 1e-10) & np.isfinite(divisor)
+    if not valid.any():
+        return start, bounds
+
+    def residual(p: np.ndarray) -> np.ndarray:
+        return (p[0] * signal + p[1] - y)[valid] / divisor[valid]
+
+    estimate = build_least_squares_rescue_params(np.zeros(2), residual, 2, None)
+    overrides = parse_per_angle_scaling_overrides(scaling, n, logger)
+    for block, value, override in zip(
+        start[:-n_physical].reshape(2, n), estimate, overrides, strict=True
+    ):
+        block[:] = value if override is None else override
+    if bounds is not None:
+        np.clip(
+            start[:-n_physical],
+            bounds[0][:-n_physical],
+            bounds[1][:-n_physical],
+            out=start[:-n_physical],
+        )
+    return start, bounds

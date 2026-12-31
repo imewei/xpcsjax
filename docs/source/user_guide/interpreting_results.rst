@@ -369,6 +369,16 @@ Each entry is a short ``str`` tag naming one intervention:
    for action in result.recovery_actions:
        print(action)
 
+On the standard route the flat-baseline retry uses data quantiles. Out-of-core,
+stratified least squares and hybrid streaming make at most one extra solve on
+the same route for either collapse. For gridded data they estimate contrast
+and offset by least squares on up to four angles and the first 64 frames,
+keeping supplied per-angle starts and held values. If the starting physics
+has no diffusion term, the retry starts a free ``D_offset`` at zero when
+the bounds permit. The solve keeps the configured bounds so it can fit a
+negative ``D_offset``. A failed or partial retry is discarded. A hybrid streaming fit that did
+not converge is not retried.
+
 Typical tags are:
 
 * ``"detected_parameter_stagnation"`` — the controller saw the solver
@@ -382,7 +392,7 @@ Typical tags are:
   unknown covariance was kept.
 * ``"collapsed_fit_scaling_rescue"`` — the initial single-start fit collapsed
   onto a flat baseline (the two signs described under `Quality flag triage`_), so
-  one extra solve ran from a quantile-estimated contrast/offset start and was adopted
+  one extra solve ran from a new contrast/offset start and was adopted
   because it lowered the configured-loss cost.
 * ``"collapsed_fit_scaling_rescue_kept_original"`` — the collapsed-fit scaling
   rescue ran but did not lower the configured-loss cost (or failed), so the
@@ -390,7 +400,8 @@ Typical tags are:
 * ``"lost_diffusion_rescue"`` — the fit lost its diffusion term (see
   `Quality flag triage`_) and a retry with a lower configured-loss cost was adopted. The
   retry starts at the starting physics with the contrast and offset that fit the data best
-  there. If the first solve lost the term, one solve keeps ``D_offset`` from falling below
+  there. On the standard in-memory route, if the first solve lost the term,
+  one solve keeps ``D_offset`` from falling below
   zero (or below a negative starting value) and a second one releases that bound. If the
   scaling rescue above lost it, one solve runs with the configured bounds. A collapsed fit
   never costs more than two extra solves.

@@ -928,7 +928,8 @@ class NLSQWrapper(NLSQAdapterBase):
         flat baseline (misfit at least ``results.UNEXPLAINED_NRMSE`` of the data spread)
         or loses its diffusion term (D(t) at its floor at every frame), at most two
         additional solves run from other starts (honouring bounds and held parameters)
-        and the lowest configured-loss result is kept.
+        and the lowest configured-loss result is kept. Out-of-core, stratified least
+        squares and hybrid streaming allow only one extra solve, on the same route.
 
         Parameters
         ----------
@@ -1095,6 +1096,64 @@ class NLSQWrapper(NLSQAdapterBase):
             f"Strategy selection: {strategy_decision.strategy.value} ({strategy_decision.reason})"
         )
 
+        recovery_loss = loss_name if self.enable_recovery and loss_name != "linear" else None
+
+        def large_fit(
+            solve: Callable[..., OptimizationResult | None],
+            start: np.ndarray | None,
+            limits: tuple[np.ndarray, np.ndarray] | None,
+            *,
+            stratified: bool = False,
+        ) -> OptimizationResult | None:
+            """Retry only the route that produced the collapsed result, without rerouting."""
+            from xpcsjax.optimization.nlsq.results import _explains_nothing, fit_lost_diffusion_term
+            from xpcsjax.optimization.nlsq.recovery import large_route_start
+            from xpcsjax.optimization.nlsq.robust_loss import COST_ATTR, cost_tier, take_cost
+
+            def score(fit: OptimizationResult) -> float | None:
+                # Robust producers stamp the final data-only cost, including the
+                # unstrided out-of-core refresh. Never reconstruct a full residual.
+                # Only multistart needs the private cost after this decision.
+                cost = getattr(fit, COST_ATTR, None) if rank_cost else take_cost(fit)
+                if (
+                    fit.convergence_status not in ("converged", "max_iter")
+                    or not np.all(np.isfinite(fit.parameters))
+                    or not math.isfinite(fit.chi_squared)
+                ):
+                    return math.inf
+                return fit.chi_squared if loss_name == "linear" else cost
+
+            first = solve(initial_params=start, bounds=limits)
+            if first is None or not self.enable_recovery or start is None:
+                return first
+            old = score(first)
+            n_phys = len(physical_param_names)
+            lost = fit_lost_diffusion_term(first, n_phys, data.t1, data.dt)
+            if not lost and not _explains_nothing(first, g2):
+                return first
+            if (
+                first.recovery_actions[0] == "hybrid_streaming_optimizer_method"
+                and first.convergence_status != "converged"
+            ):
+                return first  # out of iterations, not stuck: another slow solve would be too
+            tag = "lost_diffusion_rescue" if lost else "collapsed_fit_scaling_rescue"
+
+            try:
+                seed, box = large_route_start(
+                    data, start, limits, n_phys, resolved_physical, per_angle_scaling_initial
+                )
+                options = {"retry_method": first.recovery_actions[0]} if stratified else {}
+                retry = solve(initial_params=seed, bounds=box, **options)
+                if retry is not None:
+                    new = score(retry)
+                    if new is not None and cost_tier(new) == 0 and (old is None or new < old):
+                        retry.recovery_actions.append(tag)
+                        return retry
+            except (ArithmeticError, ValueError, RuntimeError, MemoryError, OSError) as exc:
+                logger.warning("Large-data retry failed, keeping original fit: %s", exc)
+            first.recovery_actions.append(tag + "_kept_original")
+            return first
+
         # Handle HYBRID_STREAMING (extreme scale - index array > 75% RAM)
         if strategy_decision.strategy == NLSQStrategy.HYBRID_STREAMING:
             if not HYBRID_STREAMING_AVAILABLE:
@@ -1156,26 +1215,30 @@ class NLSQWrapper(NLSQAdapterBase):
                 run_out_of_core_route,
             )
 
-            return run_out_of_core_route(
-                stratified_data=None,
-                data=data,
-                per_angle_scaling=per_angle_scaling,
-                physical_param_names=physical_param_names,
-                initial_params=validated_params,
-                bounds=nlsq_bounds,
-                logger=logger,
-                config=config,
-                analysis_mode=analysis_mode,
-                n_points=n_est_points,
-                n_phi=int(np.unique(np.asarray(data.phi)).size),
-                resolved_physical=resolved_physical,
-                start_time=start_time,
-                strategy_reason=strategy_decision.reason,
-                recovery_tag="out_of_core_delegation",
-                fast_mode_override=self.fast_mode,
-                loss_name=loss_name,
-                rank_loss=self._rank_loss,
-            )
+            def ooc_solve(**start: Any) -> OptimizationResult | None:
+                return run_out_of_core_route(
+                    stratified_data=None,
+                    data=data,
+                    per_angle_scaling=per_angle_scaling,
+                    physical_param_names=physical_param_names,
+                    logger=logger,
+                    config=config,
+                    analysis_mode=analysis_mode,
+                    n_points=n_est_points,
+                    n_phi=int(np.unique(np.asarray(data.phi)).size),
+                    resolved_physical=resolved_physical,
+                    start_time=start_time,
+                    strategy_reason=strategy_decision.reason,
+                    recovery_tag="out_of_core_delegation",
+                    fast_mode_override=self.fast_mode,
+                    loss_name=loss_name,
+                    rank_loss=self._rank_loss or recovery_loss,
+                    **start,
+                )
+
+            ooc_result = large_fit(ooc_solve, validated_params, nlsq_bounds)
+            assert ooc_result is not None
+            return ooc_result
 
         # STANDARD strategy falls through to existing optimization path
 
@@ -1299,20 +1362,23 @@ class NLSQWrapper(NLSQAdapterBase):
                 run_stratified_ls_route,
             )
 
-            stratified_result = run_stratified_ls_route(
-                self,
-                stratified_data=stratified_data,
-                data=data,
-                per_angle_scaling=per_angle_scaling,
-                analysis_mode=analysis_mode,
-                config=config,
-                initial_params=initial_params,
-                bounds=bounds,
-                resolved_physical=resolved_physical,
-                logger=logger,
-                start_time=start_time,
-                stratification_diagnostics=stratification_diagnostics,
-            )
+            def stratified_solve(**start: Any) -> OptimizationResult | None:
+                return run_stratified_ls_route(
+                    self,
+                    recovery_loss=recovery_loss,
+                    stratified_data=stratified_data,
+                    data=data,
+                    per_angle_scaling=per_angle_scaling,
+                    analysis_mode=analysis_mode,
+                    config=config,
+                    resolved_physical=resolved_physical,
+                    logger=logger,
+                    start_time=start_time,
+                    stratification_diagnostics=stratification_diagnostics,
+                    **start,
+                )
+
+            stratified_result = large_fit(stratified_solve, initial_params, bounds, stratified=True)
             if stratified_result is not None:
                 return stratified_result
             # else: fall through to Step 2 (standard in-memory path) below
