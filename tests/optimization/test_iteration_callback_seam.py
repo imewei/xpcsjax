@@ -26,8 +26,8 @@ def _tiny_static_config_and_data():
     """Return (config, data) for the smallest laminar_flow fit.
 
     Reuses the exact construction from ``test_l4_callback_observational.py``
-    (_build_laminar_fit).  n_t=8, n_phi=2, CMA-ES + multistart + anti-
-    degeneracy disabled so the solver takes the NLSQWrapper STANDARD path.
+    (_build_laminar_fit).  n_t=8, n_phi=2, CMA-ES + multistart
+    disabled so the solver takes the NLSQWrapper STANDARD path.
     """
     from xpcsjax.config import ConfigManager
     from xpcsjax.core.homodyne_model import HomodyneModel
@@ -68,7 +68,7 @@ def _tiny_static_config_and_data():
                 "loss": "linear",
                 "cmaes": {"enable": False, "auto_select": False},
                 "multi_start": {"enable": False},
-                "anti_degeneracy": {"enable": False},
+                "anti_degeneracy": {"enable": True},  # this route runs only Layer 4, which observes
             },
             "stratification": {"enabled": False},
         },

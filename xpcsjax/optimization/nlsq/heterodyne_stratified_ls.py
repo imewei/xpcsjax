@@ -24,7 +24,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from xpcsjax.optimization.nlsq.config import safe_float, safe_int
+from xpcsjax.optimization.nlsq.config import safe_bool, safe_float, safe_int
 from xpcsjax.optimization.nlsq.covariance import (
     _chunked_jacfwd_dense,
     finalize_covariance,
@@ -127,6 +127,8 @@ def _emit_anti_degeneracy_parity_banners(
     """
     if not isinstance(anti_degeneracy_dict, dict) or not anti_degeneracy_dict:
         return None
+    if not safe_bool(anti_degeneracy_dict.get("enable"), True):
+        return None  # master switch off: no layer to announce
     try:
         from xpcsjax.config.parameter_registry import AnalysisMode
         from xpcsjax.optimization.nlsq import heterodyne_logging as _hlog
@@ -434,6 +436,11 @@ def _per_angle_cv(contrasts: jnp.ndarray, offsets: jnp.ndarray) -> tuple[jnp.nda
     o_denom = jnp.where(jnp.abs(o_mean) > 1e-10, jnp.abs(o_mean), 1.0)
     o_cv = jnp.where(jnp.abs(o_mean) > 1e-10, o_std / o_denom, o_std)
     return c_cv, o_cv
+
+
+def _per_angle_std(contrasts: jnp.ndarray, offsets: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return ``(contrast_std, offset_std)``: the spread whose square is the variance."""
+    return _safe_std(contrasts), _safe_std(offsets)
 
 
 def _run_hierarchical_layers(

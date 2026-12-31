@@ -59,6 +59,7 @@ from xpcsjax.optimization.nlsq.shear_weighting import (
 from xpcsjax.optimization.nlsq.strategies import hybrid_streaming_whitened as whitened
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_chunked import ChunkedObjective
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import (
+    apply_master_switch,
     configure_streaming_layers,
     l3_is_enabled,
 )
@@ -853,7 +854,7 @@ def fit_with_stratified_hybrid_streaming(
     )
 
     # Parse anti-degeneracy configuration
-    ad_config = anti_degeneracy_config or {}
+    ad_config = apply_master_switch(anti_degeneracy_config or {}, logger)
     hierarchical_config = ad_config.get("hierarchical", {})
     regularization_config = ad_config.get("regularization", {})
     gradient_monitoring_config = ad_config.get("gradient_monitoring", {})
@@ -993,7 +994,6 @@ def fit_with_stratified_hybrid_streaming(
     use_hierarchical = (
         hierarchical_optimizer is not None
         and anti_degeneracy_components.get("hierarchical_optimizer") is not None
-        and ad_config.get("enable", True)
         and _head_free_mask is None
     )
     # A robust plain solve (individual mode, no layer 2) has the same problem: NLSQ refuses sigma,

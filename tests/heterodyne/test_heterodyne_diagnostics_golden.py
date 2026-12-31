@@ -8,11 +8,9 @@ change: disabled paths now surface ``hierarchical_active=False`` /
 ``regularization_active=False`` rather than omitting the keys. It is fit-safe —
 fit baselines do not compare the ``nlsq_diagnostics`` dict.
 
-Field-name note: the plan draft used ``per_angle_mode="averaged"`` and
-``regularization_mode="relative"``; neither is a settable value on the real
-``NLSQConfig`` (``"averaged"`` is an *effective* mode resolved from ``"auto"``
-when ``n_phi >= constant_scaling_threshold``; valid regularization modes are
-``none`` / ``tikhonov`` / ``adaptive``). The test drives the averaged path via
+Field-name note: ``"averaged"`` is an *effective* mode resolved from ``"auto"``
+when ``n_phi >= constant_scaling_threshold``, and ``regularization_mode="adaptive"``
+is the flat name of ``"relative"``. The test drives the averaged path via
 ``per_angle_mode="auto"`` (n_phi=3 >= threshold 3) and uses
 ``regularization_mode="adaptive"``.
 """

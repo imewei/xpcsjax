@@ -37,7 +37,7 @@ import numpy as np
 
 from xpcsjax.optimization.nlsq.adaptive_regularization import AdaptiveRegularizer
 from xpcsjax.optimization.nlsq.anti_degeneracy_controller import _resolve_regularization_mode
-from xpcsjax.optimization.nlsq.config import safe_float, safe_int
+from xpcsjax.optimization.nlsq.config import safe_bool, safe_float, safe_int
 from xpcsjax.optimization.nlsq.gradient_monitor import (
     GradientCollapseMonitor,
     GradientMonitorConfig,
@@ -45,6 +45,24 @@ from xpcsjax.optimization.nlsq.gradient_monitor import (
 from xpcsjax.optimization.nlsq.hierarchical import HierarchicalConfig
 from xpcsjax.optimization.nlsq.parameter_utils import ResolvedPhysicalParameters
 from xpcsjax.optimization.nlsq.shear_weighting import ShearWeightingConfig
+
+_SWITCHABLE_LAYERS = ("hierarchical", "regularization", "gradient_monitoring", "shear_weighting")
+
+
+def apply_master_switch(ad_config: dict[str, Any], logger: Any = None) -> dict[str, Any]:
+    """Return ``ad_config`` with layers 2-5 switched off if its ``enable`` is false.
+
+    A missing or null ``enable`` means on, and the block is then returned as it is. The
+    scaling layout (``per_angle_mode``) is kept either way; ``logger`` gets a line saying so.
+    """
+    if safe_bool(ad_config.get("enable"), True):
+        return ad_config
+    if logger is not None:
+        logger.info(
+            "anti_degeneracy.enable is false: layers 2-5 are off; "
+            "per_angle_mode still sets the scaling layout."
+        )
+    return {**ad_config, **{layer: {"enable": False} for layer in _SWITCHABLE_LAYERS}}
 
 
 def l3_is_enabled(regularization_config: dict[str, Any]) -> bool:

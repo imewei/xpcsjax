@@ -47,8 +47,7 @@ def test_homodyne_l4_is_diagnostic_only():
     from tests.optimization.test_l4_callback_observational import _build_laminar_fit
 
     fit_nlsq, data, cfg_on = _build_laminar_fit()
-    # _build_laminar_fit disables anti_degeneracy; re-enable just the L4
-    # gradient-monitoring gate for the ON run, leaving every other layer off.
+    # The in-memory laminar route runs only Layer 4, so its own gate is the one difference.
     cfg_on.config["optimization"]["nlsq"]["anti_degeneracy"]["gradient_monitoring"] = {
         "enable": True
     }
@@ -61,6 +60,8 @@ def test_homodyne_l4_is_diagnostic_only():
     r_on = fit_nlsq(data, cfg_on)
     r_off = fit_nlsq(data_off, cfg_off)
 
+    assert "gradient_monitor" in r_on.nlsq_diagnostics
+    assert "gradient_monitor" not in (r_off.nlsq_diagnostics or {})
     assert np.array_equal(_homodyne_result_params(r_on), _homodyne_result_params(r_off))
     assert _homodyne_result_chi2(r_on) == _homodyne_result_chi2(r_off)
     # Covariance (pcov) bit-identity is part of the same hard gate as popt + chi2.

@@ -71,7 +71,10 @@ Layer 3 — Adaptive regularisation
   regularisation that penalises the relative spread of the per-angle
   parameters: ``L_reg = lambda * CV^2 * MSE * n_points`` with
   ``CV = std(params) / abs(mean(params))``. ``lambda`` is auto-tuned as
-  ``target_contribution / target_cv^2``.
+  ``target_contribution / target_cv^2``. ``mode: absolute`` penalises the
+  variance instead, and ``mode: auto`` does so up to 5 angles. The
+  ``two_component`` joint solve uses its own scale, see
+  :doc:`/theory/heterodyne_anti_degeneracy`.
 - **When it activates.** When ``regularization`` is enabled and there
   is a per-angle scaling tail to constrain. Configured via
   ``regularization.{mode, lambda, target_cv, target_contribution}``.
@@ -168,11 +171,13 @@ The relevant YAML block:
           shear_weighting:
             enable: true
 
-``anti_degeneracy.enable: false`` switches the whole controller off only on
-the CMA-ES and ``laminar_flow`` stratified least-squares paths; on
-``laminar_flow`` hybrid streaming it stops Layer 2 only, and elsewhere it is
-ignored. On those paths set ``per_angle_mode: individual`` and switch each
-layer off in its own block. This is not recommended for production fits.
+``anti_degeneracy.enable: false`` switches Layers 2--5 off on every path, for
+both model families; for ``two_component`` the flat field
+``enable_anti_degeneracy: false`` does the same. Layer 1, the scaling layout, is
+still set by ``per_angle_mode``, and an info line in the log says so. The
+exceptions are the homodyne-mode CMA-ES and the ``laminar_flow`` stratified
+least-squares paths, where the switch also turns Layer 1 off and the scaling is
+fitted per angle. This is not recommended for production fits.
 
 Reading the audit
 -----------------

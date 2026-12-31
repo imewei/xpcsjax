@@ -223,7 +223,8 @@ optimization:
         # false switches L3 off. The usual fit below 1M points applies no penalty.
         enable: true
         # "relative" | "absolute" | "auto" | "none" (off).
-        # The first three differ only in hybrid streaming with L2.
+        # relative = squared CV, absolute = variance, auto = relative above 5 angles.
+        # execute_layers always uses the CV.
         mode: "relative"
         # Penalty strength; hybrid streaming replaces it while auto_tune_lambda is true.
         lambda: 1.0

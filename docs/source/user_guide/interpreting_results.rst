@@ -79,8 +79,8 @@ The result dataclass
    * - ``sigma_is_default``
      - bool
      - ``True`` if uncertainties were computed from a default
-       :math:`\sigma`; ``False`` if data-driven. Always ``False`` for
-       ``two_component``.
+       :math:`\sigma`; ``False`` if data-driven. For ``two_component``,
+       ``True`` if the data held neither ``sigma`` nor ``weights``.
    * - ``n_physics``
      - int or ``None``
      - Length of the trailing physics block of ``parameters`` when the route

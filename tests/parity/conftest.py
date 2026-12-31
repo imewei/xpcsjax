@@ -54,7 +54,7 @@ def tiny_laminar_config_and_data():
                 "loss": "linear",
                 "cmaes": {"enable": False, "auto_select": False},
                 "multi_start": {"enable": False},
-                "anti_degeneracy": {"enable": False},
+                "anti_degeneracy": {"enable": True},  # this route runs only Layer 4, which observes
             },
             "stratification": {"enabled": False},
         },

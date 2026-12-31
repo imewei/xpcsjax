@@ -200,7 +200,7 @@ optimization:
 
     # Defences against contrast and offset absorbing the physics.
     anti_degeneracy:
-      # Master switch (in hybrid streaming, false turns off only L2).
+      # Master switch: false turns off L2-L5.
       enable: true
       # Fits of 1M points or more with individual scaling: also try L2/L3 and keep
       # the result unless it fits more than 0.1% worse (slower).

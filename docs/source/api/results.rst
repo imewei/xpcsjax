@@ -75,7 +75,8 @@ OptimizationResult
      - Per-angle mode, active-layer and covariance flags.
    * - ``sigma_is_default``
      - ``bool``
-     - ``True`` when the residual weights fell back to the default σ.
+     - ``True`` when no per-point uncertainty was supplied (``sigma``, or
+       ``weights`` for ``two_component``).
    * - ``n_physics``
      - ``int | None``
      - Length of the trailing physics block when the route records it

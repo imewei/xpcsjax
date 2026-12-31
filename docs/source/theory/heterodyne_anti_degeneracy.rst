@@ -179,11 +179,19 @@ L2: Hierarchical optimization
   gradient evaluation.
 
 L3: Adaptive CV regularization
-  Activated by ``config.regularization_mode != 'none'``. Instantiates
-  ``adaptive_regularization.AdaptiveRegularizer`` keyed to the per-angle
-  scaling groups (contrast + offset) and appends JAX-traceable penalty
-  rows to the augmented residual. Every value except ``'none'`` applies the
-  same CV penalty on the standard path.
+  Activated by ``config.regularization_mode != 'none'``. On the standard
+  (joint-fit) path it appends one JAX-traceable penalty row per scaling group
+  (contrast, offset) to the residual. The mode sets what the rows add to the
+  loss, with ``lambda`` used as configured (no auto-tuning, and no factor for
+  the MSE or the number of points):
+
+  * ``relative`` (flat name ``adaptive``): ``lambda * CV^2``;
+  * ``absolute`` (flat name ``tikhonov``): ``lambda * Var``;
+  * ``auto``: ``relative`` above 5 angles, else ``absolute``.
+
+  In ``averaged`` mode both groups hold one value, so every mode adds zero.
+  The stratified least-squares path (``execute_layers``) applies the CV penalty
+  whatever the mode.
   Active group indices and penalty weights are recorded in
   ``result.nlsq_diagnostics['regularization']``.
 

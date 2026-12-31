@@ -600,8 +600,12 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         AdaptiveRegularizationConfig,
         AdaptiveRegularizer,
     )
+    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import (
+        apply_master_switch,
+        l3_is_enabled,
+    )
 
-    ad_config: dict[str, Any] = anti_degeneracy_config or {}
+    ad_config: dict[str, Any] = apply_master_switch(anti_degeneracy_config or {})
 
     # Mirror laminar EXACTLY (hybrid_streaming.py:550): the default per-angle mode
     # is "auto" even when NO anti-degeneracy config is supplied — there is no
@@ -721,8 +725,6 @@ def fit_with_stratified_hybrid_streaming_heterodyne(
         ).group_indices
         or None  # [] (constant) -> None, matching the existing "no L3 groups" sentinel
     )
-
-    from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import l3_is_enabled
 
     # This path has always read ``enable`` by truthiness, so an explicit null is off
     # here; ``mode: "none"`` is off too.

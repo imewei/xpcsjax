@@ -1023,6 +1023,16 @@ def log_enable_escape_hint(result: Any, config: Any) -> None:
     )
 
 
+def _l3_penalises_variance(mode: str, n_phi: int) -> bool:
+    """Whether Layer 3 penalises the per-angle variance instead of the squared CV.
+
+    ``AdaptiveRegularizer``'s rule: ``absolute`` does, ``relative`` does not, and ``auto``
+    does up to 5 angles. The flat names map as elsewhere: ``tikhonov`` is ``absolute``,
+    ``adaptive`` is ``relative``.
+    """
+    return mode in ("absolute", "tikhonov") or (mode == "auto" and n_phi <= 5)
+
+
 def _check_regularization_strength(config: NLSQConfig) -> None:
     """Reject a non-finite or negative ``group_variance_lambda`` while L3 is on (zero is valid)."""
     if config.regularization_mode == "none":
@@ -1620,10 +1630,9 @@ def _fit_joint_averaged_multi_phi(
     # ------------------------------------------------------------------
     # L3 anti-degeneracy: wrap base residual with adaptive regularization.
     # Averaged mode collapses per-angle scaling to a SINGLE (contrast,
-    # offset) pair, so per-angle CV is undefined (group size 1, std = 0).
-    # The AdaptiveRegularizer's relative/CV branch is therefore a no-op
-    # here; we still record the wiring as active and append two zero
-    # penalty rows (preserving the contract that
+    # offset) pair, so the per-angle spread is zero (group size 1) and every
+    # ``regularization_mode`` is a no-op here; we still record the wiring as
+    # active and append two zero penalty rows (preserving the contract that
     # ``regularization_penalty_count`` reflects the n_groups penalty rows
     # in the augmented residual) so behavioural-mode parity across the
     # per-angle scaling modes is preserved.
@@ -1631,21 +1640,7 @@ def _fit_joint_averaged_multi_phi(
     regularization_active = config.regularization_mode != "none"
     n_penalty_rows = 0
     if regularization_active:
-        from xpcsjax.optimization.nlsq.adaptive_regularization import (
-            AdaptiveRegularizationConfig,
-            AdaptiveRegularizer,
-        )
-
-        reg_mode_jax: Any = "relative" if config.regularization_mode == "adaptive" else "absolute"
-        reg_config = AdaptiveRegularizationConfig(
-            enable=True,
-            mode=reg_mode_jax,
-            lambda_base=float(config.group_variance_lambda),
-            target_cv=float(config.regularization_target_cv),
-            auto_tune_lambda=False,
-        )
-        regularizer = AdaptiveRegularizer(reg_config, n_phi=n_phi, n_params=len(x0))
-        n_penalty_rows = len(regularizer.group_indices)
+        n_penalty_rows = 2  # one per group: contrast, offset
 
         def joint_residual_fn(x: np.ndarray) -> Any:  # type: ignore[return-value]
             r = base_residual_fn(x)
@@ -3837,14 +3832,14 @@ def _build_joint_problem(
         )
 
     # ------------------------------------------------------------------
-    # L3 anti-degeneracy: wrap base residual with adaptive CV-regularization.
-    # When ``config.regularization_mode != "none"`` we build an
-    # AdaptiveRegularizer keyed to the per-angle scaling groups (contrast +
-    # offset) and append penalty rows to the residual vector. NLSQ's
+    # L3 anti-degeneracy: wrap base residual with a per-angle spread penalty.
+    # When ``config.regularization_mode != "none"`` we append one penalty row
+    # per scaling group (contrast, offset) to the residual vector. NLSQ's
     # trust-region solver minimises ``||r||²``, so K appended rows with values
-    # ``sqrt(lambda) * CV_g`` yield an extra ``lambda * sum_g(CV_g^2)`` penalty
-    # term — the JIT-traceable variant of the CV-based regularizer documented in
-    # ``adaptive_regularization.AdaptiveRegularizer``. Penalty rows operate
+    # ``sqrt(lambda) * s_g`` yield an extra ``lambda * sum_g(s_g^2)`` penalty
+    # term. The mode picks the spread ``s_g`` by the definitions of
+    # ``adaptive_regularization.AdaptiveRegularizer``: the CV, or the std for the
+    # variance penalty (see ``_l3_penalises_variance``). Penalty rows operate
     # on the *per-angle scaling arrays* (contrast + offset), the natural target
     # for the per-angle CV that actually matters.
     #
@@ -3855,35 +3850,29 @@ def _build_joint_problem(
     regularization_active = config.regularization_mode != "none"
     n_penalty_rows = 0
     if regularization_active:
-        from xpcsjax.optimization.nlsq.adaptive_regularization import (
-            AdaptiveRegularizationConfig,
-            AdaptiveRegularizer,
-        )
-
-        reg_mode_jax: Any = "relative" if config.regularization_mode == "adaptive" else "absolute"
-        reg_config = AdaptiveRegularizationConfig(
-            enable=True,
-            mode=reg_mode_jax,
-            lambda_base=float(config.group_variance_lambda),
-            target_cv=float(config.regularization_target_cv),
-            # Disable auto-tune so ``lambda_value`` is the user-specified
-            # ``group_variance_lambda``; the auto-tune formula assumes a
-            # different (scalar-loss) integration mode.
-            auto_tune_lambda=False,
-        )
-        regularizer = AdaptiveRegularizer(reg_config, n_phi=n_phi, n_params=len(x0))
         # L3 group indices come from the mapper-backed ``plan.group_indices``
         # (the scaling head's contrast / offset groups), the single boundary
         # authority for the canonical scaling-first layout.
         n_penalty_rows = len(plan.group_indices)
 
-        # JAX-traceable penalty rows. We compute CV directly from the per-angle
-        # scaling arrays expanded from the scaling-first head
+        # JAX-traceable penalty rows. We compute the spread directly from the
+        # per-angle scaling arrays expanded from the scaling-first head
         # (``plan.expand_tail_jax``), so the penalty targets the same per-angle
-        # contrast/offset variance the data residual sees.
-        sqrt_lambda = float(np.sqrt(float(regularizer.lambda_value)))
+        # contrast/offset variance the data residual sees. Lambda is used as
+        # configured: auto-tuning assumes a different (scalar-loss) integration.
+        sqrt_lambda = float(np.sqrt(float(config.group_variance_lambda)))
         # Lazy: heterodyne_stratified_ls imports this module lazily too.
-        from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import _per_angle_cv
+        # Both have a finite gradient at zero variance (the uniform seed).
+        from xpcsjax.optimization.nlsq.heterodyne_stratified_ls import (
+            _per_angle_cv,
+            _per_angle_std,
+        )
+
+        spread_fn = (
+            _per_angle_std
+            if _l3_penalises_variance(config.regularization_mode, n_phi)
+            else _per_angle_cv
+        )
 
         def joint_residual_fn(x: np.ndarray) -> Any:  # type: ignore[return-value]
             r = base_residual_fn(x)
@@ -3891,10 +3880,10 @@ def _build_joint_problem(
             # scaling head (the numpy ``expand_tail`` calls np.asarray on the
             # traced slice and crashes inside the JIT-compiled residual).
             contrasts, offsets = plan.expand_tail_jax(x[:n_scaling])
-            # Shared safe-divide CV with a finite gradient at zero variance (the
-            # uniform seed); same value as std / |mean| elsewhere.
-            c_cv, o_cv = _per_angle_cv(contrasts, offsets)
-            penalty_rows = jnp.array([sqrt_lambda * c_cv, sqrt_lambda * o_cv], dtype=jnp.float64)
+            c_spread, o_spread = spread_fn(contrasts, offsets)
+            penalty_rows = jnp.array(
+                [sqrt_lambda * c_spread, sqrt_lambda * o_spread], dtype=jnp.float64
+            )
             return jnp.concatenate([r, penalty_rows])
     else:
         joint_residual_fn = base_residual_fn  # type: ignore[assignment]
@@ -4392,13 +4381,13 @@ def _build_joint_result(
         }
 
     # ------------------------------------------------------------------
-    # L3 anti-degeneracy: adaptive CV regularization (full integration).
+    # L3 anti-degeneracy: per-angle spread penalty (full integration).
     # When ``config.regularization_mode != "none"`` the residual factory
     # above wrapped ``base_residual_fn`` with an L3 augmentation: K penalty
     # rows (one per scaling group — contrast + offset) with values
-    # ``sqrt(lambda) * CV_g`` were appended to the residual vector. NLSQ's
+    # ``sqrt(lambda) * s_g`` (CV or std, by mode) were appended to the residual vector. NLSQ's
     # trust-region solver minimises ``||r||²``, so the augmented residual
-    # adds ``lambda * sum_g(CV_g^2)`` to the data-fit objective.
+    # adds ``lambda * sum_g(s_g^2)`` to the data-fit objective.
     #
     # ``regularization_data_residual_ssr`` records the data-only SSR (used
     # as ``chi_squared`` in the OptimizationResult — preserves the SSR

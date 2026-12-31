@@ -484,8 +484,10 @@ class NLSQConfig:
     enable_diagnostics : bool
         Emit structured convergence / quality diagnostics after each fit.
     enable_anti_degeneracy : bool
-        Apply anti-degeneracy constraints to prevent parameter collapse (e.g.
-        two identical relaxation modes).
+        Master switch for the anti-degeneracy layers (nested form:
+        ``anti_degeneracy.enable``). ``False`` turns off ``enable_hierarchical``,
+        ``execute_layers``, ``regularization_mode`` and ``enable_gradient_monitoring``
+        at construction; ``per_angle_mode`` is kept.
     x_scale_map : dict of str to float
         Parsed but ignored by every ``two_component`` solver; a non-empty map
         logs a warning.
@@ -614,7 +616,10 @@ class NLSQConfig:
     # Adaptive regularization
     # ------------------------------------------------------------------
 
-    regularization_mode: Literal["none", "tikhonov", "adaptive"] = "none"
+    # "adaptive" = "relative", "tikhonov" = "absolute" (the names of the nested block).
+    regularization_mode: Literal["none", "relative", "absolute", "auto", "adaptive", "tikhonov"] = (
+        "none"
+    )
     group_variance_lambda: float = 0.01
     regularization_target_cv: float = 0.5
 
@@ -714,7 +719,12 @@ class NLSQConfig:
     # ------------------------------------------------------------------
 
     def __post_init__(self) -> None:
-        """Validate invariants that must hold immediately after construction."""
+        """Apply the master switch and validate invariants that must hold after construction."""
+        if not self.enable_anti_degeneracy:
+            self.enable_hierarchical = False
+            self.execute_layers = False
+            self.regularization_mode = "none"
+            self.enable_gradient_monitoring = False
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be >= 1")
         if self.tolerance <= 0:
@@ -834,7 +844,14 @@ class NLSQConfig:
         )
         if lam_error:
             errors.append(lam_error)
-        valid_regularization_modes = ("none", "tikhonov", "adaptive")
+        valid_regularization_modes = (
+            "none",
+            "relative",
+            "absolute",
+            "auto",
+            "adaptive",
+            "tikhonov",
+        )
         if self.regularization_mode not in valid_regularization_modes:
             errors.append(
                 f"regularization_mode={self.regularization_mode!r} is not valid; "
@@ -1028,6 +1045,9 @@ class NLSQConfig:
 
         raw_anti_degeneracy = config.get("anti_degeneracy")
         if isinstance(raw_anti_degeneracy, dict):
+            # An explicit off switch wins, even over a flat ``enable_anti_degeneracy: true``.
+            if not safe_bool(raw_anti_degeneracy.get("enable"), True):
+                normalized_config["enable_anti_degeneracy"] = False
             _set_from_nested(
                 "per_angle_mode",
                 raw_anti_degeneracy.get("per_angle_mode", _SENTINEL),

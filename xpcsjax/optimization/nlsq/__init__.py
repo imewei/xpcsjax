@@ -605,7 +605,11 @@ def fit_nlsq(
             label_unidentified_fraction_parameters,
         )
 
-        return label_unidentified_fraction_parameters(_fit_nlsq_heterodyne(data, config))
+        result = label_unidentified_fraction_parameters(_fit_nlsq_heterodyne(data, config))
+        if isinstance(result, OptimizationResult):
+            # The homodyne routes' rule, plus ``weights``: the uncertainty this mode reads.
+            result.sigma_is_default = "sigma" not in data and data.get("weights") is None
+        return result
 
     # Homodyne path — passes on_iteration to the core engine.
     return fit_nlsq_jax(data, config, on_iteration=on_iteration)
@@ -821,6 +825,20 @@ def _fit_nlsq_heterodyne(
             len(nlsq_cfg.x_scale_map),
         )
 
+    # The streaming route and the setup banners read the raw block, so the master switch
+    # (either spelling) is resolved into it here; the solvers read ``nlsq_cfg``.
+    ad_dict = nlsq_dict.get("anti_degeneracy") if isinstance(nlsq_dict, dict) else None
+    if not nlsq_cfg.enable_anti_degeneracy:
+        from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import (
+            apply_master_switch,
+        )
+        from xpcsjax.utils.logging import get_logger
+
+        ad_dict = apply_master_switch(
+            {**(ad_dict if isinstance(ad_dict, dict) else {}), "enable": False},
+            get_logger(__name__),
+        )
+
     # Extract c2 + phi from data dict, accepting either heterodyne or
     # xpcsjax-loader key names.
     if "c2_exp" in data:
@@ -1001,9 +1019,7 @@ def _fit_nlsq_heterodyne(
                 ),
                 bounds=(_np.asarray(lower), _np.asarray(upper)),
                 hybrid_config=hybrid_dict,
-                anti_degeneracy_config=(
-                    nlsq_dict.get("anti_degeneracy", {}) if isinstance(nlsq_dict, dict) else {}
-                ),
+                anti_degeneracy_config=ad_dict,
                 loss=nlsq_cfg.loss,
             )
             _ad = info.get("anti_degeneracy") or {}
@@ -1126,7 +1142,6 @@ def _fit_nlsq_heterodyne(
                 "stratified_least_squares",
                 f"{int(n_points):,} points >= 1M, per_angle_mode={effective_mode}",
             )
-            ad_dict = nlsq_dict.get("anti_degeneracy") if isinstance(nlsq_dict, dict) else None
             result = _hsl.fit_heterodyne_stratified_least_squares(
                 model=model,
                 c2=c2,
@@ -1210,12 +1225,11 @@ def _fit_nlsq_heterodyne(
             _eff_mode = _resolve_effective_mode(nlsq_cfg, _n_phi)
             _n_physics = int(model.param_manager.n_varying)
             _n_scaling = {"constant": 0, "averaged": 2}.get(_eff_mode, 2 * _n_phi)
-            _ad_dict = nlsq_dict.get("anti_degeneracy") if isinstance(nlsq_dict, dict) else None
             # Controller construction banners ("Auto-selected mode" + Layer 2/3/4).
             # No-ops when no nested anti_degeneracy block is configured (flat
             # upstream YAMLs), exactly as on the stratified-LS path.
             _emit_anti_degeneracy_parity_banners(
-                anti_degeneracy_dict=_ad_dict,
+                anti_degeneracy_dict=ad_dict,
                 phi_deg=phi,
                 n_physical=_n_physics,
             )

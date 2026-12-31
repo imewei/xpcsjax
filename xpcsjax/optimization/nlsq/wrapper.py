@@ -174,6 +174,7 @@ from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
     create_stratified_chunks,
     fit_with_stratified_least_squares,
 )
+from xpcsjax.optimization.nlsq.strategies.hybrid_streaming_layers import apply_master_switch
 from xpcsjax.optimization.nlsq.strategies.hybrid_streaming import (
     fit_with_hybrid_streaming_optimizer,
     fit_with_stratified_hybrid_streaming,
@@ -328,9 +329,11 @@ def _homodyne_l4_monitoring_enabled(config: Any) -> tuple[bool, float, int]:
     if config is None or not hasattr(config, "config"):
         return False, ratio_threshold, consecutive_triggers
     try:
-        gm = dict_section(
-            extract_nlsq_settings(config.config),
-            "anti_degeneracy",
+        gm = apply_master_switch(
+            dict_section(
+                extract_nlsq_settings(config.config),
+                "anti_degeneracy",
+            )
         ).get("gradient_monitoring", {})
     except AttributeError:
         return False, ratio_threshold, consecutive_triggers
@@ -1385,8 +1388,9 @@ class NLSQWrapper(NLSQAdapterBase):
         scaling_mapper: Any = None
         scaling_plan: Any = None
         if per_angle_scaling and analysis_mode == AnalysisMode.LAMINAR_FLOW and n_phi_unique >= 1:
-            _ad_cfg6 = (
-                dict_section(nlsq_settings, "anti_degeneracy") if hasattr(config, "config") else {}
+            _ad_cfg6 = apply_master_switch(
+                dict_section(nlsq_settings, "anti_degeneracy") if hasattr(config, "config") else {},
+                logger,
             )
             _mode_token = _ad_cfg6.get("per_angle_mode", "auto")
             _thresh = _ad_cfg6.get("constant_scaling_threshold", DEFAULT_CONSTANT_SCALING_THRESHOLD)

@@ -370,7 +370,8 @@ tractable and an intractable global search.
 
 The hybrid-streaming rows cover only the ``laminar_flow`` fits that stream.
 In ``individual`` mode, shear weighting turns Layer 2 on even with
-``hierarchical.enable: false`` (a warning is logged). ``averaged`` and
+``hierarchical.enable: false`` (a warning is logged), unless
+``anti_degeneracy.enable`` is false, which switches Layers 2--5 off. ``averaged`` and
 ``constant`` fits skip Layer 2 and apply no shear weighting. Layer 4 also observes a
 ``constant`` fit whose quantile estimate fails, because the scaling pair is
 then optimised.
@@ -500,7 +501,7 @@ sub-mapping per layer); the flat ``layer_field`` names below are the
 .. code-block:: yaml
 
    anti_degeneracy:
-     enable: true                         # -> AntiDegeneracyConfig.enable
+     enable: true                         # -> AntiDegeneracyConfig.enable; false switches L2-L5 off on every path
      per_angle_mode: "auto"               # "individual" | "constant" | "averaged" | "auto"
      constant_scaling_threshold: 3        # Nphi cutover: auto -> "averaged" at n_phi >= threshold, else "individual"
      execute_layers: false                # L2/L3 on the >=1M stratified-LS path only; laminar_flow and two_component templates set true

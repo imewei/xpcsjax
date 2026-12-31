@@ -161,7 +161,7 @@ optimization:
 
     # Defences against contrast and offset absorbing the physics.
     anti_degeneracy:
-      # Static modes: only switches L2 in hybrid streaming (false = L2 off).
+      # Master switch: false turns off L2-L4.
       enable: true
       # Static modes always fit contrast and offset per angle.
       # L2: alternate physics and scaling solves; acts only in hybrid streaming.
