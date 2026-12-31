@@ -23,9 +23,20 @@ the rendered documentation.
 - **`HomodyneModel.compute_c2` rejects a `contrast` or `offset` that is not a scalar.** With as many
   angles as time points, a per-angle array gave wrong values and no error. Call
   `compute_c2_single_angle` once per angle instead. (#156)
+- **A static or `laminar_flow` fit that collapses onto a flat model is retried once.** The built-in
+  starting offset of 0.8 could drive the transport rate below zero at every frame, where the model
+  is constant and the solver stops. Such a fit now runs again from a contrast and offset estimated
+  from the data, and the better result is kept (`recovery_actions` contains
+  `collapsed_fit_scaling_rescue`). Fits that did not collapse are unchanged. (#165)
 
 ### Fixed
 
+- **An unweighted static or `laminar_flow` fit that explains nothing is labelled `poor`.** It was
+  `good`, because reduced chi-squared has no scale without measured errors. (#165)
+- **Static and `laminar_flow` in-memory fits accept an uncorrected `t1 = t2` diagonal.** The fit
+  corrected its model but not the data, so arrays passed directly to `fit_nlsq` gave distorted
+  results. Data from the loader gives the same results as before. A custom diagonal correction
+  marked `_diagonal_corrected` is kept, also after an NPZ reload. (#164)
 - **`vary: false` in `parameter_space.bounds` now holds the parameter in the homodyne modes.** It
   was ignored. The parameter is held at `value`, or at its entry in `initial_parameters.values`;
   with neither, the config is rejected. A `value` without `vary: false` logs a warning. (#157)
