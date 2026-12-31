@@ -11,7 +11,35 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Changed
+
+- **`two_component`: `regularization.mode` now has an effect in the joint fit.** `absolute` (flat
+  name `tikhonov`), and `auto` with up to 5 angles, penalise the variance of the per-angle
+  scaling, so those fits change. `relative`, `adaptive` and the shipped template give the same
+  results as before. (#161)
+- **A configuration file that cannot be read as a mapping raises `ValueError`.** This includes an
+  empty file. It was replaced by `static_anisotropic` defaults with only a logged error, in the
+  Python API and in the GUI worker. (#155)
+- **`HomodyneModel.compute_c2` rejects a `contrast` or `offset` that is not a scalar.** With as many
+  angles as time points, a per-angle array gave wrong values and no error. Call
+  `compute_c2_single_angle` once per angle instead. (#156)
+
 ### Fixed
+
+- **`vary: false` in `parameter_space.bounds` now holds the parameter in the homodyne modes.** It
+  was ignored. The parameter is held at `value`, or at its entry in `initial_parameters.values`;
+  with neither, the config is rejected. A `value` without `vary: false` logs a warning. (#157)
+- **`anti_degeneracy.enable: false` switches layers 2 to 5 off on every route.** It was ignored for
+  `two_component` and in-memory `laminar_flow` fits, and turned off only layer 2 in `laminar_flow`
+  hybrid streaming. (#160)
+- **`--max-iterations` and `--tolerance` reach every fit route.** `--max-iterations` had no effect
+  on `two_component` and out-of-core fits, `--tolerance` none on the sequential route. (#158)
+- **The GUI targets a config that is loaded after a run has ended,** unless a result is being
+  viewed. Run used to repeat the previous config. (#159)
+- **`ConfigManager.load_config()` accepts mode synonyms on a reload.** A config with
+  `analysis_mode: heterodyne` raised `ValueError` after a second call. (#162)
+- **`sigma_is_default` is `True` for `two_component` fits without `sigma` or `weights`.** It was
+  always `False`. (#163)
 
 - **`two_component` stratified fits (1M points and up) read their Layer-2 limits from the config.**
   `hierarchical.physical_max_iterations`, `per_angle_max_iterations` and `max_outer_iterations`
