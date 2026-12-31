@@ -325,6 +325,8 @@ def fit_nlsq_jax(
     use_adapter : bool, default=False
         EXPERIMENTAL: If True, use NLSQAdapter with NLSQ's CurveFit
         class for improved JIT caching and automatic workflow selection.
+        On failure or collapse, try NLSQWrapper with the original settings.
+        Keep a collapsed adapter result if the wrapper fails or drops chunks.
         If False (default), use the stable NLSQWrapper implementation.
 
     Notes
@@ -544,6 +546,30 @@ def fit_nlsq_jax(
     # ==========================================================================
     # T021-T024: Fallback mechanism from NLSQAdapter to NLSQWrapper
     # ==========================================================================
+    from xpcsjax.optimization.nlsq.results import (
+        fit_lost_diffusion_term,
+        flag_unexplained_fit,
+        warn_poor_fit,
+    )
+
+    def judge(fit: OptimizationResult, *, warn: bool) -> tuple[bool, bool]:
+        """Label a collapsed fit; return whether it explains the data and lost its diffusion."""
+        n_physical = len(_get_physical_param_names(analysis_mode))
+        flag_unexplained_fit(
+            fit,
+            getattr(data, "g2", None),
+            diffusion_lost=fit_lost_diffusion_term(fit, n_physical, data.t1, data.dt),
+            warn=warn,
+        )
+        diagnostics = fit.nlsq_diagnostics or {}
+        return diagnostics.get("explains_data", True), "diffusion_term_lost" in diagnostics
+
+    def finish(fit: OptimizationResult) -> OptimizationResult:
+        fit.sigma_is_default = _sigma_is_default
+        _log_optimization_results(fit, analysis_mode, per_angle_scaling, logger)
+        return fit
+
+    collapsed_adapter: OptimizationResult | None = None
     adapter_error: Exception | None = None
     fallback_occurred = False
     result: Any  # Will be OptimizationResult from either adapter or wrapper
@@ -594,7 +620,7 @@ def fit_nlsq_jax(
             ]
             logger.warning(
                 "use_adapter=True (NLSQAdapter path) does not support %s; "
-                "it will be silently dropped. Use use_adapter=False "
+                "the adapter ignores it, but a wrapper fallback may use it. Use use_adapter=False "
                 "(NLSQWrapper, the default) if this is required.",
                 " or ".join(_dropped),
             )
@@ -633,6 +659,12 @@ def fit_nlsq_jax(
                 raise RuntimeError(
                     f"NLSQAdapter internal solver failure: {result.device_info['error']}"
                 )
+
+            # Judge the adapter once, silently until we know which fit survives.
+            _explains_data, _diffusion_lost = judge(result, warn=False)
+            if not _explains_data or _diffusion_lost:
+                collapsed_adapter = result
+                raise RuntimeError("NLSQAdapter fit collapsed")
 
             # T023: Add fallback_occurred to device_info (adapter succeeded)
             result.device_info["fallback_occurred"] = False
@@ -676,6 +708,10 @@ def fit_nlsq_jax(
                 rank_cost=_rank_cost,
             )
 
+            # The routes can use different weights. Never rank their costs.
+            if collapsed_adapter is not None and result.convergence_status in ("failed", "partial"):
+                raise RuntimeError(f"NLSQWrapper returned {result.convergence_status}")
+
             # T023: Add fallback info to device_info. The wrapper may have
             # recorded a fallback of its own (streaming), which must survive.
             result.device_info["adapter"] = "NLSQWrapper"
@@ -692,16 +728,30 @@ def fit_nlsq_jax(
             else:
                 logger.info("NLSQWrapper optimization succeeded")
 
-        except AntiDegeneracyConfigError:
-            raise  # configuration error, not a solver failure
-        except (
-            ValueError,
-            RuntimeError,
-            TypeError,
-            AttributeError,
-            OSError,
-            MemoryError,
-        ) as wrapper_error:
+        except Exception as wrapper_error:
+            if collapsed_adapter is not None:
+                logger.warning(
+                    "NLSQWrapper fallback failed; keeping collapsed adapter fit: %s", wrapper_error
+                )
+                result = collapsed_adapter
+                result.device_info.update(
+                    fallback_occurred=True,
+                    fallback_reason=str(adapter_error),
+                    wrapper_error=str(wrapper_error),
+                )
+                if not _rank_cost:
+                    warn_poor_fit(
+                        logger,
+                        result.reduced_chi_squared,
+                        explains_data=_explains_data,
+                        diffusion_lost=_diffusion_lost,
+                    )
+                return finish(result)
+            if isinstance(wrapper_error, AntiDegeneracyConfigError) or not isinstance(
+                wrapper_error,
+                (ValueError, RuntimeError, TypeError, AttributeError, OSError, MemoryError),
+            ):
+                raise
             # A per_angle_mode / constant_scaling_threshold rejection is a config error
             # (same string guard as the CMA-ES path), not a solver failure.
             if isinstance(wrapper_error, ValueError) and (
@@ -742,19 +792,9 @@ def fit_nlsq_jax(
                 nlsq_diagnostics={"covariance_is_placeholder": True},
             )
 
-    result.sigma_is_default = _sigma_is_default
-    from xpcsjax.optimization.nlsq.results import fit_lost_diffusion_term, flag_unexplained_fit
-
-    n_physical = len(_get_physical_param_names(analysis_mode))
-    flag_unexplained_fit(
-        result,
-        getattr(data, "g2", None),
-        diffusion_lost=fit_lost_diffusion_term(result, n_physical, data.t1, data.dt),
-        warn=not _rank_cost,
-    )
-    _log_optimization_results(result, analysis_mode, per_angle_scaling, logger)
-
-    return result
+    if not _use_adapter or fallback_occurred:
+        judge(result, warn=not _rank_cost)
+    return finish(result)
 
 
 def _log_optimization_results(

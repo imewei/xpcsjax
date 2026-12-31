@@ -561,3 +561,85 @@ def test_raise_d_offset_bound(
     assert (new_x0[1], new_bounds[0][1]) == expected
     assert (x0[1], bounds[0][1]) == (start, lower)  # the caller's arrays are untouched
     assert (new_bounds is bounds) == (expected[1] == lower)
+
+
+def test_collapsed_adapter_uses_wrapper(caplog: pytest.LogCaptureFixture) -> None:
+    """A converged flat adapter fit must reach the wrapper's rescue (#167)."""
+    data, config = _synthetic_static_problem(q=0.0237, seed=1)
+    with caplog.at_level(logging.WARNING):
+        result = fit_nlsq_jax(data, config, use_adapter=True)
+    assert result.device_info["fallback_occurred"]
+    assert "collaps" in result.device_info["fallback_reason"]
+    assert result.device_info["adapter"] == "NLSQWrapper"
+    assert result.quality_flag == "good"
+    assert result.chi_squared < 0.002
+    assert "quality is 'poor'" not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", ["raises", "failed", "partial"])
+def test_failed_rescue_keeps_collapsed_adapter(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, outcome: str
+) -> None:
+    from xpcsjax.optimization.nlsq.results import OptimizationResult
+
+    def unsuccessful(self: NLSQWrapper, **kwargs: Any) -> OptimizationResult:
+        if outcome == "raises":
+            raise ValueError("per_angle_mode rejected")
+        residuals = np.asarray(kwargs["data"].g2).ravel() - 1.0
+        return self._create_fit_result(
+            popt=np.asarray(kwargs["initial_params"]),
+            pcov=np.eye(len(kwargs["initial_params"])),
+            residuals=residuals,
+            n_data=residuals.size,
+            iterations=1,
+            execution_time=0.1,
+            convergence_status="failed" if outcome == "failed" else "converged",
+            dropped_chunks=["1 of 4 chunks failed"] if outcome == "partial" else None,
+        )
+
+    monkeypatch.setattr(NLSQWrapper, "fit", unsuccessful)
+    data, config = _synthetic_static_problem(q=0.0237, seed=1)
+    result = fit_nlsq_jax(data, config, use_adapter=True)
+    assert result.device_info["adapter"] == "NLSQAdapter"
+    assert ("per_angle_mode" if outcome == "raises" else outcome) in result.device_info[
+        "wrapper_error"
+    ]
+    assert result.device_info["fallback_occurred"]
+    assert result.quality_flag == "poor"
+    assert result.nlsq_diagnostics["explains_data"] is False
+    assert sum("quality is 'poor'" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("wrapper_raises", [False, True])
+def test_adapter_fit_without_diffusion_uses_wrapper(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, wrapper_raises: bool
+) -> None:
+    """A lost diffusion term alone (#166) also triggers the fallback, and is named if kept."""
+    monkeypatch.setattr("xpcsjax.optimization.nlsq.results._explains_nothing", lambda *a: False)
+    if wrapper_raises:
+
+        def broken(self: NLSQWrapper, **kwargs: Any) -> None:
+            raise RuntimeError("no fit")
+
+        monkeypatch.setattr(NLSQWrapper, "fit", broken)
+    data, config = _synthetic_static_problem(q=0.0237, seed=1)
+    result = fit_nlsq_jax(data, config, use_adapter=True)
+    assert result.device_info["fallback_occurred"]
+    assert result.quality_flag == ("poor" if wrapper_raises else "good")
+    assert caplog.text.count("lost its diffusion term") == int(wrapper_raises)
+
+
+def test_both_routes_collapsed_keep_wrapper(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without a usable rescue start, judge the wrapper's own flat fit once."""
+    monkeypatch.setattr(
+        "xpcsjax.optimization.nlsq.wrapper.build_quantile_rescue_params",
+        lambda *args, **kwargs: None,
+    )
+    data, config = _synthetic_static_problem(q=0.0237, seed=1)
+    result = fit_nlsq_jax(data, config, use_adapter=True)
+    assert result.device_info["adapter"] == "NLSQWrapper"
+    assert result.quality_flag == "poor"
+    assert result.nlsq_diagnostics["explains_data"] is False
+    assert sum("quality is 'poor'" in r.getMessage() for r in caplog.records) == 1

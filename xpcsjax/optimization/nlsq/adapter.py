@@ -3,32 +3,14 @@
 Role and When to Use
 --------------------
 
-**NLSQAdapter** (this module) is the **recommended adapter** for:
-- Standard optimizations (static_isotropic mode)
-- Small to medium datasets (< 10M points)
-- Multi-start optimization (model caching provides 3-5× speedup)
-- Performance-critical workflows requiring JIT compilation
+``fit_nlsq_jax`` uses NLSQWrapper by default. Set ``use_adapter=True``
+to try the experimental CurveFit adapter first. If it fails or the shared
+quality check detects collapse, the entry point falls back to NLSQWrapper,
+which can retry with scaling estimated from the data. Direct calls to
+``NLSQAdapter.fit`` do not perform this fallback.
 
-Use **NLSQWrapper** instead for:
-- Complex optimizations requiring full anti-degeneracy integration
-- laminar_flow mode with many phi angles (> 6)
-- Large datasets (> 100M points) requiring streaming/chunking strategies
-- Custom transforms or advanced recovery mechanisms
-
-**Key Differences:**
-
-* Model caching: NLSQAdapter=Built-in, NLSQWrapper=None
-* JIT compilation: NLSQAdapter=Auto, NLSQWrapper=Manual
-* Anti-degeneracy layers: NLSQAdapter=Via the injected AntiDegeneracyController, NLSQWrapper=Full
-* Recovery system: NLSQAdapter=NLSQ native, NLSQWrapper=3-attempt
-* Streaming support: NLSQAdapter=Via NLSQ, NLSQWrapper=Full custom
-
-**Decision Guide:**
-
-1. If you need maximum speed for multi-start optimization: Use NLSQAdapter
-2. If you need robust streaming for 100M+ points: Use NLSQWrapper
-3. If you need full anti-degeneracy control: Use NLSQWrapper
-4. Default recommendation for new code: Use NLSQAdapter (via use_adapter=True)
+Use NLSQWrapper for sigma weighting, per-angle scaling starts, shear
+transforms, iteration callbacks and full anti-degeneracy support.
 
 This module provides a modern adapter layer between homodyne's optimization API
 and the NLSQ package's CurveFit class, leveraging:
@@ -36,23 +18,6 @@ and the NLSQ package's CurveFit class, leveraging:
 - Model instance caching (WeakValueDictionary) for multi-start speedup
 - xpcsjax's own memory-aware strategy selection
 - Built-in stability and recovery systems
-- Runtime fallback to NLSQWrapper on failure
-
-This is the recommended integration path for NLSQ.
-
-Key Features:
-- Model caching: 3-5× speedup for multi-start optimization
-- JIT compilation: 2-3× speedup for single fits
-- Automatic workflow selection based on dataset size and memory
-- Native NLSQ stability and recovery systems
-- Integration with homodyne's anti-degeneracy defense system
-- Backward-compatible interface with NLSQWrapper.fit()
-- Automatic fallback to NLSQWrapper when adapter fails
-
-Migration Guide:
-- Replace NLSQWrapper with NLSQAdapter
-- Set use_adapter=True in fit_nlsq_jax() (default)
-- Anti-degeneracy layers work unchanged
 
 References
 ----------

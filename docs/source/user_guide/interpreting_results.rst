@@ -311,6 +311,14 @@ are clamped keeps its label: a truly negative ``D_offset`` does that to the firs
 The rule cannot tell a failed fit from data that show no diffusion at all; in that case the
 shear parameters can still be right, but ``D0``, ``alpha`` and ``D_offset`` are not measured.
 
+With ``use_adapter=True``, ``fit_nlsq_jax`` also tries the default wrapper when
+the adapter fit explains nothing or lost its diffusion term. The wrapper can retry with scaling
+estimated from the data and can use weights and settings the adapter ignored.
+Check ``device_info["fallback_reason"]`` and the returned fit's ``sigma_source``.
+If the wrapper also collapses, its result is labelled ``"poor"``. If it raises,
+fails or drops data chunks, the original adapter fit is returned as ``"poor"``
+with the failure recorded in ``device_info["wrapper_error"]``.
+
 When no degrees of freedom are left, the outcome depends on the route and on how
 the rows were counted: the result can be ``"unknown"``, or an infinite or finite
 reduced :math:`\chi^2` graded by the bands above. Read ``reduced_chi_squared`` itself
