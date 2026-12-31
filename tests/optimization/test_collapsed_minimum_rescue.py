@@ -1,0 +1,435 @@
+"""Regression tests for issue #165: collapsed-minimum scaling rescue."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from xpcsjax.config.manager import ConfigManager
+from xpcsjax.core.diagonal_correction import apply_diagonal_correction
+from xpcsjax.core.physics_nlsq import compute_g2_scaled
+from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
+
+
+def _synthetic_static_problem(
+    n_frames: int = 32,
+    *,
+    q: float = 0.0238,
+    dt: float = 0.1,
+    D0: float = 1000.0,
+    alpha: float = 0.5,
+    D_offset: float = 10.0,
+    contrast: float | list[float] = 0.3,
+    offset: float | list[float] = 1.0,
+    noise: float = 5e-4,
+    seed: int = 42,
+    n_phi: int = 4,
+    loss: str = "linear",
+    fixed_parameters: dict[str, float] | None = None,
+    bounds_override: list[dict[str, Any]] | None = None,
+    per_angle_scaling_init: dict[str, list[float]] | None = None,
+) -> tuple[dict[str, Any], ConfigManager]:
+    phi = np.linspace(0.0, 90.0, n_phi)
+    t = np.arange(n_frames, dtype=np.float64) * dt
+    params = jnp.array([D0, alpha, D_offset])
+    c_arr = np.broadcast_to(np.asarray(contrast, dtype=float), (n_phi,))
+    o_arr = np.broadcast_to(np.asarray(offset, dtype=float), (n_phi,))
+    g2 = np.stack(
+        [
+            np.asarray(
+                compute_g2_scaled(
+                    params,
+                    jnp.array(t),
+                    jnp.array(t),
+                    jnp.array([phi[i]]),
+                    q,
+                    2e6,
+                    c_arr[i],
+                    o_arr[i],
+                    dt,
+                )
+            )[0]
+            for i in range(n_phi)
+        ]
+    )
+    rng = np.random.default_rng(seed)
+    c2 = g2 + rng.normal(0.0, noise, size=g2.shape)
+    c2 = np.stack([np.asarray(apply_diagonal_correction(c2[i])) for i in range(n_phi)])
+    data = {
+        "wavevector_q_list": np.array([q]),
+        "phi_angles_list": phi,
+        "t1": t,
+        "t2": t,
+        "c2_exp": c2,
+    }
+    init_block: dict[str, Any] = {
+        "parameter_names": ["D0", "alpha", "D_offset"],
+        "values": [D0, alpha, D_offset],
+    }
+    if fixed_parameters is not None:
+        init_block["fixed_parameters"] = fixed_parameters
+    if per_angle_scaling_init is not None:
+        init_block["per_angle_scaling"] = per_angle_scaling_init
+    cfg_dict: dict[str, Any] = {
+        "analysis_mode": "static_anisotropic",
+        "analyzer_parameters": {
+            "dt": dt,
+            "start_frame": 1,
+            "end_frame": n_frames,
+            "frame_step": 1,
+            "time_unit": "seconds",
+            "scattering": {"wavevector_q": q},
+        },
+        "initial_parameters": init_block,
+        "optimization": {
+            "nlsq": {
+                "loss": loss,
+                "progress": {"verbose": 0},
+            }
+        },
+    }
+    if bounds_override is not None:
+        cfg_dict["parameter_space"] = {"bounds": bounds_override}
+    return data, ConfigManager(config_override=cfg_dict)
+
+
+def _synthetic_laminar_problem(
+    n_frames: int = 32,
+    *,
+    q: float = 0.025,
+    dt: float = 0.1,
+    L: float = 2e6,
+    D0: float = 1000.0,
+    alpha: float = 0.5,
+    D_offset: float = 10.0,
+    gamma_dot_t0: float = 1e-5,
+    noise: float = 5e-4,
+    seed: int = 42,
+    n_phi: int = 4,
+    per_angle_mode: str = "auto",
+    loss: str = "soft_l1",
+) -> tuple[dict[str, Any], ConfigManager]:
+    phi = np.linspace(0.0, 90.0, n_phi)
+    t = np.arange(n_frames, dtype=np.float64) * dt
+    params = jnp.array([D0, alpha, D_offset, gamma_dot_t0, 0.0, 0.0, 0.0])
+    g2 = np.asarray(
+        compute_g2_scaled(params, jnp.array(t), jnp.array(t), jnp.array(phi), q, L, 0.3, 1.0, dt)
+    )
+    rng = np.random.default_rng(seed)
+    c2 = g2 + rng.normal(0.0, noise, size=g2.shape)
+    c2 = np.stack([np.asarray(apply_diagonal_correction(c2[i])) for i in range(n_phi)])
+    data = {
+        "wavevector_q_list": np.array([q]),
+        "phi_angles_list": phi,
+        "t1": t,
+        "t2": t,
+        "c2_exp": c2,
+    }
+    cfg_dict: dict[str, Any] = {
+        "analysis_mode": "laminar_flow",
+        "analyzer_parameters": {
+            "dt": dt,
+            "start_frame": 1,
+            "end_frame": n_frames,
+            "frame_step": 1,
+            "time_unit": "seconds",
+            "scattering": {"wavevector_q": q},
+            "geometry": {"stator_rotor_gap": L},
+        },
+        "initial_parameters": {
+            "parameter_names": [
+                "D0",
+                "alpha",
+                "D_offset",
+                "gamma_dot_t0",
+                "beta",
+                "gamma_dot_t_offset",
+                "phi0",
+            ],
+            "values": [D0, alpha, D_offset, gamma_dot_t0, 0.0, 0.0, 0.0],
+        },
+        "optimization": {
+            "nlsq": {
+                "loss": loss,
+                "progress": {"verbose": 0},
+                "anti_degeneracy": {"per_angle_mode": per_angle_mode},
+            }
+        },
+    }
+    return data, ConfigManager(config_override=cfg_dict)
+
+
+@pytest.mark.parametrize("loss", ["linear", "soft_l1"])
+def test_issue_165_static_collapsed_fit_rescued(
+    loss: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #165: 32-frame static_anisotropic fit from 0.3/0.8 start rescues the bad minimum."""
+    data, cfg = _synthetic_static_problem(n_frames=32, loss=loss)
+    with caplog.at_level(logging.WARNING, logger="xpcsjax.optimization.nlsq.wrapper"):
+        result = fit_nlsq_jax(data, cfg)
+
+    phys = result.parameters[-3:]
+    assert result.convergence_status == "converged"
+    assert result.chi_squared < 1e-2
+    assert abs(phys[0] - 1000.0) < 25.0
+    assert abs(phys[1] - 0.5) < 0.05
+    assert abs(phys[2] - 10.0) < 25.0
+    assert not result.nlsq_diagnostics.get("covariance_is_placeholder", False)
+    assert np.all(np.isfinite(result.uncertainties))
+    assert "collapsed_fit_scaling_rescue" in result.recovery_actions
+    assert any("collapsed" in rec.getMessage().lower() for rec in caplog.records)
+
+
+def test_varying_per_angle_scaling_collapse_rescued() -> None:
+    """Collapse with different offsets per angle (pooled NRMSE ~0.46, within-angle ~1.0) rescues."""
+    data, cfg = _synthetic_static_problem(
+        n_frames=32,
+        contrast=[0.2, 0.3, 0.4, 0.5],
+        offset=[0.9, 1.0, 1.1, 1.2],
+        loss="soft_l1",
+    )
+    result = fit_nlsq_jax(data, cfg)
+
+    phys = result.parameters[-3:]
+    assert result.chi_squared < 1e-2
+    assert abs(phys[0] - 1000.0) < 25.0
+    assert abs(phys[2] - 10.0) < 25.0
+    assert not result.nlsq_diagnostics.get("covariance_is_placeholder", False)
+    assert "collapsed_fit_scaling_rescue" in result.recovery_actions
+
+
+@pytest.mark.parametrize(
+    ("n_frames", "q", "gamma_dot_t0"),
+    # In the second case the angles have different means, so the spread must be taken per angle.
+    [(32, 0.025, 1e-5), (48, 0.0237, 1e-2)],
+)
+def test_laminar_flow_collapse_rescued(n_frames: int, q: float, gamma_dot_t0: float) -> None:
+    """laminar_flow in auto (averaged) mode also collapses and is rescued."""
+    data, cfg = _synthetic_laminar_problem(n_frames=n_frames, q=q, gamma_dot_t0=gamma_dot_t0)
+    result = fit_nlsq_jax(data, cfg)
+
+    phys = result.parameters[-7:]
+    assert result.chi_squared < 0.1
+    assert abs(phys[0] - 1000.0) < 30.0
+    assert abs(phys[2] - 10.0) < 30.0
+    assert "collapsed_fit_scaling_rescue" in result.recovery_actions
+
+
+def test_healthy_and_noncollapsed_rank_deficient_fits_cost_no_second_solve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-collapsed fits (healthy or rank-deficient-but-accurate) never trigger a second solve."""
+    calls = 0
+    orig = NLSQWrapper._execute_optimization_with_fallback
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
+
+    # 1. Healthy static fit (28 frames, linear loss does not collapse)
+    data_ok, cfg_ok = _synthetic_static_problem(n_frames=28, loss="linear")
+    res_ok = fit_nlsq_jax(data_ok, cfg_ok)
+    assert calls == 1
+    assert res_ok.chi_squared < 1e-2
+    assert "collapsed_fit_scaling_rescue" not in res_ok.recovery_actions
+
+    # 2. Rank-deficient-but-accurate laminar fit (weak shear, 2 angles, nrmse ~ 0.01)
+    calls = 0
+    data_rd, cfg_rd = _synthetic_laminar_problem(
+        n_frames=32, q=0.0238, gamma_dot_t0=1e-5, n_phi=2, per_angle_mode="auto"
+    )
+    res_rd = fit_nlsq_jax(data_rd, cfg_rd)
+    assert calls == 1
+    assert res_rd.chi_squared < 1e-2
+    assert res_rd.nlsq_diagnostics.get("covariance_is_placeholder", False) is True
+    assert "collapsed_fit_scaling_rescue" not in res_rd.recovery_actions
+
+
+def test_rescue_respects_fixed_params_held_scaling_and_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rescue honours fixed physical parameters, equal-bounds holds, and custom scaling bounds."""
+    # Fixed physical parameter (alpha=0.5) + tight offset upper bound (1.02)
+    bounds = [
+        {"name": "contrast", "min": 0.0, "max": 1.0},
+        {"name": "offset", "min": 0.5, "max": 1.02},
+        {"name": "D0", "min": 100.0, "max": 100000.0},
+        {"name": "alpha", "min": -2.0, "max": 2.0},
+        {"name": "D_offset", "min": -100000.0, "max": 100000.0},
+    ]
+    data, cfg = _synthetic_static_problem(
+        n_frames=32,
+        loss="soft_l1",
+        fixed_parameters={"alpha": 0.5},
+        bounds_override=bounds,
+    )
+    res = fit_nlsq_jax(data, cfg)
+    assert res.chi_squared < 1e-2
+    assert "collapsed_fit_scaling_rescue" in res.recovery_actions
+    assert res.parameters[-2] == 0.5
+    assert res.uncertainties[-2] == 0.0
+    assert np.all(res.parameters[4:8] <= 1.02 + 1e-12)
+
+    # Equal-bounds held contrast (0.3 == 0.3), free offset -> rescue respects held contrast
+    bounds_held_c = [
+        {"name": "contrast", "min": 0.3, "max": 0.3},
+        {"name": "offset", "min": 0.5, "max": 1.5},
+        {"name": "D0", "min": 100.0, "max": 100000.0},
+        {"name": "alpha", "min": -2.0, "max": 2.0},
+        {"name": "D_offset", "min": -100000.0, "max": 100000.0},
+    ]
+    data_hc, cfg_hc = _synthetic_static_problem(
+        n_frames=32, loss="soft_l1", bounds_override=bounds_held_c
+    )
+    res_hc = fit_nlsq_jax(data_hc, cfg_hc)
+    assert res_hc.chi_squared < 1e-2
+    assert np.all(res_hc.parameters[:4] == 0.3)
+    assert np.all(res_hc.uncertainties[:4] == 0.0)
+
+    # Both contrast and offset held fixed by equal bounds -> no free scaling start, no second solve
+    calls = 0
+    orig = NLSQWrapper._execute_optimization_with_fallback
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
+    bounds_both_held = [
+        {"name": "contrast", "min": 0.3, "max": 0.3},
+        {"name": "offset", "min": 0.8, "max": 0.8},
+        {"name": "D0", "min": 100.0, "max": 100000.0},
+        {"name": "alpha", "min": -2.0, "max": 2.0},
+        {"name": "D_offset", "min": -100000.0, "max": 100000.0},
+    ]
+    data_bh, cfg_bh = _synthetic_static_problem(
+        n_frames=32, loss="soft_l1", bounds_override=bounds_both_held
+    )
+    res_bh = fit_nlsq_jax(data_bh, cfg_bh)
+    assert calls == 1
+    assert np.all(res_bh.parameters[:4] == 0.3)
+    assert np.all(res_bh.parameters[4:8] == 0.8)
+
+
+def test_user_supplied_bad_scaling_start_is_rescued() -> None:
+    """User-supplied contrast/offset is a start, not a constraint; rescue still recovers."""
+    data, cfg = _synthetic_static_problem(
+        n_frames=32,
+        loss="soft_l1",
+        per_angle_scaling_init={"contrast": [0.3] * 4, "offset": [0.75] * 4},
+    )
+    res = fit_nlsq_jax(data, cfg)
+    assert res.chi_squared < 1e-2
+    assert abs(res.parameters[-3] - 1000.0) < 25.0
+    assert "collapsed_fit_scaling_rescue" in res.recovery_actions
+
+
+def test_rescue_keeps_original_when_rescue_does_not_lower_cost_or_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rescue never adopts a worse-cost candidate and never crashes if the retry raises."""
+    orig = NLSQWrapper._execute_optimization_with_fallback
+    data, cfg = _synthetic_static_problem(n_frames=32, loss="linear")
+
+    # Case 1: second call returns a strictly higher-cost parameter vector
+    call_idx = 0
+    first_popt: list[np.ndarray] = []
+
+    def worse_second(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal call_idx
+        call_idx += 1
+        out = orig(self, *args, **kwargs)
+        if call_idx == 1:
+            first_popt.append(np.array(out[0], copy=True))
+            return out
+        # Shift offsets far away so cost is much higher
+        bad_popt = np.array(out[0], copy=True)
+        bad_popt[4:8] = 0.55
+        return bad_popt, out[1], out[2], out[3], "converged"
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", worse_second)
+    res_worse = fit_nlsq_jax(data, cfg)
+    assert call_idx == 2
+    assert np.allclose(res_worse.parameters, first_popt[0])
+    assert "collapsed_fit_scaling_rescue_kept_original" in res_worse.recovery_actions
+    assert "collapsed_fit_scaling_rescue" not in res_worse.recovery_actions
+
+    # Case 2: second call raises RuntimeError -> original fit kept cleanly
+    call_idx = 0
+
+    def raising_second(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            return orig(self, *args, **kwargs)
+        raise RuntimeError("simulated rescue failure")
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", raising_second)
+    res_err = fit_nlsq_jax(data, cfg)
+    assert call_idx == 2
+    assert res_err.convergence_status == "converged"
+    assert np.allclose(res_err.parameters, first_popt[0])
+    assert "collapsed_fit_scaling_rescue_kept_original" in res_err.recovery_actions
+
+
+def test_rescue_never_adopts_a_retry_that_dropped_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retry that left data out is not comparable, however low its cost."""
+    orig = NLSQWrapper._execute_optimization_with_fallback
+    data, cfg = _synthetic_static_problem(n_frames=32, loss="linear")
+    fits: list[np.ndarray] = []
+
+    def flag_second(self: Any, *args: Any, **kwargs: Any) -> Any:
+        popt, pcov, info, actions, status = orig(self, *args, **kwargs)
+        fits.append(np.array(popt, copy=True))
+        if len(fits) == 2:
+            info = {**info, "dropped_chunks": ["chunk 3"]}
+        return popt, pcov, info, actions, status
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", flag_second)
+    result = fit_nlsq_jax(data, cfg)
+    assert len(fits) == 2
+    np.testing.assert_array_equal(result.parameters, fits[0])
+    assert "collapsed_fit_scaling_rescue_kept_original" in result.recovery_actions
+    assert result.quality_flag == "poor"
+
+
+def test_rescue_compares_configured_loss_cost_not_raw_ssr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a robust loss (cauchy), rescue keeps the lower configured-loss cost."""
+    from xpcsjax.optimization.nlsq.robust_loss import host_cost
+
+    orig = NLSQWrapper._execute_optimization_with_fallback
+    data, cfg = _synthetic_static_problem(n_frames=32, loss="cauchy")
+    # Inject a huge single-point outlier so a good fit has LOWER cauchy cost than the
+    # collapsed constant fit even if an outlier inflates raw SSR.
+    data["c2_exp"][0, 5, 10] += 50.0
+
+    call_idx = 0
+    seen_costs: list[tuple[float, float]] = []
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal call_idx
+        call_idx += 1
+        out = orig(self, *args, **kwargs)
+        fn = kwargs["wrapped_residual_fn"]
+        res = np.asarray(fn(kwargs["xdata"], *out[0])) - np.asarray(kwargs["ydata"])
+        seen_costs.append((float(np.sum(res**2)), host_cost(res, "cauchy")))
+        return out
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
+    result = fit_nlsq_jax(data, cfg)
+    assert call_idx == 2
+    # Rescued fit lowered the configured cauchy cost and was adopted
+    assert seen_costs[1][1] < seen_costs[0][1]
+    assert "collapsed_fit_scaling_rescue" in result.recovery_actions
+    assert abs(result.parameters[-3] - 1000.0) < 30.0

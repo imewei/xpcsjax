@@ -14,8 +14,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from xpcsjax.utils.logging import get_logger
+
 if TYPE_CHECKING:
     from xpcsjax.optimization.nlsq.strategies.chunking import StratificationDiagnostics
+
+logger = get_logger(__name__)
 
 # Closed sets for optimization status fields. Kept as Literals so existing string
 # comparisons (e.g. ``convergence_status == "converged"``) keep working at runtime
@@ -115,7 +119,8 @@ class OptimizationResult:
         Error-recovery / fallback actions taken during the fit. Empty by
         default.
     quality_flag : {'good', 'marginal', 'poor', 'unknown'}, optional
-        Heuristic fit-quality label derived from ``reduced_chi_squared``.
+        Heuristic fit-quality label derived from ``reduced_chi_squared``; an unweighted
+        fit that explains nothing is ``'poor'`` (:func:`flag_unexplained_fit`).
         Defaults to ``'good'``.
     streaming_diagnostics : dict[str, Any] | None, optional
         Per-chunk diagnostics from the hybrid-streaming path; ``None`` for
@@ -346,13 +351,84 @@ def quality_flag_from_reduced_chi2(reduced_chi_squared: float) -> QualityFlag:
     """Map a reduced chi-squared to the ``good``/``marginal``/``poor`` bands.
 
     Single owner of the ``<1.5`` / ``<3.0`` thresholds, previously copy-pasted
-    at four call sites across ``wrapper.py`` and ``core.py``.
+    at four call sites across ``wrapper.py`` and ``core.py``. Without measured errors
+    these bands have no scale; :func:`flag_unexplained_fit` corrects the label then.
     """
     if reduced_chi_squared < 1.5:
         return "good"
     if reduced_chi_squared < 3.0:
         return "marginal"
     return "poor"
+
+
+# RMS misfit over the spread of the data about each angle's mean, from which a fit counts
+# as explaining nothing: a constant per angle scores 1, and 0.99 is 2 % of the variance.
+# The wrapper retries such a fit once; the label below judges what is left.
+UNEXPLAINED_NRMSE = 0.99
+
+UNEXPLAINED_FIT_MESSAGE = (
+    "The fit explains none of the variation in the data (no better than a constant per angle) "
+    "and its parameters have no usable covariance; quality is 'poor' although the reduced "
+    "chi-squared (%.3g) is low, because that number has no scale without measured errors."
+)
+
+
+def flag_unexplained_fit(result: OptimizationResult, g2: Any, *, warn: bool = True) -> None:
+    """Label an unweighted homodyne fit ``"poor"`` when it explains nothing (#165).
+
+    Both signs are needed: the misfit reaches :data:`UNEXPLAINED_NRMSE` of the data's
+    spread, and the least-squares solve left no usable covariance. A good fit to very
+    noisy data has the first sign only; a rank-deficient fit that describes the data has
+    the second only. Such a result also carries ``nlsq_diagnostics["explains_data"] = False``.
+
+    The spread is taken about each angle's own mean, off the diagonal. The pooled spread of
+    ``service/fit_quality.py`` includes the offsets between angles, which a flat line fits.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        The fit to judge, changed in place.
+    g2 : array_like
+        The fitted ``(n_phi, n_t1, n_t2)`` data; any other layout is not judged.
+    warn : bool, default True
+        Log the reason. Off for the starts of a multi-start run, which logs its winner.
+    """
+    from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
+
+    # What chi-squared was divided by; a basis that is absent here carries real weights.
+    divisor = {
+        "none_unweighted": 1.0,
+        "data_uniform_dropped": 1.0,
+        "data_dropped": 1.0,
+        "default_constant_0.01": _DEFAULT_SIGMA,
+    }.get(result.device_info.get("sigma_basis", ""))
+    diagnostics = result.nlsq_diagnostics
+    if (
+        divisor is None
+        or result.quality_flag == "unknown"
+        or not diagnostics
+        or not diagnostics.get("covariance_is_placeholder")
+        # A CMA-ES search without a least-squares refinement never has a covariance.
+        or result.device_info.get("nlsq_refined") is False
+        or np.ndim(g2) != 3
+    ):
+        return
+    g2 = np.asarray(g2)
+    # The static standard route also counts the (interpolated) diagonal in chi-squared, so
+    # a flat line there scores slightly above 1.
+    off_diagonal = np.ones(g2.shape[1:], dtype=bool)
+    np.fill_diagonal(off_diagonal, False)
+    spread = sum(float(np.var(slab[off_diagonal], dtype=np.float64)) for slab in g2)
+    spread *= int(np.count_nonzero(off_diagonal))
+    # False for NaN data, and for constant data, whose spread is only rounding.
+    floor = g2.size * (1e-12 * max(abs(float(g2.min())), abs(float(g2.max())))) ** 2
+    if not (spread > floor and result.chi_squared * divisor**2 >= UNEXPLAINED_NRMSE**2 * spread):
+        return
+    diagnostics["explains_data"] = False
+    if result.quality_flag != "poor":
+        result.quality_flag = "poor"
+        if warn:
+            logger.warning(UNEXPLAINED_FIT_MESSAGE, result.reduced_chi_squared)
 
 
 def sigma_basis_of(sigma: Any, is_default: bool, *, dropped_uniform: bool = False) -> str:

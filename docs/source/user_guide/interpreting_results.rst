@@ -257,7 +257,8 @@ summary of the reduced :math:`\chi^2` (``quality_flag_from_reduced_chi2`` in
 produced the fit, so read them together with ``sigma_source`` above. The number
 of parameters at a bound does not enter the flag. Some routes override the bands:
 the sequential route grades by how many angles succeeded, and a CMA-ES fit that
-returned its starting point is ``"poor"``. Other classifiers exist: a
+returned its starting point is ``"poor"``. So is an unweighted fit that explains
+nothing (see below). Other classifiers exist: a
 ``two_component`` fit that is graded by ``validation.py`` uses ``<= 2`` good and
 ``<= 5`` marginal (some of its joint routes grade from the solver's success
 instead), and the multistart final bands are ``< 2`` and ``< 10``. The bands
@@ -270,13 +271,33 @@ below describe a fit graded by ``quality_flag_from_reduced_chi2`` with no overri
     Reduced :math:`\chi^2 < 3.0`.
 
 ``"poor"``
-    Reduced :math:`\chi^2 \ge 3.0`, or not finite. Do not use the parameter values
-    for scientific reporting without re-inspecting the diagnostics.
+    Reduced :math:`\chi^2 \ge 3.0`, or not finite, or an unweighted fit that explains
+    nothing. Do not use the parameter values for scientific reporting without
+    re-inspecting the diagnostics.
 
 ``"unknown"``
     The route could not grade the fit: for example chunks were dropped from it
     (``NLSQWrapper``), the reduced :math:`\chi^2` was missing, or the data left no
     degrees of freedom on a route that reports that case explicitly.
+
+Without measured errors, reduced :math:`\chi^2` is a mean squared misfit in c2 units
+(or that number divided by the 0.01 placeholder squared), so even a flat line can
+fall in the ``"good"`` band. A static or ``laminar_flow`` fit whose
+``sigma_source`` shows no weighting is therefore ``"poor"``, with one logged
+warning, when both of these hold (``flag_unexplained_fit`` in ``results.py``):
+
+* its RMS misfit is at least 0.99 of the spread of the data about each angle's
+  mean, so it does no better than a constant per angle;
+* the least-squares solve left no usable covariance
+  (``nlsq_diagnostics["covariance_is_placeholder"]``).
+
+Such a result carries ``nlsq_diagnostics["explains_data"] = False``. One sign alone
+does not change the label: a good fit to very noisy data has the first, and a fit
+that describes the data but cannot separate its parameters has the second. A
+CMA-ES result without a least-squares refinement has no covariance by design and
+is not judged. The ratio can be higher than ``fit_quality.nrmse``, which measures
+the spread over all angles together and so counts the offsets between them as
+explained. ``two_component`` fits are not judged.
 
 When no degrees of freedom are left, the outcome depends on the route and on how
 the rows were counted: the result can be ``"unknown"``, or an infinite or finite
@@ -312,6 +333,13 @@ Typical tags are:
   an acceptable fit.
 * ``"retry_raised_<error_type>"`` — a retry raised, and an earlier fit with
   unknown covariance was kept.
+* ``"collapsed_fit_scaling_rescue"`` — the initial single-start fit collapsed
+  onto a flat baseline (the two signs described under `Quality flag triage`_), so
+  one extra solve ran from a quantile-estimated contrast/offset start and was adopted
+  because it lowered the configured-loss cost.
+* ``"collapsed_fit_scaling_rescue_kept_original"`` — the collapsed-fit scaling
+  rescue ran but did not lower the configured-loss cost (or failed), so the
+  original fit was kept.
 * ``"strategy_fallback_to_<strategy>"`` — the strategy router fell back
   to another strategy mid-fit (e.g. ``strategy_fallback_to_standard``).
 * ``"chunked_gls_approximation: <note>"`` — the fit was solved by NLSQ's chunked

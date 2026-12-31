@@ -75,6 +75,9 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     "data residual, chi^2 overflow",
     (_N + "wrapper.py", "NLSQWrapper._run_sequential_optimization", "data_cost"): "combined "
     "vector: params, data residual and chi^2 overflow before success is published",
+    (_N + "wrapper.py", "NLSQWrapper.fit", "data_cost"): "collapsed fit vs its one retry (#165): "
+    "params, data residual; the solve already failed a non-finite native cost under a robust "
+    "loss; failed or dropped-chunks retry -> inf",
     # --- consumers of a stamped cost ---
     (_N + "core.py", "_SingleFitWorker.__call__", "take_cost"): "homodyne multistart start; "
     "ranked by multistart._rank_key",

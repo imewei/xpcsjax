@@ -264,6 +264,8 @@ class SingleStartResult:
         (no penalty rows). ``None`` = not supplied; only ``ranking_loss != "linear"`` reads it.
     approximation_markers : dict[str, Any]
         Combined-fit markers (``chunked_gls_approximation`` ...) of the start's fit.
+    explains_data : bool
+        False when ``results.flag_unexplained_fit`` found that the start's fit explains nothing.
     """
 
     start_idx: int
@@ -283,6 +285,7 @@ class SingleStartResult:
     recovery_actions: list[str] = field(default_factory=list)
     data_cost: float | None = None
     approximation_markers: dict[str, Any] = field(default_factory=dict)
+    explains_data: bool = True
 
 
 def _rank_chi2(result: SingleStartResult) -> float:
@@ -383,7 +386,7 @@ class MultiStartResult:
             Optimization result object containing the best solution with
             multi-start metadata in nlsq_diagnostics.
         """
-        from xpcsjax.optimization.nlsq.results import OptimizationResult
+        from xpcsjax.optimization.nlsq.results import UNEXPLAINED_FIT_MESSAGE, OptimizationResult
 
         best = self.best
         n_params = len(best.final_params)
@@ -405,6 +408,9 @@ class MultiStartResult:
             quality_flag = "marginal"
         else:
             quality_flag = "poor"
+        if not best.explains_data and quality_flag in ("good", "marginal"):
+            quality_flag = "poor"
+            logger.warning(UNEXPLAINED_FIT_MESSAGE, best.reduced_chi_squared)
 
         # Build multi-start diagnostics
         multistart_diagnostics = {
@@ -417,6 +423,8 @@ class MultiStartResult:
             "best_start_idx": best.start_idx,
             **best.approximation_markers,
         }
+        if not best.explains_data:
+            multistart_diagnostics["explains_data"] = False
 
         # ONE covariance rule (covariance.finalize_covariance): an absent or
         # non-real best covariance is all-NaN + covariance_is_placeholder, never

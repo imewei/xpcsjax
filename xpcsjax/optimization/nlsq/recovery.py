@@ -860,3 +860,94 @@ def diagnose_error(
         }
 
     return diagnostic
+
+
+def collapsed_fit_nrmse(
+    raw_residuals: np.ndarray, ydata: np.ndarray, stratified_data: Any
+) -> float:
+    """Unweighted RMS residual over the data's spread about each angle's mean.
+
+    A constant per angle scores 1, as in ``results.flag_unexplained_fit``. NaN when the
+    spread is zero or a residual is not finite.
+    """
+    r = np.asarray(raw_residuals, dtype=np.float64)
+    y = np.asarray(ydata, dtype=np.float64)
+    if r.size == 0 or r.size != y.size or not np.all(np.isfinite(r)):
+        return float("nan")
+    if hasattr(stratified_data, "phi_flat"):
+        phi = np.asarray(stratified_data.phi_flat)
+    else:
+        n_rows = np.size(stratified_data.phi)
+        phi = np.repeat(np.arange(n_rows), y.size // n_rows)
+    _, inv = np.unique(phi, return_inverse=True)
+    means = np.bincount(inv, weights=y) / np.bincount(inv)
+    spread = float(np.mean((y - means[inv]) ** 2))
+    return float(np.sqrt(np.mean(r**2) / spread)) if spread > 0.0 else float("nan")
+
+
+def build_quantile_rescue_params(
+    validated_params: np.ndarray,
+    stratified_data: Any,
+    *,
+    head_len: int,
+    head_free: np.ndarray,
+    resolved_per_angle_mode: str | None,
+    nlsq_bounds: tuple[np.ndarray, np.ndarray] | None,
+    full_nlsq_bounds: tuple[np.ndarray, np.ndarray] | None,
+    log: logging.Logger | logging.LoggerAdapter[logging.Logger],
+) -> np.ndarray | None:
+    """Build a rescue starting vector with data-estimated (quantile) scaling.
+
+    Keeps the original physical start and respects held scaling slots
+    (``head_free``) and solver bounds (``nlsq_bounds``). Returns ``None`` when
+    there are no free scaling slots, the estimate is non-finite, or it already
+    matches the original scaling start.
+    """
+    n_head_free = int(np.sum(head_free))
+    if head_len <= 0 or n_head_free == 0 or resolved_per_angle_mode == "constant":
+        return None
+
+    from xpcsjax.optimization.nlsq.parameter_utils import (
+        compute_quantile_per_angle_scaling,
+        strip_by_mask,
+    )
+
+    contrast_bounds = (0.0, 1.0)
+    offset_bounds = (0.5, 1.5)
+    if full_nlsq_bounds is not None and head_len >= 2:
+        half = head_len // 2
+        c_lo = float(np.min(full_nlsq_bounds[0][:half]))
+        c_hi = float(np.max(full_nlsq_bounds[1][:half]))
+        o_lo = float(np.min(full_nlsq_bounds[0][half:head_len]))
+        o_hi = float(np.max(full_nlsq_bounds[1][half:head_len]))
+        if np.isfinite(c_lo) and np.isfinite(c_hi) and c_lo < c_hi:
+            contrast_bounds = (c_lo, c_hi)
+        if np.isfinite(o_lo) and np.isfinite(o_hi) and o_lo < o_hi:
+            offset_bounds = (o_lo, o_hi)
+
+    c_est, o_est = compute_quantile_per_angle_scaling(
+        stratified_data,
+        contrast_bounds=contrast_bounds,
+        offset_bounds=offset_bounds,
+        logger=log,
+    )
+    if head_len == 2:
+        full_head = np.array([float(np.mean(c_est)), float(np.mean(o_est))], dtype=np.float64)
+    else:
+        full_head = np.concatenate(
+            [np.asarray(c_est, dtype=np.float64), np.asarray(o_est, dtype=np.float64)]
+        )
+    if full_head.size != head_len:
+        return None
+
+    free_head = strip_by_mask(full_head, head_free)
+    if nlsq_bounds is not None:
+        free_head = np.clip(free_head, nlsq_bounds[0][:n_head_free], nlsq_bounds[1][:n_head_free])
+    if not np.all(np.isfinite(free_head)):
+        return None
+    if np.allclose(free_head, validated_params[:n_head_free], rtol=1e-4, atol=1e-4):
+        return None
+
+    rescue = np.array(validated_params, dtype=np.float64, copy=True)
+    rescue[:n_head_free] = free_head
+    return rescue
