@@ -121,7 +121,8 @@ class OptimizationResult:
     quality_flag : {'good', 'marginal', 'poor', 'unknown'}, optional
         Heuristic fit-quality label derived from ``reduced_chi_squared``; an unweighted
         fit that explains nothing, and any fit that lost its diffusion term, is
-        ``'poor'`` (:func:`flag_unexplained_fit`).
+        ``'poor'``, and a ``'good'`` one that leaves a structured misfit becomes
+        ``'marginal'`` (:func:`flag_unexplained_fit`).
         Defaults to ``'good'``.
     streaming_diagnostics : dict[str, Any] | None, optional
         Per-chunk diagnostics from the hybrid-streaming path; ``None`` for
@@ -379,6 +380,22 @@ LOST_DIFFUSION_MESSAGE = (
     "quality is 'poor'."
 )
 
+# A solve that stopped in a wrong minimum leaves a misfit that is both far above the
+# point-to-point scatter of its own residual and a noticeable share of the data's spread
+# (#168). Both signs are needed: on clean data a small model error alone passes the first, and
+# a good fit to noisy data passes the second. The limits come from synthetic data with frame
+# noise, outlier frames and model errors. A wrong fit with a small misfit is not caught, and
+# the best possible fit is reported when the model itself misses about 0.2 of the spread.
+STRUCTURED_MISFIT_SCATTER = 5.0
+STRUCTURED_MISFIT_NRMSE = 0.2
+
+STRUCTURED_MISFIT_MESSAGE = (
+    "A structured misfit remains: the residual is far larger than its own point-to-point "
+    "scatter. Either the solver stopped in a wrong minimum, or the model does not describe the "
+    "data. A 'good' quality is lowered to 'marginal'. Check the residual maps and fit again from "
+    "other starting values."
+)
+
 
 def warn_poor_fit(
     log: Any, reduced_chi_squared: float, *, explains_data: bool, diffusion_lost: bool
@@ -423,10 +440,105 @@ def fit_lost_diffusion_term(
     ) and diffusion_term_is_lost(time_array, result.parameters[-n_physical:], dt)
 
 
+def fit_has_structured_misfit(result: OptimizationResult, n_physical: int, data: Any) -> bool:
+    """Whether a finished homodyne fit without measured errors leaves a structured misfit (#168).
+
+    The residual is rebuilt from the fitted parameters, one angle at a time, because no route
+    returns it. The mean of each row and column is removed first: noise that a whole frame
+    shares, or an outlier frame, is not a sign of a wrong minimum. What is left must reach both
+    :data:`STRUCTURED_MISFIT_SCATTER` times the point-to-point scatter (from the median mixed
+    second difference, which the few points with a steep misfit do not raise) and
+    :data:`STRUCTURED_MISFIT_NRMSE` of the data's spread about each angle's mean. The diagonal
+    is interpolated, so neither number uses it.
+
+    Not judged (False): measured errors, a label other than ``"good"`` or ``"marginal"``, data
+    that is not a square grid per angle or is not finite, and an unknown scaling layout.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        A static or ``laminar_flow`` fit; the physics is the tail of ``parameters``.
+    n_physical : int
+        Number of physical parameters: 3 for the static modes, 7 for ``laminar_flow``.
+    data : object
+        The fitted data: ``g2`` ``(n_phi, n_t, n_t)``, ``phi`` [deg], 1-D ``t1`` and ``t2`` [s],
+        ``q``, ``L`` and ``dt``.
+    """
+    import jax.numpy as jnp
+
+    from xpcsjax.core.physics_nlsq import compute_g2_scaled
+    from xpcsjax.optimization.nlsq.data_prep import rows_to_sorted_phi_index
+
+    # Shear weights on the placeholder sigma (CMA-ES) are not measured errors either.
+    basis = result.device_info.get("sigma_basis", "").removesuffix("+shear_weights")
+    g2: Any = getattr(data, "g2", None)
+    if (
+        _unweighted_divisor(basis) is None
+        or result.quality_flag not in ("good", "marginal")
+        or np.ndim(g2) != 3
+    ):
+        return False
+    g2 = np.asarray(g2)
+    n_phi, n_t, n_t2 = g2.shape
+    phi = np.atleast_1d(np.asarray(data.phi, dtype=np.float64))
+    parameters = np.asarray(result.parameters, dtype=np.float64)
+    scaling, physical = np.split(parameters, [parameters.size - n_physical])
+    n_slots, odd = divmod(scaling.size, 2)
+    slots = rows_to_sorted_phi_index(phi)
+    if n_slots == 1:
+        slots = np.zeros(n_phi, dtype=int)
+    elif n_slots == n_phi:  # also CMA-ES fits with a repeated angle: one slot per row
+        slots = slots if np.unique(phi).size == n_phi else np.arange(n_phi)
+    elif n_slots != np.unique(phi).size:
+        return False
+    if odd or phi.size != n_phi or n_t != n_t2 or n_t < 4:
+        return False
+
+    lag = np.abs(np.subtract.outer(np.arange(n_t), np.arange(n_t)))
+    off_diagonal = lag > 0
+    clear = lag[:-1, :-1] > 1  # 2x2 stencils without a diagonal point
+    t1, t2 = np.asarray(data.t1, dtype=np.float64), np.asarray(data.t2, dtype=np.float64)
+    misfit = scatter = spread = 0.0
+    for slab, angle, slot in zip(g2, phi, slots, strict=True):
+        model = compute_g2_scaled(
+            jnp.asarray(physical),
+            jnp.asarray(t1),
+            jnp.asarray(t2),
+            float(angle),
+            float(data.q),
+            float(data.L),
+            float(scaling[slot]),
+            float(scaling[n_slots + slot]),
+            float(data.dt),
+        )
+        residual = np.where(off_diagonal, slab - np.asarray(model).reshape(slab.shape), 0.0)
+        difference = np.diff(np.diff(residual, axis=0), axis=1)[clear]
+        # 0.6745: median |x| of a unit normal; each difference sums four points.
+        scatter += (float(np.median(np.abs(difference))) / (2.0 * 0.6745)) ** 2
+        rows, columns = residual.sum(axis=1), residual.sum(axis=0)
+        residual -= (rows[:, None] + columns[None, :] - rows.sum() / n_t) / (n_t - 1)
+        misfit += float(np.mean(residual[off_diagonal] ** 2))
+        spread += float(np.var(slab[off_diagonal], dtype=np.float64))
+    # False for NaN, which every comparison rejects.
+    return bool(
+        misfit >= STRUCTURED_MISFIT_SCATTER**2 * scatter
+        and misfit >= STRUCTURED_MISFIT_NRMSE**2 * spread > 0.0
+    )
+
+
 def flag_unexplained_fit(
-    result: OptimizationResult, g2: Any, *, diffusion_lost: bool = False, warn: bool = True
+    result: OptimizationResult,
+    g2: Any,
+    *,
+    diffusion_lost: bool = False,
+    structured_misfit: bool = False,
+    warn: bool = True,
 ) -> None:
     """Label a homodyne fit ``"poor"`` when it explains nothing (#165) or lost its diffusion term.
+
+    A structured misfit (``structured_misfit``, #168) lowers a ``"good"`` label to
+    ``"marginal"`` only: it says "check this fit", it does not prove a failure. The result then
+    carries ``nlsq_diagnostics["structured_misfit"] = True``.
 
     A lost diffusion term (``diffusion_lost``, #166) is judged for weighted fits too: it is a
     property of the fitted parameters, whatever scale chi-squared has. The result then carries
@@ -449,11 +561,20 @@ def flag_unexplained_fit(
         The fitted ``(n_phi, n_t1, n_t2)`` data; the misfit of any other layout is not judged.
     diffusion_lost : bool, default False
         The verdict of :func:`fit_lost_diffusion_term`.
+    structured_misfit : bool, default False
+        The verdict of :func:`fit_has_structured_misfit`; ignored for a fit that is ``"poor"``
+        for one of the other two reasons.
     warn : bool, default True
         Log the reason. Off for the starts of a multi-start run, which logs its winner.
     """
     explains_data = not _explains_nothing(result, g2)
     if explains_data and not diffusion_lost:
+        if structured_misfit:
+            result.nlsq_diagnostics = {**(result.nlsq_diagnostics or {}), "structured_misfit": True}
+            if result.quality_flag == "good":
+                result.quality_flag = "marginal"
+            if warn:
+                logger.warning(STRUCTURED_MISFIT_MESSAGE)
         return
     verdict: dict[str, Any] = {}
     if not explains_data:
@@ -474,17 +595,21 @@ def flag_unexplained_fit(
         )
 
 
-def _explains_nothing(result: OptimizationResult, g2: Any) -> bool:
-    """Whether both signs of :func:`flag_unexplained_fit`'s misfit rule hold."""
+def _unweighted_divisor(sigma_basis: str) -> float | None:
+    """Return what chi-squared was divided by; ``None`` for a basis that carries real weights."""
     from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
 
-    # What chi-squared was divided by; a basis that is absent here carries real weights.
-    divisor = {
+    return {
         "none_unweighted": 1.0,
         "data_uniform_dropped": 1.0,
         "data_dropped": 1.0,
         "default_constant_0.01": _DEFAULT_SIGMA,
-    }.get(result.device_info.get("sigma_basis", ""))
+    }.get(sigma_basis)
+
+
+def _explains_nothing(result: OptimizationResult, g2: Any) -> bool:
+    """Whether both signs of :func:`flag_unexplained_fit`'s misfit rule hold."""
+    divisor = _unweighted_divisor(result.device_info.get("sigma_basis", ""))
     diagnostics = result.nlsq_diagnostics
     if (
         divisor is None

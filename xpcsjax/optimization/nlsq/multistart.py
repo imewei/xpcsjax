@@ -268,6 +268,8 @@ class SingleStartResult:
         False when ``results.flag_unexplained_fit`` found that the start's fit explains nothing.
     diffusion_term_lost : bool
         True when the start's fit lost its diffusion term (``results.fit_lost_diffusion_term``).
+    structured_misfit : bool
+        True when the start's fit left a structured misfit (``results.fit_has_structured_misfit``).
     """
 
     start_idx: int
@@ -289,6 +291,7 @@ class SingleStartResult:
     approximation_markers: dict[str, Any] = field(default_factory=dict)
     explains_data: bool = True
     diffusion_term_lost: bool = False
+    structured_misfit: bool = False
 
 
 def _rank_chi2(result: SingleStartResult) -> float:
@@ -389,7 +392,11 @@ class MultiStartResult:
             Optimization result object containing the best solution with
             multi-start metadata in nlsq_diagnostics.
         """
-        from xpcsjax.optimization.nlsq.results import OptimizationResult, warn_poor_fit
+        from xpcsjax.optimization.nlsq.results import (
+            STRUCTURED_MISFIT_MESSAGE,
+            OptimizationResult,
+            warn_poor_fit,
+        )
 
         best = self.best
         n_params = len(best.final_params)
@@ -421,6 +428,9 @@ class MultiStartResult:
                 explains_data=best.explains_data,
                 diffusion_lost=best.diffusion_term_lost,
             )
+        elif best.structured_misfit and quality_flag in ("good", "marginal"):
+            quality_flag = "marginal"
+            logger.warning(STRUCTURED_MISFIT_MESSAGE)
 
         # Build multi-start diagnostics
         multistart_diagnostics = {
@@ -437,6 +447,8 @@ class MultiStartResult:
             multistart_diagnostics["explains_data"] = False
         if best.diffusion_term_lost:
             multistart_diagnostics["diffusion_term_lost"] = True
+        if best.structured_misfit:
+            multistart_diagnostics["structured_misfit"] = True
 
         # ONE covariance rule (covariance.finalize_covariance): an absent or
         # non-real best covariance is all-NaN + covariance_is_placeholder, never

@@ -246,7 +246,8 @@ route is not decided: it would change fit results (#110).
 The sequential route sets ``quality_flag`` from the share of angles that were
 solved (``device_info["quality_flag_basis"] == "angle_success_rate"``), not from
 :math:`\chi^2_\nu`: ``"good"`` above 80 % of angles, ``"marginal"`` from the
-configured minimum up to 80 %, and ``"poor"`` below it.
+configured minimum up to 80 %, and ``"poor"`` below it. The corrections for unweighted fits
+under `Quality flag triage`_ apply afterwards.
 
 Quality flag triage
 -------------------
@@ -258,7 +259,8 @@ produced the fit, so read them together with ``sigma_source`` above. The number
 of parameters at a bound does not enter the flag. Some routes override the bands:
 the sequential route grades by how many angles succeeded, and a CMA-ES fit that
 returned its starting point is ``"poor"``. So is an unweighted fit that explains
-nothing, and any fit that lost its diffusion term (see below). Other classifiers exist: a
+nothing, and any fit that lost its diffusion term. An unweighted ``"good"`` fit that
+leaves a structured misfit is lowered to ``"marginal"`` (all three: see below). Other classifiers exist: a
 ``two_component`` fit that is graded by ``validation.py`` uses ``<= 2`` good and
 ``<= 5`` marginal (some of its joint routes grade from the solver's success
 instead), and the multistart final bands are ``< 2`` and ``< 10``. The bands
@@ -268,7 +270,8 @@ below describe a fit graded by ``quality_flag_from_reduced_chi2`` with no overri
     Reduced :math:`\chi^2 < 1.5`.
 
 ``"marginal"``
-    Reduced :math:`\chi^2 < 3.0`.
+    Reduced :math:`\chi^2 < 3.0`, or an unweighted fit with a lower value that leaves a
+    structured misfit (``nlsq_diagnostics["structured_misfit"]``): check it before use.
 
 ``"poor"``
     Reduced :math:`\chi^2 \ge 3.0`, or not finite, or an unweighted fit that explains
@@ -310,6 +313,30 @@ because it does not depend on the size of :math:`\chi^2`. A fit in which only so
 are clamped keeps its label: a truly negative ``D_offset`` does that to the first frames.
 The rule cannot tell a failed fit from data that show no diffusion at all; in that case the
 shear parameters can still be right, but ``D0``, ``alpha`` and ``D_offset`` are not measured.
+
+The solver can also stop in a wrong minimum with a diffusion term that looks normal and
+finite uncertainties. Neither rule above sees that, and the reduced :math:`\chi^2` of an
+unweighted fit is far inside the ``"good"`` band. Such a fit leaves a structured residual,
+so an unweighted static or ``laminar_flow`` fit labelled ``"good"`` becomes ``"marginal"``,
+with one logged warning and ``nlsq_diagnostics["structured_misfit"] = True``, when both of
+these hold (``fit_has_structured_misfit`` in ``results.py``):
+
+* the RMS misfit is at least 5 times the point-to-point scatter of the residual itself
+  (from the median mixed second difference between neighbouring points);
+* it is at least 0.2 of the spread of the data about each angle's mean.
+
+The mean of each row and column of the residual is removed first, so noise shared by a
+whole frame and single outlier frames do not count, and the diagonal is left out. A fit that
+is already ``"marginal"`` keeps its label and gets the key and the warning. The rule starts no
+retry and no fallback. It also covers ``laminar_flow`` CMA-ES fits, whose shear weights are
+not measured errors.
+
+``"marginal"`` here means "check this fit", not "this fit failed": a model that misses about
+0.2 of the spread gives the same sign even at the right parameters, for example one shared
+contrast (``averaged`` mode) for angles whose contrasts differ by 30 % or more. Look at the residual maps and fit again from other
+starting values. The absence of the key is no proof of a right minimum either: a wrong fit
+whose misfit is small, or hidden by the noise, is not reported. The two limits were chosen on
+synthetic data, not on measured data.
 
 With ``use_adapter=True``, ``fit_nlsq_jax`` also tries the default wrapper when
 the adapter fit explains nothing or lost its diffusion term. The wrapper can retry with scaling

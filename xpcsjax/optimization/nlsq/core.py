@@ -547,18 +547,21 @@ def fit_nlsq_jax(
     # T021-T024: Fallback mechanism from NLSQAdapter to NLSQWrapper
     # ==========================================================================
     from xpcsjax.optimization.nlsq.results import (
+        STRUCTURED_MISFIT_MESSAGE,
+        fit_has_structured_misfit,
         fit_lost_diffusion_term,
         flag_unexplained_fit,
         warn_poor_fit,
     )
 
     def judge(fit: OptimizationResult, *, warn: bool) -> tuple[bool, bool]:
-        """Label a collapsed fit; return whether it explains the data and lost its diffusion."""
+        """Correct the label; return whether the fit explains the data and lost its diffusion."""
         n_physical = len(_get_physical_param_names(analysis_mode))
         flag_unexplained_fit(
             fit,
             getattr(data, "g2", None),
             diffusion_lost=fit_lost_diffusion_term(fit, n_physical, data.t1, data.dt),
+            structured_misfit=fit_has_structured_misfit(fit, n_physical, data),
             warn=warn,
         )
         diagnostics = fit.nlsq_diagnostics or {}
@@ -665,6 +668,8 @@ def fit_nlsq_jax(
             if not _explains_data or _diffusion_lost:
                 collapsed_adapter = result
                 raise RuntimeError("NLSQAdapter fit collapsed")
+            if not _rank_cost and "structured_misfit" in (result.nlsq_diagnostics or {}):
+                logger.warning(STRUCTURED_MISFIT_MESSAGE)  # kept: no fallback for this one
 
             # T023: Add fallback_occurred to device_info (adapter succeeded)
             result.device_info["fallback_occurred"] = False
@@ -1731,6 +1736,7 @@ class _SingleFitWorker:
                 approximation_markers=markers,
                 explains_data=(result.nlsq_diagnostics or {}).get("explains_data", True),
                 diffusion_term_lost="diffusion_term_lost" in (result.nlsq_diagnostics or {}),
+                structured_misfit="structured_misfit" in (result.nlsq_diagnostics or {}),
             )
         except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a failed start
@@ -3403,6 +3409,7 @@ def fit_nlsq_cmaes(
         # Determine quality flag using reduced chi-squared thresholds
         # consistent with NLSQWrapper's 3-level system (wrapper.py:3577-3583)
         from xpcsjax.optimization.nlsq.results import (
+            fit_has_structured_misfit,
             fit_lost_diffusion_term,
             flag_unexplained_fit,
             quality_flag_from_reduced_chi2,
@@ -3525,6 +3532,11 @@ def fit_nlsq_cmaes(
             result,
             g2,
             diffusion_lost=fit_lost_diffusion_term(result, n_physical, t1, dt_val),
+            structured_misfit=fit_has_structured_misfit(
+                result,
+                n_physical,
+                types.SimpleNamespace(phi=phi_angles, g2=g2, t1=t1, t2=t2, q=q, L=L_val, dt=dt_val),
+            ),
         )
 
         logger.info("=" * 60)
