@@ -186,7 +186,10 @@ from xpcsjax.optimization.nlsq.strategies.sequential import (
     optimize_per_angle_sequential,
 )
 from xpcsjax.core.physics_nlsq import compute_g2_scaled
-from xpcsjax.core.physics_utils import apply_diagonal_correction
+from xpcsjax.core.diagonal_correction import (
+    apply_diagonal_correction,
+    apply_diagonal_correction_batch,
+)
 from xpcsjax.optimization.nlsq.transforms import (
     adjust_covariance_for_transforms,
     apply_forward_shear_transforms_to_bounds,
@@ -2544,7 +2547,7 @@ class NLSQWrapper(NLSQAdapterBase):
         -------
         tuple of np.ndarray
             ``(xdata, ydata)`` — flattened predictor variables and
-            observations.
+            observations. Unmarked square grids receive basic diagonal correction.
         """
         # Validate data has required attributes
         if (
@@ -2592,8 +2595,24 @@ class NLSQWrapper(NLSQAdapterBase):
         # (n_phi * n_t1 * n_t2 can exceed 2.147B for 100+ angles × 5000+ time points).
         xdata = np.arange(g2.size, dtype=np.int64)
 
-        # Flatten observations
-        ydata = g2.flatten().astype(np.float64, copy=False)
+        # Match the grid model's index-based interpolation, even on a
+        # nonuniform shared time axis. Keep sigma as supplied for each row.
+        if (
+            not getattr(data, "_diagonal_corrected", False)
+            and t1.size == t2.size > 1
+            and g2.shape == (phi.size, t1.size, t2.size)
+        ):
+            corrected = apply_diagonal_correction_batch(g2)
+            if not np.array_equal(
+                corrected.diagonal(axis1=1, axis2=2), g2.diagonal(axis1=1, axis2=2)
+            ):
+                get_logger(__name__).info(
+                    "Corrected the experimental c2 diagonal to match the grid model"
+                )
+            # The batch correction already allocated a private float64 stack.
+            ydata = corrected.ravel()
+        else:
+            ydata = g2.flatten().astype(np.float64, copy=False)
 
         return xdata, ydata
 

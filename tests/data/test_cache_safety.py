@@ -191,3 +191,10 @@ def test_non_object_metadata_json_is_rejected(tmp_path: Path):
     loader = _bare_loader()
     with pytest.raises(ValueError, match=r"must encode a JSON object"):
         loader._load_from_cache(cache_path)
+
+
+def test_cache_preserves_diagonal_preprocessing(tmp_path: Path):
+    loader = _bare_loader()
+    path = str(tmp_path / "corrected.npz")
+    loader._save_to_cache({**_good_payload(), "_diagonal_corrected": True}, path)
+    assert loader._load_from_cache(path)["_diagonal_corrected"] is True

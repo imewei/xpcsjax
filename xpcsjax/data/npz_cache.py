@@ -137,7 +137,7 @@ def load_from_cache(
 ) -> dict[str, Any]:
     """Load data from NPZ cache file with q-vector validation.
 
-    Returns 1D time arrays for NLSQ (meshgrids generated on demand).
+    Returns 1D time arrays and preserves a true scalar diagonal correction marker.
     Only supports new 1D array cache format. Old 2D caches must be regenerated.
 
     Cache files live in config-controlled paths, so this loader treats them
@@ -297,13 +297,17 @@ def load_from_cache(
                 "disagree; correct dt or regenerate the file.",
             )
 
-        result = {
+        result: dict[str, Any] = {
             "wavevector_q_list": wavevector_q_list,
             "phi_angles_list": phi_angles_list,
             "t1": t1,  # 1D array: [0, dt, 2*dt, ...] — always recomputed, never cached
             "t2": t2,  # 1D array: [0, dt, 2*dt, ...] — always recomputed, never cached
             "c2_exp": c2_exp,
         }
+        if "_diagonal_corrected" in data.files:
+            marker = data["_diagonal_corrected"]
+            if marker.shape == () and marker.item() is True:
+                result["_diagonal_corrected"] = True
         _validate_loaded_arrays(result, source=cache_path)
         return result
 

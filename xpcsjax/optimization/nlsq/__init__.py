@@ -522,7 +522,14 @@ def fit_nlsq(
     ----------
     data : dict
         XPCS data dict. For the homodyne path, the dict returned by
-        :func:`xpcsjax.data.load_xpcs_data`. For the heterodyne path, a dict
+        :func:`xpcsjax.data.load_xpcs_data`. For custom static or laminar_flow
+        data, supply ``c2_exp`` as an ``(n_phi, N, N)`` stack on a shared time
+        axis. The unstratified in-memory wrapper interpolates the diagonal
+        from adjacent off-diagonals to match the model. Set
+        ``_diagonal_corrected=True`` to preserve custom preprocessing.
+        Supplied ``sigma`` weights still apply to the corrected observations.
+
+        For the heterodyne path, a dict
         carrying the correlation stack under ``c2_exp`` or ``c2`` (a
         ``(n_phi, N, N)`` stack or a single-angle ``(N, N)`` matrix) and the
         detector angles under ``phi_angles_list``, ``phi_angles``, or ``phi``

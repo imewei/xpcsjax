@@ -193,6 +193,16 @@ fitting:
    data with the ``t1 = t2`` diagonal corrected, even if downstream code
    chooses to fit only a subset of it.
 
+For custom static and ``laminar_flow`` inputs to ``fit_nlsq``, use a
+``(n_phi, N, N)`` stack on the same time axis for both dimensions.
+The unstratified in-memory wrapper applies the loader's basic diagonal
+correction to a private copy, averaging adjacent off-diagonal entries
+as it does for the model. Repeating this correction leaves the values
+unchanged. To preserve a different correction, set
+``data["_diagonal_corrected"] = True``. If supplying ``sigma``, give
+uncertainties for the corrected diagonal. The fit keeps these weights
+and includes the diagonal in the observation count.
+
 Validation hooks
 ----------------
 
