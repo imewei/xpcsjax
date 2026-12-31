@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import numpy as np
 
+from xpcsjax.core.diagonal_correction import apply_diagonal_correction
+
 _NO_WORSE_REL = 1e-3  # ~1e-3 no-worse contract (CLAUDE.md two_component engine-unification)
+_N_T = 64  # 10 frames barely decay: both modes collapsed to the same constant
+_NOISE = 5e-4
 
 
-def _fit(mode, n_phi, n_t=10, seed=11):
+def _fit(mode, n_phi, n_t=_N_T, seed=11):
     from xpcsjax.config import ConfigManager
     from xpcsjax.core.homodyne_model import HomodyneModel
     from xpcsjax.optimization.nlsq import fit_nlsq
@@ -23,7 +27,7 @@ def _fit(mode, n_phi, n_t=10, seed=11):
     # was used, and the averaged/individual SSR comparison landed on one side of a degenerate fit.
     t = 0.1 * np.arange(n_t, dtype=np.float64)
     # Negligible shear, held fixed, so every angle has the same physics. This test
-    # therefore says nothing about the two scaling modes under shear: on this tiny grid
+    # therefore says nothing about the two scaling modes under shear: on a 10-frame grid
     # fits with free shear parameters end in unrelated minima, and with shear fixed at
     # 0.01 per-angle scaling lowers the SSR by 0.8%, beyond the band.
     true = np.array([1000.0, 0.5, 10.0, 1e-6, 0.0, 0.0, 0.0])
@@ -74,7 +78,9 @@ def _fit(mode, n_phi, n_t=10, seed=11):
     )
     model = HomodyneModel(cfg.config)
     c2 = np.asarray(model.compute_c2(true, phi, contrast=0.3, offset=1.0))
-    c2 = c2 + np.random.default_rng(seed).normal(0.0, 5e-4, size=c2.shape)
+    c2 = c2 + np.random.default_rng(seed).normal(0.0, _NOISE, size=c2.shape)
+    # As the loader does; the fit applies the same correction to its model.
+    c2 = np.stack([np.asarray(apply_diagonal_correction(frame)) for frame in c2])
     data = {
         "phi_angles_list": phi,
         "c2_exp": c2,
@@ -91,6 +97,8 @@ def test_synthetic_default_averaged_no_worse_than_individual():
     res_avg = _fit("auto", n_phi=4)  # -> averaged
     ssr_ind = float(res_ind.chi_squared)
     ssr_avg = float(res_avg.chi_squared)
+    # Without a real fit the comparison below holds for any two failed ones.
+    assert ssr_ind < 2.0 * 4 * _N_T**2 * _NOISE**2, f"individual fit missed the data: {ssr_ind}"
     # averaged is more-constrained: degrade-or-equal, within ~1e-3 relative band.
     assert ssr_avg <= ssr_ind * (1.0 + _NO_WORSE_REL) + 1e-12, (
         f"averaged SSR {ssr_avg} worse than individual {ssr_ind} beyond no-worse band"
