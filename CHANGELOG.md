@@ -36,6 +36,15 @@ the rendered documentation.
 - **`fit_nlsq_jax(..., use_adapter=True)` falls back to `NLSQWrapper` when the adapter's fit
   collapses.** The wrapper has the retries above, and can use weights and settings that the adapter
   ignores. If it fails or drops data chunks, the adapter's fit is returned, labelled `poor`. (#167)
+- **A collapsed fit on the out-of-core, stratified least-squares and hybrid streaming routes is
+  retried once,** on the same route, from a contrast and offset estimated on a small part of the
+  data. The first fit is kept if the retry fails or is not better. Other fits run no extra
+  solve, and neither does a hybrid streaming fit that did not converge. (#169)
+- **An unweighted static or `laminar_flow` fit that leaves a structured misfit is labelled `marginal`
+  instead of `good`.** A fit in a wrong minimum could be `good` with finite uncertainties. The label
+  drops when the misfit is at least 5 times the residual's own point-to-point scatter and at least
+  0.2 of the data's spread per angle, with a warning and `nlsq_diagnostics["structured_misfit"]`. A
+  model that does not describe the data gives the same sign. Fitted values are unchanged. (#168)
 
 ### Fixed
 
