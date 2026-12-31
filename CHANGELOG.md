@@ -28,11 +28,23 @@ the rendered documentation.
   is constant and the solver stops. Such a fit now runs again from a contrast and offset estimated
   from the data, and the better result is kept (`recovery_actions` contains
   `collapsed_fit_scaling_rescue`). Fits that did not collapse are unchanged. (#165)
+- **A static or `laminar_flow` fit that loses only its diffusion term is retried too.** The transport
+  rate `D0*t^alpha + D_offset` could end below zero at every frame while the shear term still
+  explained part of the data. Such a fit now runs again from other starting values, with at most two
+  extra solves (`recovery_actions` contains `lost_diffusion_rescue`). Single fits that keep their
+  diffusion term are unchanged. (#166)
+- **`fit_nlsq_jax(..., use_adapter=True)` falls back to `NLSQWrapper` when the adapter's fit
+  collapses.** The wrapper has the retries above, and can use weights and settings that the adapter
+  ignores. If it fails or drops data chunks, the adapter's fit is returned, labelled `poor`. (#167)
 
 ### Fixed
 
 - **An unweighted static or `laminar_flow` fit that explains nothing is labelled `poor`.** It was
   `good`, because reduced chi-squared has no scale without measured errors. (#165)
+- **A static or `laminar_flow` fit that lost its diffusion term is labelled `poor`,** weighted or not,
+  with a warning and `nlsq_diagnostics["diffusion_term_lost"]`. It could be `good` with every
+  uncertainty NaN. This includes a close fit to data that show no diffusion at all: its `D0`,
+  `alpha` and `D_offset` have no meaning. (#166)
 - **Static and `laminar_flow` in-memory fits accept an uncorrected `t1 = t2` diagonal.** The fit
   corrected its model but not the data, so arrays passed directly to `fit_nlsq` gave distorted
   results. Data from the loader gives the same results as before. A custom diagonal correction
