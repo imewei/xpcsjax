@@ -743,9 +743,15 @@ def fit_nlsq_jax(
             )
 
     result.sigma_is_default = _sigma_is_default
-    from xpcsjax.optimization.nlsq.results import flag_unexplained_fit
+    from xpcsjax.optimization.nlsq.results import fit_lost_diffusion_term, flag_unexplained_fit
 
-    flag_unexplained_fit(result, getattr(data, "g2", None), warn=not _rank_cost)
+    n_physical = len(_get_physical_param_names(analysis_mode))
+    flag_unexplained_fit(
+        result,
+        getattr(data, "g2", None),
+        diffusion_lost=fit_lost_diffusion_term(result, n_physical, data.t1, data.dt),
+        warn=not _rank_cost,
+    )
     _log_optimization_results(result, analysis_mode, per_angle_scaling, logger)
 
     return result
@@ -1244,8 +1250,8 @@ def _load_initial_params_from_config(
     #   - Actual fitted: contrast~0.26, offset~0.77 (from previous successful runs)
     #   - Mismatch causes optimization to get stuck in wrong parameter space
     # SOLUTION: Use typical XPCS values as defaults
-    # This start can itself collapse a fit onto a flat model (#165); NLSQWrapper then
-    # retries once from estimated scaling.
+    # This start can itself collapse a fit onto a flat model (#165) or lose its diffusion
+    # term (#166); NLSQWrapper then retries from other starts.
     if "contrast" not in params or "offset" not in params:
         # Use typical homodyne XPCS values (empirically validated)
         contrast_default = 0.3  # Typical range [0.1, 0.5] for homodyne detection
@@ -1684,6 +1690,7 @@ class _SingleFitWorker:
                 data_cost=data_cost,
                 approximation_markers=markers,
                 explains_data=(result.nlsq_diagnostics or {}).get("explains_data", True),
+                diffusion_term_lost="diffusion_term_lost" in (result.nlsq_diagnostics or {}),
             )
         except (InstrumentSettingsError, AntiDegeneracyConfigError):
             raise  # a configuration error, not a failed start
@@ -3356,6 +3363,7 @@ def fit_nlsq_cmaes(
         # Determine quality flag using reduced chi-squared thresholds
         # consistent with NLSQWrapper's 3-level system (wrapper.py:3577-3583)
         from xpcsjax.optimization.nlsq.results import (
+            fit_lost_diffusion_term,
             flag_unexplained_fit,
             quality_flag_from_reduced_chi2,
             sigma_basis_of,
@@ -3473,7 +3481,11 @@ def fit_nlsq_cmaes(
             quality_flag=quality_flag,
             nlsq_diagnostics={"covariance_is_placeholder": bool(_cm_ph)},
         )
-        flag_unexplained_fit(result, g2)
+        flag_unexplained_fit(
+            result,
+            g2,
+            diffusion_lost=fit_lost_diffusion_term(result, n_physical, t1, dt_val),
+        )
 
         logger.info("=" * 60)
         logger.info("CMA-ES OPTIMIZATION COMPLETE")

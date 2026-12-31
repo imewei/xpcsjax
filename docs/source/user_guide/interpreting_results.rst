@@ -258,7 +258,7 @@ produced the fit, so read them together with ``sigma_source`` above. The number
 of parameters at a bound does not enter the flag. Some routes override the bands:
 the sequential route grades by how many angles succeeded, and a CMA-ES fit that
 returned its starting point is ``"poor"``. So is an unweighted fit that explains
-nothing (see below). Other classifiers exist: a
+nothing, and any fit that lost its diffusion term (see below). Other classifiers exist: a
 ``two_component`` fit that is graded by ``validation.py`` uses ``<= 2`` good and
 ``<= 5`` marginal (some of its joint routes grade from the solver's success
 instead), and the multistart final bands are ``< 2`` and ``< 10``. The bands
@@ -272,7 +272,7 @@ below describe a fit graded by ``quality_flag_from_reduced_chi2`` with no overri
 
 ``"poor"``
     Reduced :math:`\chi^2 \ge 3.0`, or not finite, or an unweighted fit that explains
-    nothing. Do not use the parameter values for scientific reporting without
+    nothing, or a fit that lost its diffusion term. Do not use the parameter values for scientific reporting without
     re-inspecting the diagnostics.
 
 ``"unknown"``
@@ -298,6 +298,18 @@ CMA-ES result without a least-squares refinement has no covariance by design and
 is not judged. The ratio can be higher than ``fit_quality.nrmse``, which measures
 the spread over all angles together and so counts the offsets between them as
 explained. ``two_component`` fits are not judged.
+
+A static or ``laminar_flow`` fit can also lose only its diffusion term: the transport
+rate :math:`D_0 t^\alpha + D_\mathrm{offset}` is at or below zero at every frame, where
+the model replaces it by a tiny constant. ``D0``, ``alpha`` and ``D_offset`` then have no
+effect on the model, although the shear term can still describe part of the data, so the
+misfit rule above does not see it. When the solve also left no usable covariance, the fit
+is ``"poor"``, with one logged warning that names the cause, and carries
+``nlsq_diagnostics["diffusion_term_lost"] = True``. This rule also covers weighted fits,
+because it does not depend on the size of :math:`\chi^2`. A fit in which only some frames
+are clamped keeps its label: a truly negative ``D_offset`` does that to the first frames.
+The rule cannot tell a failed fit from data that show no diffusion at all; in that case the
+shear parameters can still be right, but ``D0``, ``alpha`` and ``D_offset`` are not measured.
 
 When no degrees of freedom are left, the outcome depends on the route and on how
 the rows were counted: the result can be ``"unknown"``, or an infinite or finite
@@ -340,6 +352,15 @@ Typical tags are:
 * ``"collapsed_fit_scaling_rescue_kept_original"`` — the collapsed-fit scaling
   rescue ran but did not lower the configured-loss cost (or failed), so the
   original fit was kept.
+* ``"lost_diffusion_rescue"`` — the fit lost its diffusion term (see
+  `Quality flag triage`_) and a retry with a lower configured-loss cost was adopted. The
+  retry starts at the starting physics with the contrast and offset that fit the data best
+  there. If the first solve lost the term, one solve keeps ``D_offset`` from falling below
+  zero (or below a negative starting value) and a second one releases that bound. If the
+  scaling rescue above lost it, one solve runs with the configured bounds. A collapsed fit
+  never costs more than two extra solves.
+* ``"lost_diffusion_rescue_kept_original"`` — that retry did not lower the
+  configured-loss cost (or failed), so the earlier fit was kept.
 * ``"strategy_fallback_to_<strategy>"`` — the strategy router fell back
   to another strategy mid-fit (e.g. ``strategy_fallback_to_standard``).
 * ``"chunked_gls_approximation: <note>"`` — the fit was solved by NLSQ's chunked

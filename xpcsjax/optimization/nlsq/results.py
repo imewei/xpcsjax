@@ -120,7 +120,8 @@ class OptimizationResult:
         default.
     quality_flag : {'good', 'marginal', 'poor', 'unknown'}, optional
         Heuristic fit-quality label derived from ``reduced_chi_squared``; an unweighted
-        fit that explains nothing is ``'poor'`` (:func:`flag_unexplained_fit`).
+        fit that explains nothing, and any fit that lost its diffusion term, is
+        ``'poor'`` (:func:`flag_unexplained_fit`).
         Defaults to ``'good'``.
     streaming_diagnostics : dict[str, Any] | None, optional
         Per-chunk diagnostics from the hybrid-streaming path; ``None`` for
@@ -372,14 +373,70 @@ UNEXPLAINED_FIT_MESSAGE = (
     "chi-squared (%.3g) is low, because that number has no scale without measured errors."
 )
 
+LOST_DIFFUSION_MESSAGE = (
+    "The fit lost its diffusion term: D0*t^alpha + D_offset is at or below zero at every frame, "
+    "so D0, alpha and D_offset no longer affect the model and their values mean nothing; "
+    "quality is 'poor'."
+)
 
-def flag_unexplained_fit(result: OptimizationResult, g2: Any, *, warn: bool = True) -> None:
-    """Label an unweighted homodyne fit ``"poor"`` when it explains nothing (#165).
 
-    Both signs are needed: the misfit reaches :data:`UNEXPLAINED_NRMSE` of the data's
-    spread, and the least-squares solve left no usable covariance. A good fit to very
-    noisy data has the first sign only; a rank-deficient fit that describes the data has
-    the second only. Such a result also carries ``nlsq_diagnostics["explains_data"] = False``.
+def warn_poor_fit(
+    log: Any, reduced_chi_squared: float, *, explains_data: bool, diffusion_lost: bool
+) -> None:
+    """Log the one warning that says why a fit was labelled ``"poor"``."""
+    text = " ".join(
+        message
+        for message, applies in (
+            (UNEXPLAINED_FIT_MESSAGE, not explains_data),
+            (LOST_DIFFUSION_MESSAGE, diffusion_lost),
+        )
+        if applies
+    )
+    log.warning(text, *([] if explains_data else [reduced_chi_squared]))
+
+
+def fit_lost_diffusion_term(
+    result: OptimizationResult, n_physical: int, time_array: Any, dt: float
+) -> bool:
+    """Whether a finished homodyne fit has no diffusion term left (#166).
+
+    True when D(t) is at its floor at every frame
+    (:func:`~xpcsjax.core.physics_utils.diffusion_term_is_lost`) and the fit has no usable
+    covariance. The second sign keeps out a fit whose diffusion parameters were all held there.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        A static or ``laminar_flow`` fit; the physics is the tail of ``parameters`` in every
+        scaling layout. Not for ``two_component``, whose parameters mean something else.
+    n_physical : int
+        Number of physical parameters: 3 for the static modes, 7 for ``laminar_flow``.
+    time_array : array_like
+        Times of the fitted grid [s].
+    dt : float
+        Frame time step [s].
+    """
+    from xpcsjax.core.physics_utils import diffusion_term_is_lost
+
+    return bool(
+        (result.nlsq_diagnostics or {}).get("covariance_is_placeholder")
+    ) and diffusion_term_is_lost(time_array, result.parameters[-n_physical:], dt)
+
+
+def flag_unexplained_fit(
+    result: OptimizationResult, g2: Any, *, diffusion_lost: bool = False, warn: bool = True
+) -> None:
+    """Label a homodyne fit ``"poor"`` when it explains nothing (#165) or lost its diffusion term.
+
+    A lost diffusion term (``diffusion_lost``, #166) is judged for weighted fits too: it is a
+    property of the fitted parameters, whatever scale chi-squared has. The result then carries
+    ``nlsq_diagnostics["diffusion_term_lost"] = True``.
+
+    The rule for a fit that explains nothing covers unweighted fits only. Both signs are
+    needed: the misfit reaches :data:`UNEXPLAINED_NRMSE` of the data's spread, and the
+    least-squares solve left no usable covariance. A good fit to very noisy data has the first
+    sign only; a rank-deficient fit that describes the data has the second only. Such a result
+    also carries ``nlsq_diagnostics["explains_data"] = False``.
 
     The spread is taken about each angle's own mean, off the diagonal. The pooled spread of
     ``service/fit_quality.py`` includes the offsets between angles, which a flat line fits.
@@ -389,10 +446,36 @@ def flag_unexplained_fit(result: OptimizationResult, g2: Any, *, warn: bool = Tr
     result : OptimizationResult
         The fit to judge, changed in place.
     g2 : array_like
-        The fitted ``(n_phi, n_t1, n_t2)`` data; any other layout is not judged.
+        The fitted ``(n_phi, n_t1, n_t2)`` data; the misfit of any other layout is not judged.
+    diffusion_lost : bool, default False
+        The verdict of :func:`fit_lost_diffusion_term`.
     warn : bool, default True
         Log the reason. Off for the starts of a multi-start run, which logs its winner.
     """
+    explains_data = not _explains_nothing(result, g2)
+    if explains_data and not diffusion_lost:
+        return
+    verdict: dict[str, Any] = {}
+    if not explains_data:
+        verdict["explains_data"] = False
+    if diffusion_lost:
+        verdict["diffusion_term_lost"] = True
+    result.nlsq_diagnostics = {**(result.nlsq_diagnostics or {}), **verdict}
+    if result.quality_flag == "unknown":
+        return
+    relabelled = result.quality_flag != "poor"
+    result.quality_flag = "poor"
+    if warn and (relabelled or diffusion_lost):
+        warn_poor_fit(
+            logger,
+            result.reduced_chi_squared,
+            explains_data=explains_data,
+            diffusion_lost=diffusion_lost,
+        )
+
+
+def _explains_nothing(result: OptimizationResult, g2: Any) -> bool:
+    """Whether both signs of :func:`flag_unexplained_fit`'s misfit rule hold."""
     from xpcsjax.optimization.nlsq.core import _DEFAULT_SIGMA
 
     # What chi-squared was divided by; a basis that is absent here carries real weights.
@@ -412,7 +495,7 @@ def flag_unexplained_fit(result: OptimizationResult, g2: Any, *, warn: bool = Tr
         or result.device_info.get("nlsq_refined") is False
         or np.ndim(g2) != 3
     ):
-        return
+        return False
     g2 = np.asarray(g2)
     # The static standard route also counts the (interpolated) diagonal in chi-squared, so
     # a flat line there scores slightly above 1.
@@ -422,13 +505,7 @@ def flag_unexplained_fit(result: OptimizationResult, g2: Any, *, warn: bool = Tr
     spread *= int(np.count_nonzero(off_diagonal))
     # False for NaN data, and for constant data, whose spread is only rounding.
     floor = g2.size * (1e-12 * max(abs(float(g2.min())), abs(float(g2.max())))) ** 2
-    if not (spread > floor and result.chi_squared * divisor**2 >= UNEXPLAINED_NRMSE**2 * spread):
-        return
-    diagnostics["explains_data"] = False
-    if result.quality_flag != "poor":
-        result.quality_flag = "poor"
-        if warn:
-            logger.warning(UNEXPLAINED_FIT_MESSAGE, result.reduced_chi_squared)
+    return bool(spread > floor and result.chi_squared * divisor**2 >= UNEXPLAINED_NRMSE**2 * spread)
 
 
 def sigma_basis_of(sigma: Any, is_default: bool, *, dropped_uniform: bool = False) -> str:

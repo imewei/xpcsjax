@@ -21,7 +21,9 @@ Key Functions:
 """
 
 import jax.numpy as jnp
+import numpy as np
 from jax import jit
+from numpy.typing import ArrayLike
 
 # safe_exp is canonical in math_primitives so the homodyne and heterodyne paths
 # cannot silently diverge on the overflow clip limit. Re-exported here for
@@ -31,6 +33,7 @@ from xpcsjax.core.math_primitives import safe_exp  # noqa: F401
 # Physical and mathematical constants
 PI = jnp.pi
 EPS = 1e-12  # Numerical stability epsilon
+_DIFFUSION_FLOOR = 1e-10  # Smallest D(t) the model uses
 
 
 # =============================================================================
@@ -129,7 +132,34 @@ def calculate_diffusion_coefficient(
     # g1_total guard): `D_t > 1e-10` is False for NaN, which would otherwise
     # silently launder a divergent parameter into a plausible finite 1e-10
     # instead of letting NaN propagate to where it can be caught.
-    return jnp.where(jnp.isnan(D_t), D_t, jnp.maximum(D_t, 1e-10))
+    return jnp.where(jnp.isnan(D_t), D_t, jnp.maximum(D_t, _DIFFUSION_FLOOR))
+
+
+def diffusion_term_is_lost(time_array: ArrayLike, physical_params: ArrayLike, dt: float) -> bool:
+    """Whether D(t) sits at its floor at every frame, so the model has no diffusion term.
+
+    The derivatives with respect to ``D0``, ``alpha`` and ``D_offset`` are then exactly zero.
+    One frame above the floor is enough for a usable gradient, and fits with a truly negative
+    ``D_offset`` have a few floored frames, so all frames are required.
+
+    Parameters
+    ----------
+    time_array : array_like
+        Times of the fitted grid [s] (1-D, or a meshgrid).
+    physical_params : array_like
+        Static or ``laminar_flow`` physics ``[D0, alpha, D_offset, ...]`` in physical units.
+    dt : float
+        Frame time step [s], as in :func:`calculate_diffusion_coefficient`.
+
+    Returns
+    -------
+    bool
+        False when a parameter is NaN or the grid is empty.
+    """
+    D0, alpha, D_offset = np.asarray(physical_params, dtype=np.float64)[:3]
+    times = jnp.asarray(time_array, dtype=jnp.float64)
+    D_t = calculate_diffusion_coefficient(times, D0, alpha, D_offset, dt)
+    return D_t.size > 0 and bool(jnp.all(D_t <= _DIFFUSION_FLOOR))
 
 
 @jit

@@ -32,7 +32,8 @@ parameters and the data only::
 residuals are 5 % of the c2 dynamic range. It is advisory and does not drive
 ``quality_flag``. That follows ``reduced_chi_squared``, except that an unweighted fit that
 explains nothing is ``"poor"``: ``results.flag_unexplained_fit`` judges it in the optimizer
-against the spread about each angle's mean, so its ratio can be higher than this one.
+against the spread about each angle's mean, so its ratio can be higher than this one. A fit
+that lost its diffusion term is ``"poor"`` too, whatever its misfit.
 
 The block also carries ``noise_scale`` (see :mod:`xpcsjax.service.noise_scale`): the
 per-angle far-lag MAD scatter of the data and of the fit residual. It is advisory

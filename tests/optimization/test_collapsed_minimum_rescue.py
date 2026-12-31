@@ -1,4 +1,4 @@
-"""Regression tests for issue #165: collapsed-minimum scaling rescue."""
+"""Regression tests for issues #165 and #166: retries of collapsed fits."""
 
 from __future__ import annotations
 
@@ -12,7 +12,12 @@ import pytest
 from xpcsjax.config.manager import ConfigManager
 from xpcsjax.core.diagonal_correction import apply_diagonal_correction
 from xpcsjax.core.physics_nlsq import compute_g2_scaled
+from xpcsjax.optimization.nlsq import wrapper as wrapper_module
 from xpcsjax.optimization.nlsq.core import fit_nlsq_jax
+from xpcsjax.optimization.nlsq.recovery import (
+    build_least_squares_rescue_params,
+    raise_d_offset_bound,
+)
 from xpcsjax.optimization.nlsq.wrapper import NLSQWrapper
 
 
@@ -433,3 +438,126 @@ def test_rescue_compares_configured_loss_cost_not_raw_ssr(
     assert seen_costs[1][1] < seen_costs[0][1]
     assert "collapsed_fit_scaling_rescue" in result.recovery_actions
     assert abs(result.parameters[-3] - 1000.0) < 30.0
+
+
+# --- partial collapse: the diffusion term is lost, the shear term still varies (#166) ----
+
+
+@pytest.mark.parametrize(
+    ("n_frames", "gamma_dot_t0", "per_angle_mode", "loss", "tags"),
+    [
+        # Explains nothing at first; the quantile retry then loses the diffusion term.
+        (28, 1e-2, "auto", "soft_l1", ["collapsed_fit_scaling_rescue", "lost_diffusion_rescue"]),
+        (32, 1e-2, "auto", "linear", ["collapsed_fit_scaling_rescue", "lost_diffusion_rescue"]),
+        # Loses the diffusion term in the first solve.
+        (32, 1e-3, "individual", "soft_l1", ["lost_diffusion_rescue"]),
+    ],
+)
+def test_lost_diffusion_term_is_rescued(
+    monkeypatch: pytest.MonkeyPatch,
+    n_frames: int,
+    gamma_dot_t0: float,
+    per_angle_mode: str,
+    loss: str,
+    tags: list[str],
+) -> None:
+    """The issue's fits reach the noise level within two extra solves."""
+    calls = _count_solves(monkeypatch)
+    data, cfg = _synthetic_laminar_problem(
+        n_frames=n_frames,
+        q=0.0237,
+        gamma_dot_t0=gamma_dot_t0,
+        per_angle_mode=per_angle_mode,
+        loss=loss,
+    )
+    result = fit_nlsq_jax(data, cfg)
+
+    assert result.chi_squared < 1.5 * 5e-4**2 * data["c2_exp"].size
+    assert np.all(np.isfinite(result.uncertainties))
+    assert abs(result.parameters[-7] - 1000.0) < 50.0
+    assert abs(result.parameters[-5] - 10.0) < 50.0
+    assert result.quality_flag == "good"
+    assert [a for a in result.recovery_actions if "rescue" in a] == tags
+    assert len(calls) <= 3
+
+
+def test_true_negative_d_offset_is_not_held_at_the_temporary_bound() -> None:
+    """The release solve uses the user's bounds, so a negative D_offset is recovered."""
+    data, cfg = _synthetic_laminar_problem(
+        n_frames=32, q=0.0237, D_offset=-400.0, gamma_dot_t0=1e-3
+    )
+    cfg.config["initial_parameters"]["values"][:4] = [3000.0, 0.5, -100.0, 3e-4]
+    result = fit_nlsq_jax(data, cfg)
+    assert "lost_diffusion_rescue" in result.recovery_actions
+    assert result.chi_squared < 1.5 * 5e-4**2 * data["c2_exp"].size
+    assert result.parameters[-5] < -200.0
+
+
+def test_lost_diffusion_rescue_honours_a_fixed_parameter_and_shear_transforms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Physics is read at the right slots of a stripped, shear-transformed solver vector."""
+    data, cfg = _synthetic_laminar_problem(
+        n_frames=32, q=0.0237, gamma_dot_t0=1e-3, per_angle_mode="individual"
+    )
+    cfg.config["initial_parameters"]["fixed_parameters"] = {"D0": 1000.0}
+    cfg.config["optimization"]["nlsq"]["shear_transforms"] = {"enable_gamma_dot_log": True}
+    seen: list[Any] = []
+    orig = wrapper_module.apply_forward_shear_transforms_to_vector
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        out = orig(*args, **kwargs)
+        seen.append(out[1])
+        return out
+
+    monkeypatch.setattr(wrapper_module, "apply_forward_shear_transforms_to_vector", spy)
+    result = fit_nlsq_jax(data, cfg)
+    assert seen and seen[0]  # the transform was active
+    assert "lost_diffusion_rescue" in result.recovery_actions
+    assert result.parameters[-7] == 1000.0
+    assert result.chi_squared < 1.5 * 5e-4**2 * data["c2_exp"].size
+
+
+def _count_solves(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+    orig = NLSQWrapper._execute_optimization_with_fallback
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(NLSQWrapper, "_execute_optimization_with_fallback", spy)
+    return calls
+
+
+def test_least_squares_scaling_recovers_contrast_and_offset() -> None:
+    """Exact for a model that is linear in the scaling, and inside the bounds."""
+    g = np.exp(-np.linspace(0.0, 3.0, 50))
+    y = 0.3 * g + 1.0
+    start = np.array([0.9, 0.6, 7.0])
+    bounds = (np.array([0.0, 0.5, 0.0]), np.array([1.0, 1.5, 10.0]))
+    out = build_least_squares_rescue_params(start, lambda p: p[0] * g + p[1] - y, 2, bounds)
+    np.testing.assert_allclose(out, [0.3, 1.0, 7.0], atol=1e-6)
+    bounds[1][1] = 0.9
+    out = build_least_squares_rescue_params(start, lambda p: p[0] * g + p[1] - y, 2, bounds)
+    assert np.all((out >= bounds[0]) & (out <= bounds[1]))
+
+
+@pytest.mark.parametrize(
+    ("start", "lower", "upper", "lost", "expected"),
+    [
+        (10.0, -1e5, 1e5, False, (10.0, 0.0)),
+        (-50.0, -1e5, 1e5, False, (-50.0, -50.0)),
+        (-5e3, -1e5, 1e5, True, (0.0, 0.0)),  # a start without diffusion is not kept
+        (-50.0, -100.0, -10.0, True, (-50.0, -100.0)),  # no room in the user's bounds
+        (10.0, 0.0, 1e5, False, (10.0, 0.0)),
+    ],
+)
+def test_raise_d_offset_bound(
+    start: float, lower: float, upper: float, lost: bool, expected: tuple[float, float]
+) -> None:
+    x0, bounds = np.array([1000.0, start]), (np.array([100.0, lower]), np.array([1e5, upper]))
+    new_x0, new_bounds = raise_d_offset_bound(x0, bounds, 1, start_is_lost=lost)
+    assert (new_x0[1], new_bounds[0][1]) == expected
+    assert (x0[1], bounds[0][1]) == (start, lower)  # the caller's arrays are untouched
+    assert (new_bounds is bounds) == (expected[1] == lower)

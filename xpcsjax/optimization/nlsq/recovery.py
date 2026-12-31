@@ -951,3 +951,54 @@ def build_quantile_rescue_params(
     rescue = np.array(validated_params, dtype=np.float64, copy=True)
     rescue[:n_head_free] = free_head
     return rescue
+
+
+def build_least_squares_rescue_params(
+    start: np.ndarray,
+    residual_at: Callable[[np.ndarray], np.ndarray],
+    n_scaling: int,
+    nlsq_bounds: tuple[np.ndarray, np.ndarray] | None,
+) -> np.ndarray:
+    """Return ``start`` with its ``n_scaling`` leading slots set to the best contrast and offset.
+
+    The model is linear in contrast and offset, so for the physics in ``start`` they follow
+    from one bounded linear least-squares fit. ``residual_at`` is the data residual of a solver
+    vector; it is evaluated ``n_scaling + 1`` times.
+    """
+    from scipy.optimize import lsq_linear
+    from scipy.sparse import csc_matrix, hstack
+
+    rescue = np.array(start, dtype=np.float64, copy=True)
+    rescue[:n_scaling] = 0.0
+    base = np.asarray(residual_at(rescue), dtype=np.float64)
+    columns = []
+    for i in range(n_scaling):
+        rescue[i] = 1.0
+        # Sparse: in ``individual`` mode a slot touches the rows of one angle only.
+        columns.append(csc_matrix((np.asarray(residual_at(rescue)) - base)[:, None]))
+        rescue[i] = 0.0
+    lower, upper = (-np.inf, np.inf) if nlsq_bounds is None else nlsq_bounds
+    bounds = (
+        np.broadcast_to(lower, rescue.shape)[:n_scaling],
+        np.broadcast_to(upper, rescue.shape)[:n_scaling],
+    )
+    rescue[:n_scaling] = lsq_linear(hstack(columns, format="csc"), -base, bounds=bounds).x
+    return rescue
+
+
+def raise_d_offset_bound(
+    start: np.ndarray, bounds: tuple[np.ndarray, np.ndarray], index: int, *, start_is_lost: bool
+) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]:
+    """Keep ``D_offset`` (slot ``index``) from falling below zero during one solve.
+
+    A negative start value is kept as the lower bound, unless the diffusion term is already
+    lost there. Returns ``bounds`` itself when the user's bounds leave no room for this.
+    """
+    floor = 0.0 if start_is_lost else min(0.0, float(start[index]))
+    lower, upper = bounds
+    if not lower[index] < floor < upper[index]:
+        return start, bounds
+    start, lower = np.array(start, dtype=np.float64), np.array(lower, dtype=np.float64)
+    start[index] = max(start[index], floor)
+    lower[index] = floor
+    return start, (lower, upper)

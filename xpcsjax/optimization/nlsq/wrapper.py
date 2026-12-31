@@ -171,9 +171,11 @@ from xpcsjax.optimization.nlsq.fallback_chain import (
 )
 from xpcsjax.optimization.nlsq.recovery import (
     DROPPED_CHUNKS_NOTE,
+    build_least_squares_rescue_params,
     build_quantile_rescue_params,
     collapsed_fit_nrmse,
     execute_with_recovery,
+    raise_d_offset_bound,
 )
 from xpcsjax.optimization.nlsq.strategies.stratified_ls import (
     create_stratified_chunks,
@@ -191,6 +193,7 @@ from xpcsjax.optimization.nlsq.strategies.sequential import (
     optimize_per_angle_sequential,
 )
 from xpcsjax.core.physics_nlsq import compute_g2_scaled
+from xpcsjax.core.physics_utils import diffusion_term_is_lost
 from xpcsjax.core.diagonal_correction import (
     apply_diagonal_correction,
     apply_diagonal_correction_batch,
@@ -922,10 +925,10 @@ class NLSQWrapper(NLSQAdapterBase):
         trust-region solve (with error recovery), and assembles an
         :class:`~xpcsjax.optimization.nlsq.results.OptimizationResult`. When
         ``enable_recovery`` is True and a single-start solve collapses onto a
-        flat baseline (misfit at least ``results.UNEXPLAINED_NRMSE`` of the data spread),
-        one additional solve runs from a quantile-estimated scaling start
-        (honouring bounds and held parameters) and the lower configured-loss
-        result is kept.
+        flat baseline (misfit at least ``results.UNEXPLAINED_NRMSE`` of the data spread)
+        or loses its diffusion term (D(t) at its floor at every frame), at most two
+        additional solves run from other starts (honouring bounds and held parameters)
+        and the lowest configured-loss result is kept.
 
         Parameters
         ----------
@@ -2004,11 +2007,15 @@ class NLSQWrapper(NLSQAdapterBase):
         info = dict(info or {})
         info["covariance_is_placeholder"] = bool(_std_cov_placeholder)
 
-        # Collapsed-minimum scaling rescue (issue #165): when a single-start solve
-        # converged onto a flat constant plateau (high unweighted NRMSE AND
-        # rank-deficient Jacobian), run one more solve from a data-estimated
-        # (quantile) scaling start and keep the lower configured-loss cost.
-        # Non-collapsed fits skip this block entirely (bit-identical, no extra solve).
+        # Collapsed-fit retries. A converged single-start solve without a usable covariance
+        # is run again when it explains nothing (#165), or when D(t) is at its floor at every
+        # frame, where D0, alpha and D_offset have no gradient (#166):
+        #   * explains nothing -> retry from a quantile-estimated scaling start; if that is
+        #     adopted but lost the diffusion term, retry from least-squares scaling;
+        #   * diffusion lost -> retry from least-squares scaling with D_offset kept from
+        #     going below zero, then release that bound.
+        # At most two extra solves; the lowest configured-loss cost is kept. All other fits
+        # skip this block (bit-identical, no extra solve).
         if (
             self.enable_recovery
             and convergence_status == "converged"
@@ -2029,10 +2036,36 @@ class NLSQWrapper(NLSQAdapterBase):
                     if residual_counter is not None and saved is not None:
                         residual_counter.count = saved
 
+            n_scaling_free = int(_head_free.sum())
+            phys_free = (
+                np.ones(_n_phys_all, dtype=bool) if _phys_free_mask is None else _phys_free_mask
+            )
+
+            def _diffusion_lost(params_vec: np.ndarray) -> bool:
+                physical = np.asarray(params_vec, dtype=np.float64)[n_scaling_free:]
+                if resolved_physical is not None:
+                    physical = restore_by_mask_numpy(
+                        physical, resolved_physical.values_full, phys_free
+                    )
+                # The shear transforms leave D0, alpha and D_offset in physical units.
+                return diffusion_term_is_lost(data.t1, physical, data.dt)
+
+            def _least_squares_start(start: np.ndarray) -> np.ndarray:
+                return build_least_squares_rescue_params(
+                    start,
+                    lambda p: _eval_residuals_uncounted(p, sigma_for_solver),
+                    n_scaling_free,
+                    nlsq_bounds,
+                )
+
             raw_res = _eval_residuals_uncounted(popt, None)
             collapse_nrmse = collapsed_fit_nrmse(raw_res, ydata, stratified_data)
+            retry_tag = ""
+            retry_params: np.ndarray | None = None
+            retry_bounds = nlsq_bounds
             if collapse_nrmse >= UNEXPLAINED_NRMSE:  # False for NaN
-                rescue_params = build_quantile_rescue_params(
+                retry_tag = "collapsed_fit_scaling_rescue"
+                retry_params = build_quantile_rescue_params(
                     validated_params,
                     stratified_data,
                     head_len=_head_len,
@@ -2042,97 +2075,106 @@ class NLSQWrapper(NLSQAdapterBase):
                     full_nlsq_bounds=_full_nlsq_bounds,
                     log=logger,
                 )
-                if rescue_params is not None:
-                    baseline_cost = data_cost(
-                        popt,
-                        None,
-                        lambda p: _eval_residuals_uncounted(p, sigma_for_solver),
-                        loss_name,
+            elif _diffusion_lost(popt):
+                retry_tag = "lost_diffusion_rescue"
+                retry_params = validated_params
+                if nlsq_bounds is not None and phys_free[2]:
+                    retry_params, retry_bounds = raise_d_offset_bound(
+                        validated_params,
+                        nlsq_bounds,
+                        n_scaling_free + int(phys_free[:2].sum()),
+                        start_is_lost=_diffusion_lost(validated_params),
                     )
+                retry_params = _least_squares_start(retry_params)
+
+            if retry_params is not None:
+                kept_cost = data_cost(
+                    popt,
+                    None,
+                    lambda p: _eval_residuals_uncounted(p, sigma_for_solver),
+                    loss_name,
+                )
+                logger.warning(
+                    "Collapsed fit detected (nrmse=%.4f, no usable covariance); retrying (%s).",
+                    collapse_nrmse,
+                    retry_tag,
+                )
+            for _ in range(2):
+                if retry_params is None:
+                    break
+                adopted = False
+                try:
+                    r_popt, r_pcov, r_info, r_actions, r_status = (
+                        self._execute_optimization_with_fallback(
+                            strategy=strategy,
+                            wrapped_residual_fn=wrapped_residual_fn,
+                            xdata=xdata,
+                            ydata=ydata,
+                            validated_params=retry_params,
+                            nlsq_bounds=retry_bounds,
+                            loss_name=loss_name,
+                            x_scale_value=x_scale_value,
+                            config=config,
+                            start_time=start_time,
+                            logger=logger,
+                            callback=_l4_callback,
+                            sigma=sigma_for_solver,
+                        )
+                    )
+                except (ValueError, RuntimeError, TypeError, AttributeError, OSError) as exc:
+                    logger.warning("%s failed (%s); keeping the earlier fit.", retry_tag, exc)
+                else:
+                    rescue_cost = (
+                        math.inf
+                        # A retry that left data out is not comparable.
+                        if r_status == "failed" or (r_info or {}).get("dropped_chunks")
+                        else data_cost(
+                            r_popt,
+                            None,
+                            lambda p: _eval_residuals_uncounted(p, sigma_for_solver),
+                            loss_name,
+                        )
+                    )
+                    adopted = math.isfinite(rescue_cost) and rescue_cost < kept_cost
                     logger.warning(
-                        "Collapsed fit detected (nrmse=%.4f, rank-deficient Jacobian); "
-                        "retrying once from data-estimated scaling start.",
-                        collapse_nrmse,
+                        "%s: %s cost %.4g -> %.4g; %s.",
+                        retry_tag,
+                        loss_name,
+                        kept_cost,
+                        rescue_cost,
+                        "adopting the retry" if adopted else "keeping the earlier fit",
                     )
-                    try:
-                        r_popt, r_pcov, r_info, r_actions, r_status = (
-                            self._execute_optimization_with_fallback(
-                                strategy=strategy,
-                                wrapped_residual_fn=wrapped_residual_fn,
-                                xdata=xdata,
-                                ydata=ydata,
-                                validated_params=rescue_params,
-                                nlsq_bounds=nlsq_bounds,
-                                loss_name=loss_name,
-                                x_scale_value=x_scale_value,
-                                config=config,
-                                start_time=start_time,
-                                logger=logger,
-                                callback=_l4_callback,
-                                sigma=sigma_for_solver,
-                            )
-                        )
-                    except (ValueError, RuntimeError, TypeError, AttributeError, OSError) as exc:
-                        logger.warning(
-                            "Collapsed-fit scaling rescue failed (%s); keeping original fit.",
-                            exc,
-                        )
-                        recovery_actions = [
-                            *recovery_actions,
-                            "collapsed_fit_scaling_rescue_kept_original",
-                        ]
-                    else:
-                        rescue_cost = (
-                            math.inf
-                            # A retry that left data out is not comparable.
-                            if r_status == "failed" or (r_info or {}).get("dropped_chunks")
-                            else data_cost(
-                                r_popt,
-                                None,
-                                lambda p: _eval_residuals_uncounted(p, sigma_for_solver),
-                                loss_name,
-                            )
-                        )
-                        if math.isfinite(rescue_cost) and rescue_cost < baseline_cost:
-                            logger.warning(
-                                "Collapsed-fit scaling rescue lowered %s cost %.4g -> %.4g; "
-                                "adopting rescued fit.",
-                                loss_name,
-                                baseline_cost,
-                                rescue_cost,
-                            )
-                            popt = r_popt
-                            info = dict(r_info or {})
-                            convergence_status = r_status
-                            _r_cov_ph = _info_cov_placeholder(info)
-                            if r_pcov is not None:
-                                pcov, _, _r_ph = finalize_covariance(
-                                    np.asarray(r_pcov, dtype=np.float64),
-                                    int(np.asarray(popt).size),
-                                )
-                                _r_cov_ph = _r_cov_ph or bool(_r_ph)
-                            else:
-                                pcov = None
-                                _r_cov_ph = True
-                            _std_cov_placeholder = _r_cov_ph
-                            info["covariance_is_placeholder"] = bool(_std_cov_placeholder)
-                            recovery_actions = [
-                                *recovery_actions,
-                                *r_actions,
-                                "collapsed_fit_scaling_rescue",
-                            ]
-                        else:
-                            logger.warning(
-                                "Collapsed-fit scaling rescue did not lower %s cost "
-                                "(%.4g vs %.4g); keeping original fit.",
-                                loss_name,
-                                rescue_cost,
-                                baseline_cost,
-                            )
-                            recovery_actions = [
-                                *recovery_actions,
-                                "collapsed_fit_scaling_rescue_kept_original",
-                            ]
+                if not adopted:
+                    # The release solve of an adopted retry often has nothing left to gain.
+                    if retry_tag not in recovery_actions:
+                        recovery_actions = [*recovery_actions, f"{retry_tag}_kept_original"]
+                    break
+                popt = r_popt
+                kept_cost = rescue_cost
+                info = dict(r_info or {})
+                convergence_status = r_status
+                _r_cov_ph = _info_cov_placeholder(info)
+                if r_pcov is not None:
+                    pcov, _, _r_ph = finalize_covariance(
+                        np.asarray(r_pcov, dtype=np.float64), int(np.asarray(popt).size)
+                    )
+                    _r_cov_ph = _r_cov_ph or bool(_r_ph)
+                else:
+                    pcov = None
+                    _r_cov_ph = True
+                _std_cov_placeholder = _r_cov_ph
+                info["covariance_is_placeholder"] = bool(_std_cov_placeholder)
+                recovery_actions = [*recovery_actions, *r_actions]
+                if retry_tag not in recovery_actions:
+                    recovery_actions.append(retry_tag)
+
+                bound_was_raised = retry_bounds is not nlsq_bounds
+                retry_params, retry_bounds = None, nlsq_bounds
+                if _std_cov_placeholder and _diffusion_lost(popt):
+                    retry_tag = "lost_diffusion_rescue"
+                    retry_params = _least_squares_start(validated_params)
+                elif bound_was_raised:
+                    retry_params = np.asarray(popt, dtype=np.float64)
 
         # Restore fixed physical parameters into the full-length popt/pcov
         # BEFORE any inverse-transform / residual code (which expects the

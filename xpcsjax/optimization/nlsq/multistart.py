@@ -266,6 +266,8 @@ class SingleStartResult:
         Combined-fit markers (``chunked_gls_approximation`` ...) of the start's fit.
     explains_data : bool
         False when ``results.flag_unexplained_fit`` found that the start's fit explains nothing.
+    diffusion_term_lost : bool
+        True when the start's fit lost its diffusion term (``results.fit_lost_diffusion_term``).
     """
 
     start_idx: int
@@ -286,6 +288,7 @@ class SingleStartResult:
     data_cost: float | None = None
     approximation_markers: dict[str, Any] = field(default_factory=dict)
     explains_data: bool = True
+    diffusion_term_lost: bool = False
 
 
 def _rank_chi2(result: SingleStartResult) -> float:
@@ -386,7 +389,7 @@ class MultiStartResult:
             Optimization result object containing the best solution with
             multi-start metadata in nlsq_diagnostics.
         """
-        from xpcsjax.optimization.nlsq.results import UNEXPLAINED_FIT_MESSAGE, OptimizationResult
+        from xpcsjax.optimization.nlsq.results import OptimizationResult, warn_poor_fit
 
         best = self.best
         n_params = len(best.final_params)
@@ -408,9 +411,16 @@ class MultiStartResult:
             quality_flag = "marginal"
         else:
             quality_flag = "poor"
-        if not best.explains_data and quality_flag in ("good", "marginal"):
+        if (not best.explains_data and quality_flag in ("good", "marginal")) or (
+            best.diffusion_term_lost and quality_flag != "unknown"
+        ):
             quality_flag = "poor"
-            logger.warning(UNEXPLAINED_FIT_MESSAGE, best.reduced_chi_squared)
+            warn_poor_fit(
+                logger,
+                best.reduced_chi_squared,
+                explains_data=best.explains_data,
+                diffusion_lost=best.diffusion_term_lost,
+            )
 
         # Build multi-start diagnostics
         multistart_diagnostics = {
@@ -425,6 +435,8 @@ class MultiStartResult:
         }
         if not best.explains_data:
             multistart_diagnostics["explains_data"] = False
+        if best.diffusion_term_lost:
+            multistart_diagnostics["diffusion_term_lost"] = True
 
         # ONE covariance rule (covariance.finalize_covariance): an absent or
         # non-real best covariance is all-NaN + covariance_is_placeholder, never
