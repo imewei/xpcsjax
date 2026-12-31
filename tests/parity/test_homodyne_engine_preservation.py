@@ -50,6 +50,7 @@ import numpy as np
 import pytest
 
 from tests.parity._golden_util import load_or_init_golden
+from xpcsjax.core.diagonal_correction import apply_diagonal_correction
 from xpcsjax.optimization.nlsq.strategies.residual_jit import (
     StratifiedResidualFunctionJIT,
 )
@@ -208,13 +209,14 @@ def _build_laminar_fit():
 
     n_t = 8
     phi = np.array([0.0, 90.0], dtype=np.float64)
-    t = np.linspace(0.0, float(n_t - 1), n_t, dtype=np.float64)
+    dt = 0.1
+    t = dt * np.arange(n_t, dtype=np.float64)  # the axis the model generates on
     true_params = np.array([1000.0, 0.5, 10.0, 0.01, 0.0, 0.0, 0.0], dtype=np.float64)
 
     config_dict = {
         "analysis_mode": "laminar_flow",
         "analyzer_parameters": {
-            "dt": 0.1,
+            "dt": dt,
             "start_frame": 1,
             "end_frame": n_t,
             "frame_step": 1,
@@ -257,6 +259,10 @@ def _build_laminar_fit():
     )
     rng = np.random.default_rng(seed=20260529)
     c2 = c2 + rng.normal(0.0, 5e-4, size=c2.shape)
+    # The loader interpolates the t1 == t2 diagonal and the fit does the same to its model. A raw
+    # diagonal cannot be fitted: it dominated chi2 and sent the solver to a different minimum on
+    # every jax upgrade.
+    c2 = np.stack([np.asarray(apply_diagonal_correction(frame)) for frame in c2])
 
     data = {
         "phi_angles_list": phi,
