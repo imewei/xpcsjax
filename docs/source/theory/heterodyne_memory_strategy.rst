@@ -193,7 +193,8 @@ Layer activation on the STREAMING path
 - **L5** — omitted by design (``laminar_flow``-only); the diagnostics block
   reports the ``'laminar_flow_inactive'`` sentinel.
 
-If any scaling slot is held (equal bounds), L2--L4 are skipped on this path.
+If any scaling slot is held (equal bounds), or ``anti_degeneracy.enable`` is
+false, L2--L4 are skipped on this path.
 
 Uncertainties (``sigma``) on the streaming path
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

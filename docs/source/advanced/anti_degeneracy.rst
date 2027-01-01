@@ -187,7 +187,9 @@ Layer activation is reported in
 ``hierarchical_active``, ``regularization_active``, ``shear_weighting``,
 and ``gradient_monitor`` when Layer 4 ran.
 :attr:`~xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions`
-lists only solver retry and strategy-fallback actions.
+lists solver retries, strategy fallbacks and chunked-solver notes; the
+large-data routes of the static and ``laminar_flow`` modes also add a tag with
+their own name.
 
 Cross-references
 ----------------

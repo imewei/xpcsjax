@@ -121,9 +121,12 @@ All-zeros or "flat" fit
 Symptom
 ~~~~~~~
 
-The fit converged, ``quality_flag`` is ``"good"`` or ``"marginal"``, but
-the fitted parameters are uniformly the initial values (or very close
-to them) and the reduced :math:`\chi^2` is suspiciously high.
+The fit converged, but the fitted parameters are uniformly the initial
+values (or very close to them) and the residual maps show the whole signal.
+Do not rely on ``quality_flag`` alone: without measured errors a flat model
+can have a low reduced :math:`\chi^2`. Unweighted static and ``laminar_flow``
+fits that explain nothing and have no usable covariance are labelled ``"poor"``;
+``two_component`` fits are not checked for this.
 
 Cause
 ~~~~~
@@ -155,6 +158,44 @@ Fix
   (an enabled CMA-ES search takes precedence). If even multistart
   cannot move the parameters, the data is not sensitive to them — a
   scientifically interesting result on its own.
+
+``quality_flag`` is ``"poor"`` or ``"marginal"`` but reduced :math:`\chi^2` is low
+---------------------------------------------------------------------------------
+
+Symptom
+~~~~~~~
+
+A static or ``laminar_flow`` fit logs one of these warnings:
+
+.. code-block:: text
+
+   The fit explains none of the variation in the data [...]
+   The fit lost its diffusion term: D0*t^alpha + D_offset is at or below zero
+   at every frame [...]
+   A structured misfit remains: the residual is far larger than its own
+   point-to-point scatter. [...]
+
+Cause
+~~~~~
+
+The first two fits are ``"poor"``: the solver stopped where the model, or its
+diffusion term, no longer depends on the parameters. If ``recovery_actions``
+holds a ``*_rescue*`` tag, a retry ran and did not cure it. The third is
+``"marginal"``: either the solver stopped in a wrong minimum, or the model
+does not describe the data.
+
+Fix
+~~~
+
+1. Look at the residual maps.
+2. Fit again from other starting values in ``initial_parameters.values``, or
+   enable multistart (``optimization.nlsq.multi_start.enable: true``).
+3. If the diffusion term is lost every time, the data may show no diffusion.
+   ``D0``, ``alpha`` and ``D_offset`` are then not measured.
+4. If a structured misfit stays, check the analysis mode and, when contrast
+   differs between angles, ``per_angle_mode``.
+
+The exact rules are in :doc:`/user_guide/interpreting_results`.
 
 ``fixed_parameters`` / ``active_parameters`` rejected with ``ValueError``
 ---------------------------------------------------------------------------

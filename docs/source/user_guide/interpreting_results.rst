@@ -362,7 +362,8 @@ tells you which intervention fired and what its outcome was.
 Reading ``recovery_actions``
 ----------------------------
 
-Each entry is a short ``str`` tag naming one intervention:
+Most entries are short ``str`` tags naming one intervention, or the large-data
+route that ran; some are notes from the sequential or chunked solver:
 
 .. code-block:: python
 

@@ -51,7 +51,7 @@ NLSQ provides
 The trust-region (TRF) solve
     Levenberg-Marquardt with a trust-region radius update, implemented
     on top of JAX. This is the algorithmic core; xpcsjax does not
-    re-implement it.
+    re-implement it, except for the damped loop of the out-of-core route.
 
 ``nlsq.OptimizationGoal``
     Goal presets: ``FAST``, ``ROBUST``, ``GLOBAL``,

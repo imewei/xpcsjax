@@ -101,12 +101,15 @@ with the lower cost under the configured loss (chi-squared for ``linear``).
      - ``individual``; zero penalty in ``averaged``; off in ``constant``
      - whenever there is a scaling tail (group-variance config on plain
        branch; ``compute_regularization_jax`` in hier. loss), unless
-       ``regularization.enable`` is false or ``mode`` is ``"none"``
+       ``anti_degeneracy.enable`` or ``regularization.enable`` is false or
+       ``mode`` is ``"none"``
      - Mode-aware group indices
    * - L4
      - ``averaged``/``individual``
-     - constructed whenever there is a scaling tail; the plain branch passes
-       it as ``callback=`` and the L2 branch checks it from its ``grad_fn``
+     - constructed whenever there is a scaling tail, unless
+       ``anti_degeneracy.enable`` or ``gradient_monitoring.enable`` is false;
+       the plain branch passes it as ``callback=`` and the L2 branch checks it
+       from its ``grad_fn``
      - Strictly observational where it runs; monitor-on == monitor-off
        objective
    * - L5

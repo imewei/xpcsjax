@@ -106,7 +106,7 @@ are summarised below.
     print(result.iterations)
     print(result.execution_time)      # seconds
     print(result.device_info)         # JAX device used
-    print(result.quality_flag)        # fit-quality label from reduced chi2
+    print(result.quality_flag)        # fit-quality label: reduced chi2 plus misfit checks
     print(result.sigma_is_default)    # True if no per-point sigma was supplied
 
 Solver retry and route notes are in ``result.recovery_actions``. The memory-routing audit
@@ -119,7 +119,9 @@ metadata in ``result.nlsq_diagnostics``.
    When ``sigma_is_default`` is ``True`` the reported
    ``reduced_chi_squared`` is on the same arbitrary scale as the
    identity weighting. Do not interpret it as an absolute goodness-of-fit
-   in that case; instead trust the per-parameter uncertainties.
+   in that case. Check ``quality_flag``, the log and the residual maps instead:
+   a fit in a wrong minimum can also have small, finite uncertainties. See
+   :doc:`/user_guide/interpreting_results`.
 
 Plotting the fit
 ----------------

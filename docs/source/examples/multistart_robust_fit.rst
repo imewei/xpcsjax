@@ -87,6 +87,10 @@ sampler:
    active parameters and ``n_starts`` rows.
 2. Maps each column ``i`` linearly to ``[lo_i, hi_i]``.
 
+``sampling_strategy: random`` draws independent uniform samples instead. Any other
+value logs a warning and also draws random samples; ``null`` means the default,
+``latin_hypercube``.
+
 Every sample is fitted, and the configured initial values are always added. Each
 start is an independent fit. With ``use_screening: true`` only the samples nearest the
 middle of the bounds are fitted (``screen_keep_fraction: 0.5`` keeps half). That takes

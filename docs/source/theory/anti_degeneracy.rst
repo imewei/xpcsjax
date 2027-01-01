@@ -254,7 +254,9 @@ declared and recorded.
    post-hoc caller to act on -- no code changes the running solve in response
    to a collapse. Treat collapse detection as a diagnostic signal (log it,
    inspect ``nlsq_diagnostics["gradient_monitor"]``), not as an active
-   intervention.
+   intervention. If a collapsed in-memory fit was retried (see
+   ``recovery_actions``), the block covers the first solve and its retries
+   together.
 
 Layer 5 -- Shear-sensitivity weighting
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

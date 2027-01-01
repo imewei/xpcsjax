@@ -63,7 +63,10 @@ OptimizationResult
      - Short tags for the route or retries taken.
    * - ``quality_flag``
      - ``str``
-     - One of ``'good'``, ``'marginal'``, ``'poor'``, ``'unknown'`` — set by the result builder.
+     - One of ``'good'``, ``'marginal'``, ``'poor'``, ``'unknown'``. Set from
+       ``reduced_chi_squared`` on most routes, then lowered for static and
+       ``laminar_flow`` fits that fail a misfit check (see
+       :doc:`/user_guide/interpreting_results`).
    * - ``streaming_diagnostics``
      - ``dict[str, Any] | None``
      - Streaming-route metadata, else ``None``.
@@ -72,7 +75,9 @@ OptimizationResult
      - Per-angle stratification metadata.
    * - ``nlsq_diagnostics``
      - ``dict[str, Any] | None``
-     - Per-angle mode, active-layer and covariance flags.
+     - Per-angle mode, active-layer and covariance flags. The misfit checks add
+       ``explains_data`` (``False``), ``diffusion_term_lost`` or
+       ``structured_misfit`` (``True``) only when they fire.
    * - ``sigma_is_default``
      - ``bool``
      - ``True`` when no per-point uncertainty was supplied (``sigma``, or

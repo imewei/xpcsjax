@@ -168,6 +168,10 @@ The two evaluation methods are :meth:`xpcsjax.core.HomodyneModel.compute_c2` and
    # c2.shape == (n_phi, n_time, n_time)
    #          == (4, n_time, n_time)
 
+``contrast`` and ``offset`` must be scalars here, and apply to every angle; an
+array raises ``ValueError``. For per-angle values call
+``compute_c2_single_angle`` once per angle.
+
 For a single angle there is a faster path that returns one 2-D
 correlation matrix:
 

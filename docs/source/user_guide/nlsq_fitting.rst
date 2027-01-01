@@ -209,6 +209,14 @@ as :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.convergence_statu
 ``"unknown"``
     The route reported no status.
 
+``"converged"`` does not mean that the fit describes the data. A static or
+``laminar_flow`` fit that collapses onto a flat model, or loses its diffusion
+term, is retried from other starting values on most routes, and the better fit is
+kept. The sequential route, CMA-ES and in-memory fits with held scaling (such as
+``per_angle_mode: constant``) have no such retry. Check
+``quality_flag`` and ``recovery_actions``; see
+:doc:`/user_guide/interpreting_results`.
+
 What to do when convergence_status != 'converged'
 -------------------------------------------------
 
@@ -231,7 +239,7 @@ Multistart
 The multistart driver (:mod:`xpcsjax.optimization.nlsq.multistart`)
 samples ``n_starts`` initial points from a Latin Hypercube over the
 bounded parameter region, runs an
-independent NLSQ fit from each start left, and returns the best by cost under the
+independent NLSQ fit from each one, and returns the best by cost under the
 configured ``loss``. The run time is linear in
 ``n_starts``; for any non-trivial XPCS analysis this is essentially
 always worth running.
@@ -290,8 +298,8 @@ the diagnostic blocks can be ``None``:
 * :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.streaming_diagnostics` — streaming-route metadata.
 * :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.stratification_diagnostics` — chunk statistics of
   stratified routes.
-* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics` — per-angle mode, active-layer and
-  covariance flags.
+* :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.nlsq_diagnostics` — per-angle mode, active-layer,
+  covariance and misfit flags.
 * :attr:`xpcsjax.optimization.nlsq.results.OptimizationResult.recovery_actions` — short route and retry tags.
 
 Read these fields in concert when triaging a fit. See

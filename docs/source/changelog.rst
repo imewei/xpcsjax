@@ -5,6 +5,37 @@ The authoritative changelog lives in the top-level ``CHANGELOG.md`` of the
 repository. This page surfaces the major user-facing milestones for the
 current release line.
 
+Unreleased
+----------
+
+* **Behaviour change:** multi-start fits every generated start.
+  ``multi_start.use_screening`` is ``false`` by default, in all modes. Runs can
+  return a better fit and take longer. A configuration that sets
+  ``use_screening: true`` keeps the old behaviour.
+* **Behaviour change:** a static or ``laminar_flow`` fit that collapses onto a
+  flat model, or loses its diffusion term, is retried from other starting
+  values on most routes, and the better fit is kept. Single fits that do
+  neither are unchanged.
+* **Behaviour change:** ``quality_flag`` is stricter for static and
+  ``laminar_flow`` fits. An unweighted fit that explains nothing, and any fit
+  that lost its diffusion term, is ``"poor"``; an unweighted fit with a
+  structured misfit is ``"marginal"``. See
+  :doc:`/user_guide/interpreting_results`.
+* **Behaviour change:** ``regularization.mode`` now has an effect in the
+  ``two_component`` joint fit. The shipped template gives the same results as
+  before.
+* **Stricter inputs:** a configuration file that is empty or is not a mapping
+  raises ``ValueError``, and ``HomodyneModel.compute_c2`` rejects a
+  ``contrast`` or ``offset`` that is not a scalar.
+* Fixed: ``vary: false`` in ``parameter_space.bounds`` was ignored in the
+  static and ``laminar_flow`` modes, and ``anti_degeneracy.enable: false`` on
+  several routes.
+* Fixed: ``--max-iterations`` and ``--tolerance`` now reach every fit route.
+* Fixed: in-memory static and ``laminar_flow`` fits accept data whose
+  ``t1 = t2`` diagonal was not corrected.
+* Fixed: ``two_component`` logs a warning for an unknown
+  ``multi_start.sampling_strategy``.
+
 v0.1.10 — configured loss on every fit route, APS-U (q, phi) mapping fix
 ------------------------------------------------------------------------
 
