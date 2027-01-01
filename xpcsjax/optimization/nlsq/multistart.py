@@ -82,7 +82,9 @@ class MultiStartConfig:
     n_workers : int
         Number of parallel workers. 0 = auto (min of n_starts, cpu_count).
     use_screening : bool
-        Whether to pre-filter starting points by initial cost.
+        Whether to drop generated starts before fitting. Default: False. The screening cost of
+        ``fit_nlsq`` and ``fit_nlsq_multistart`` is the distance from the middle of the bounds; it
+        does not look at the data, so it also drops starts that would reach the best minimum.
     screen_keep_fraction : float
         Fraction of starting points to keep after screening.
     refine_top_k : int
@@ -101,7 +103,7 @@ class MultiStartConfig:
     sampling_strategy: str = "latin_hypercube"
     custom_starts: list[list[float]] | None = None
     n_workers: int = 0
-    use_screening: bool = True
+    use_screening: bool = False
     screen_keep_fraction: float = 0.5
     refine_top_k: int = 3
     refinement_ftol: float = 1e-12

@@ -277,9 +277,10 @@ optimization:
       seed: 42
       # "latin_hypercube" | "random".
       sampling_strategy: "latin_hypercube"
-      # Keep only the starts nearest the middle of the bounds.
-      use_screening: true
-      # Fraction of starts kept, (0, 1].
+      # true: fit only the starts nearest the middle of the bounds. Faster, but it ignores the data
+      # and can drop the start that would have found the best fit.
+      use_screening: false
+      # Fraction of starts kept by screening, (0, 1].
       screen_keep_fraction: 0.5
       # Relative chi-squared window for reporting competing solutions.
       degeneracy_threshold: 0.1

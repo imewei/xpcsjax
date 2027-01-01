@@ -54,7 +54,7 @@ def build_multistart_config(ms_dict: dict[str, Any]) -> MultiStartConfig:
         seed=safe_int(ms_dict.get("seed"), 42),
         sampling_strategy=str(ms_dict.get("sampling_strategy", "latin_hypercube")),
         n_workers=1,
-        use_screening=bool(ms_dict.get("use_screening", True)),
+        use_screening=bool(ms_dict.get("use_screening", False)),
         screen_keep_fraction=safe_float(ms_dict.get("screen_keep_fraction"), 0.5),
         refine_top_k=safe_int(ms_dict.get("refine_top_k"), 3),
         refinement_ftol=safe_float(ms_dict.get("refinement_ftol"), 1e-12),

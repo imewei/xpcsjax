@@ -13,6 +13,11 @@ the rendered documentation.
 
 ### Changed
 
+- **Multi-start fits every generated start: `multi_start.use_screening` is now `false` by default,**
+  in all modes and templates. Screening kept the half nearest the middle of the bounds without
+  looking at the data, and so dropped starts that would have reached the best fit. Multi-start runs
+  can return a better fit and take longer: 2 to 3.5 times as long in tests, one fit at a time. Set
+  `use_screening: true` for the old behaviour; a configuration that sets it keeps its value. (#170)
 - **`two_component`: `regularization.mode` now has an effect in the joint fit.** `absolute` (flat
   name `tikhonov`), and `auto` with up to 5 angles, penalise the variance of the per-angle
   scaling, so those fits change. `relative`, `adaptive` and the shipped template give the same

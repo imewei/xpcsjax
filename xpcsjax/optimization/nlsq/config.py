@@ -402,7 +402,7 @@ class NLSQConfig:
     multi_start_seed: int = 42
     multi_start_sampling_strategy: str = "latin_hypercube"  # 'latin_hypercube' or 'random'
     multi_start_n_workers: int = 0  # 0 = auto (min of n_starts, cpu_count)
-    multi_start_use_screening: bool = True
+    multi_start_use_screening: bool = False
     multi_start_screen_keep_fraction: float = 0.5
     multi_start_refine_top_k: int = 3
     multi_start_refinement_ftol: float = 1e-12
@@ -644,7 +644,7 @@ class NLSQConfig:
                 multi_start.get("sampling_strategy"), "latin_hypercube"
             ),
             multi_start_n_workers=safe_int(multi_start.get("n_workers"), 0),
-            multi_start_use_screening=_flag(multi_start, "use_screening", True),
+            multi_start_use_screening=_flag(multi_start, "use_screening", False),
             multi_start_screen_keep_fraction=safe_float(
                 multi_start.get("screen_keep_fraction"), 0.5
             ),

@@ -87,16 +87,19 @@ sampler:
    active parameters and ``n_starts`` rows.
 2. Maps each column ``i`` linearly to ``[lo_i, hi_i]``.
 
-By default a screening pass drops about half of the samples
-(``use_screening``, ``screen_keep_fraction: 0.5``); the configured initial
-values are always added. Each remaining start is an independent fit.
+Every sample is fitted, and the configured initial values are always added. Each
+start is an independent fit. With ``use_screening: true`` only the samples nearest the
+middle of the bounds are fitted (``screen_keep_fraction: 0.5`` keeps half). That takes
+about half the time, but it does not look at the data, so it also drops samples that
+would have reached the best fit. To save time, lower ``n_starts`` or narrow the
+bounds instead.
 
 .. note::
 
    ``fit_nlsq_multistart`` runs the starts **in parallel by default**:
    with the default config (``multi_start.n_workers: 0`` → auto =
-   the smaller of the CPUs this process may use and the starts left after
-   screening) it dispatches each start to a
+   the smaller of the CPUs this process may use and the number of starts to
+   fit) it dispatches each start to a
    spawn-context ``ProcessPoolExecutor``. It falls back to serial only
    for large datasets (> 500,000 points when ``n_workers > 1``) or when
    ``n_workers == 1``. Set ``multi_start.n_workers: 1`` to force serial

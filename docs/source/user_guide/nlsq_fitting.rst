@@ -230,7 +230,7 @@ Multistart
 
 The multistart driver (:mod:`xpcsjax.optimization.nlsq.multistart`)
 samples ``n_starts`` initial points from a Latin Hypercube over the
-bounded parameter region, screens them (half are kept by default), runs an
+bounded parameter region, runs an
 independent NLSQ fit from each start left, and returns the best by cost under the
 configured ``loss``. The run time is linear in
 ``n_starts``; for any non-trivial XPCS analysis this is essentially

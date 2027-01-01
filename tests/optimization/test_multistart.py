@@ -11,6 +11,7 @@ covering ``_run_full_strategy`` and ``_OptimizeWorker`` without spawning.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -394,3 +395,33 @@ def test_unpicklable_optimize_func_falls_back_to_sequential() -> None:
     with MultiStartProgressTracker(n_starts=2) as progress:
         results = ms._run_parallel_with_progress(local_opt, starts, 2, progress)
     assert [r.message for r in results] == ["sequential", "sequential"]
+
+
+def test_screening_is_off_unless_requested() -> None:
+    """It ignores the data, so it drops starts that would have reached the best minimum (#170)."""
+    import yaml
+
+    import xpcsjax.config
+    from xpcsjax.optimization.nlsq.config import NLSQConfig
+    from xpcsjax.optimization.nlsq.heterodyne_multistart import build_multistart_config
+
+    section = {"enable": True}
+    assert ms.MultiStartConfig().use_screening is False
+    parsed = NLSQConfig.from_dict({"multi_start": section})
+    assert ms.MultiStartConfig.from_nlsq_config(parsed).use_screening is False
+    assert build_multistart_config(section).use_screening is False
+
+    templates = sorted((Path(xpcsjax.config.__file__).parent / "templates").glob("*.yaml"))
+    shipped = {
+        t.name: yaml.safe_load(t.read_text(encoding="utf-8"))["optimization"]["nlsq"]["multi_start"]
+        for t in templates
+    }
+    assert {name: m["use_screening"] for name, m in shipped.items()} == dict.fromkeys(
+        shipped, False
+    )
+    assert len(shipped) == 4
+
+    section["use_screening"] = True
+    parsed = NLSQConfig.from_dict({"multi_start": section})
+    assert ms.MultiStartConfig.from_nlsq_config(parsed).use_screening is True
+    assert build_multistart_config(section).use_screening is True

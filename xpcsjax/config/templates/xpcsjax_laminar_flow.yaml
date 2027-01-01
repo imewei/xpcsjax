@@ -336,9 +336,10 @@ optimization:
       # Fit processes; 0 = CPU count, capped by the number of starts.
       # Above 500,000 points the fits run one at a time.
       n_workers: 0
-      # Screen generated starts by distance from mid-bounds; valid supplied starts are added after.
-      use_screening: true
-      # Fraction of starts kept, (0, 1].
+      # true: fit only the generated starts nearest mid-bounds, plus valid supplied starts. Faster,
+      # but it ignores the data and can drop the start that would have found the best fit.
+      use_screening: false
+      # Fraction of starts kept by screening, (0, 1].
       screen_keep_fraction: 0.5
       # Relative chi-squared window for reporting competing solutions.
       degeneracy_threshold: 0.1
