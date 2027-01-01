@@ -201,6 +201,34 @@ def test_build_multistart_config_defaults_on_empty() -> None:
     assert cfg.n_workers == 1
 
 
+@pytest.mark.parametrize("value", ["latin_hypercub", "Latin_Hypercube", "", 5, ["random"]])
+def test_unknown_sampling_strategy_warns(caplog, value) -> None:
+    """The sampler draws random starts for it; nothing said so."""
+    with caplog.at_level("WARNING"):
+        cfg = build_multistart_config({"enable": True, "sampling_strategy": value})
+    (record,) = [r for r in caplog.records if "sampling_strategy" in r.getMessage()]
+    assert record.levelname == "WARNING"
+    assert repr(value) in record.getMessage()
+    assert "'random'" in record.getMessage()
+    assert cfg.sampling_strategy == str(value)  # the fit still runs, as in the homodyne modes
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        ({}, "latin_hypercube"),
+        ({"sampling_strategy": None}, "latin_hypercube"),  # YAML null means "unset"
+        ({"sampling_strategy": "latin_hypercube"}, "latin_hypercube"),
+        ({"sampling_strategy": "random"}, "random"),
+    ],
+)
+def test_known_or_unset_sampling_strategy_is_silent(caplog, section, expected) -> None:
+    with caplog.at_level("WARNING"):
+        cfg = build_multistart_config(section)
+    assert cfg.sampling_strategy == expected
+    assert not [r for r in caplog.records if "sampling_strategy" in r.getMessage()]
+
+
 class _CfgMgr:
     def __init__(self, cfg):
         self.config = cfg

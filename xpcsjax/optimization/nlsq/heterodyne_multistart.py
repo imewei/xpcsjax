@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from xpcsjax.optimization.nlsq.config import safe_str
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, safe_float, safe_int
 from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_multi_phi
 from xpcsjax.optimization.nlsq.multistart import (
@@ -48,11 +49,18 @@ def build_multistart_config(ms_dict: dict[str, Any]) -> MultiStartConfig:
             "(parallel heterodyne multistart is a follow-up).",
             requested_workers,
         )
+    strategy = str(safe_str(ms_dict.get("sampling_strategy"), "latin_hypercube"))
+    if strategy not in ("latin_hypercube", "random"):
+        logger.warning(
+            "multi_start.sampling_strategy must be 'latin_hypercube' or 'random', got: %r; "
+            "drawing the starts with 'random'.",
+            strategy,
+        )
     return MultiStartConfig(
         enable=bool(ms_dict.get("enable", False)),
         n_starts=safe_int(ms_dict.get("n_starts"), 10),
         seed=safe_int(ms_dict.get("seed"), 42),
-        sampling_strategy=str(ms_dict.get("sampling_strategy", "latin_hypercube")),
+        sampling_strategy=strategy,
         n_workers=1,
         use_screening=bool(ms_dict.get("use_screening", False)),
         screen_keep_fraction=safe_float(ms_dict.get("screen_keep_fraction"), 0.5),

@@ -53,6 +53,9 @@ the rendered documentation.
 
 ### Fixed
 
+- **`two_component` warns about an unknown `multi_start.sampling_strategy`.** A misspelled value drew
+  random starts without a message; the other modes already warned. `null` now means the default,
+  `latin_hypercube`, as in the other modes; it also drew random starts.
 - **An unweighted static or `laminar_flow` fit that explains nothing is labelled `poor`.** It was
   `good`, because reduced chi-squared has no scale without measured errors. (#165)
 - **A static or `laminar_flow` fit that lost its diffusion term is labelled `poor`,** weighted or not,
