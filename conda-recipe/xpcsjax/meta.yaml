@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/{{ name[0] }}/{{ name }}/xpcsjax-{{ version }}.tar.gz
-  sha256: 1613ddcd72a50a53ec4ccd4af85ef3b7bd73b955bf91d5f28bc70da91d95577f
+  sha256: fc5da1e7f3ec684a911c103b7b5c5a7609c3eb06d5ffe47f39bea86dd7205041
 
 build:
   number: 0
