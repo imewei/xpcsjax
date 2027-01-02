@@ -248,6 +248,9 @@ The multistart is per-fit, not per-angle: in ``two_component``, each
 start sets new initial physics values and runs the whole joint
 multi-angle fit.
 
+For ``laminar_flow``, ``sampling_strategy: mixed_latin_hypercube`` draws half of
+the starts near your initial values. See :doc:`/examples/multistart_robust_fit`.
+
 CMA-ES escape
 -------------
 

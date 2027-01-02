@@ -334,7 +334,8 @@ not measured errors.
 ``"marginal"`` here means "check this fit", not "this fit failed": a model that misses about
 0.2 of the spread gives the same sign even at the right parameters, for example one shared
 contrast (``averaged`` mode) for angles whose contrasts differ by 30 % or more. Look at the residual maps and fit again from other
-starting values. The absence of the key is no proof of a right minimum either: a wrong fit
+starting values; for ``laminar_flow``, multi-start can draw half of its starts near yours
+(:doc:`/examples/multistart_robust_fit`). The absence of the key is no proof of a right minimum either: a wrong fit
 whose misfit is small, or hidden by the noise, is not reported. The two limits were chosen on
 synthetic data, not on measured data.
 

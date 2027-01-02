@@ -26,6 +26,7 @@ import numpy as np
 from scipy.stats import qmc
 
 from xpcsjax.config.instrument_settings import InstrumentSettingsError
+from xpcsjax.config.parameter_registry import get_registry
 from xpcsjax.optimization.exceptions import AntiDegeneracyConfigError
 from xpcsjax.optimization.nlsq.chunked_gls import marker_notes
 from xpcsjax.optimization.nlsq.covariance import finalize_covariance
@@ -57,6 +58,10 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+MIXED_LATIN_HYPERCUBE = "mixed_latin_hypercube"
+# How far its local starts lie from the configured values; the spread measured in #170.
+LOCAL_START_FACTOR = 3.0
+
 
 # =============================================================================
 # Configuration Dataclass
@@ -76,7 +81,8 @@ class MultiStartConfig:
     seed : int
         Random seed for reproducibility. Default: 42.
     sampling_strategy : str
-        Method for generating starting points. "latin_hypercube" or "random".
+        Method for generating starting points. "latin_hypercube", "random" or, for
+        ``laminar_flow``, "mixed_latin_hypercube" (see ``generate_mixed_starts``).
     custom_starts : list[list[float]] | None
         User-provided custom starting points to include alongside generated starts.
     n_workers : int
@@ -727,6 +733,67 @@ def generate_random_starts(
     return samples
 
 
+def generate_mixed_starts(
+    bounds: NDArray[np.float64],
+    n_starts: int,
+    seed: int,
+    center: NDArray[np.float64],
+    param_names: list[str],
+) -> NDArray[np.float64]:
+    """Generate starting points, half evenly over the bounds and half near ``center``.
+
+    The first half (the larger one if ``n_starts`` is odd) is that of ``generate_lhs_starts``. In
+    the other half, parameters on a log scale lie within a factor of ``LOCAL_START_FACTOR`` of
+    ``center`` and the other physical ones within ``prior_std * log10(LOCAL_START_FACTOR)`` of it,
+    both cut at the bounds. Contrast and offset still cover their bounds.
+
+    Parameters
+    ----------
+    bounds : NDArray[np.float64]
+        Parameter bounds as (n_params, 2) array with [lower, upper] for each.
+    n_starts : int
+        Number of starting points to generate.
+    seed : int
+        Random seed for reproducibility.
+    center : NDArray[np.float64]
+        Configured initial values, inside the bounds.
+    param_names : list[str]
+        Registry name of each parameter.
+
+    Returns
+    -------
+    NDArray[np.float64]
+        Starting points as (n_starts, n_params) array.
+    """
+    starts = generate_lhs_starts(bounds, n_starts, seed)
+    n_local = n_starts // 2
+    if n_local == 0:
+        return starts
+
+    registry = get_registry()
+    box = np.array(bounds, dtype=np.float64)
+    log_scale = np.zeros(len(box), dtype=bool)
+    for i, (name, value) in enumerate(zip(param_names, center, strict=True)):
+        info = registry.get_param_info(name)
+        if not info.is_physical:
+            continue
+        # D_offset is marked log_space too, but its range includes negative values.
+        log_scale[i] = info.log_space and info.min_bound > 0 and value > 0
+        if log_scale[i]:
+            low, high = value / LOCAL_START_FACTOR, value * LOCAL_START_FACTOR
+        else:
+            spread = (info.prior_std or 0.0) * math.log10(LOCAL_START_FACTOR)
+            low, high = value - spread, value + spread
+        box[i] = max(low, box[i, 0]), min(high, box[i, 1])
+
+    sample_box = box.copy()
+    sample_box[log_scale] = np.log(box[log_scale])
+    local = generate_lhs_starts(sample_box, n_local, seed)
+    local[:, log_scale] = np.exp(local[:, log_scale])
+    starts[-n_local:] = np.clip(local, box[:, 0], box[:, 1])  # exp(log(x)) is not exactly x
+    return starts
+
+
 def include_custom_starts(
     generated_starts: NDArray[np.float64],
     custom_starts: list[list[float]] | NDArray[np.float64] | None,
@@ -1055,6 +1122,7 @@ def run_multistart_nlsq(
     refine_func: (
         Callable[[dict[str, Any], NDArray[np.float64], float], SingleStartResult] | None
     ) = None,
+    param_names: list[str] | None = None,
 ) -> MultiStartResult:
     """Run multi-start NLSQ optimization with FULL strategy.
 
@@ -1085,6 +1153,9 @@ def run_multistart_nlsq(
         and the better of {original, refined} is kept per start (keep-better, so
         the outcome is never worse). When ``None`` (the default) no refinement
         runs and behavior is unchanged.
+    param_names : list[str], optional
+        Registry name of each row of ``bounds``. Needed by ``mixed_latin_hypercube`` only, which
+        draws half of the starts near the first custom start.
 
     Returns
     -------
@@ -1164,13 +1235,15 @@ def run_multistart_nlsq(
     # Validate n_starts for LHS
     validate_n_starts_for_lhs(config.n_starts, n_params)
 
+    custom = custom_starts if custom_starts is not None else config.custom_starts
+
     # Generate starting points
     logger.info("-" * 40)
     logger.info("PHASE 1: Generating starting points")
     logger.info("-" * 40)
     if config.n_starts < 1:
         # Only custom starts can run; the samplers reject an empty request.
-        if not len(custom_starts if custom_starts is not None else config.custom_starts or []):
+        if custom is None or len(custom) == 0:
             raise ValueError(
                 f"Multi-start needs at least one starting point: n_starts={config.n_starts} "
                 "and no custom starts were given."
@@ -1179,6 +1252,33 @@ def run_multistart_nlsq(
     elif config.sampling_strategy == "latin_hypercube":
         logger.info(f"Using Latin Hypercube Sampling (n={config.n_starts}, seed={config.seed})")
         starts = generate_lhs_starts(bounds, config.n_starts, config.seed)
+    elif config.sampling_strategy == MIXED_LATIN_HYPERCUBE:
+        if param_names is None:
+            raise ValueError(f"sampling_strategy {MIXED_LATIN_HYPERCUBE!r} needs param_names.")
+        logger.info(
+            f"Using Latin Hypercube Sampling, half near the configured values "
+            f"(n={config.n_starts}, seed={config.seed})"
+        )
+        configured = (
+            None if custom is None or len(custom) == 0 else np.asarray(custom[0], dtype=float)
+        )
+        if configured is None or not np.all(
+            (configured >= bounds[:, 0]) & (configured <= bounds[:, 1])
+        ):
+            logger.warning(
+                f"{MIXED_LATIN_HYPERCUBE}: no configured initial values inside the bounds; "
+                "spreading all starts over the bounds."
+            )
+            starts = generate_lhs_starts(bounds, config.n_starts, config.seed)
+        else:
+            starts = generate_mixed_starts(
+                bounds, config.n_starts, config.seed, configured, param_names
+            )
+        if config.use_screening and cost_func is not None:
+            logger.warning(
+                "multi_start.use_screening keeps the starts nearest the middle of the bounds, so "
+                f"it can drop the ones {MIXED_LATIN_HYPERCUBE} draws near the configured values."
+            )
     else:
         logger.info(f"Using random uniform sampling (n={config.n_starts}, seed={config.seed})")
         starts = generate_random_starts(bounds, config.n_starts, config.seed)
@@ -1202,7 +1302,6 @@ def run_multistart_nlsq(
         logger.debug("Screening disabled, proceeding with all starting points")
 
     # Include custom starting points (from argument or config) after screening.
-    custom = custom_starts if custom_starts is not None else config.custom_starts
     n_before = len(starts)
     starts = include_custom_starts(starts, custom, bounds)
     n_added = len(starts) - n_before

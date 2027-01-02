@@ -8,6 +8,9 @@ current release line.
 Unreleased
 ----------
 
+* New: ``multi_start.sampling_strategy: mixed_latin_hypercube`` draws half of the
+  ``laminar_flow`` starts near the configured initial values. It is off by default.
+  See :doc:`/examples/multistart_robust_fit`.
 * **Behaviour change:** multi-start fits every generated start.
   ``multi_start.use_screening`` is ``false`` by default, in all modes. Runs can
   return a better fit and take longer. A configuration that sets

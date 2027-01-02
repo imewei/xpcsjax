@@ -160,6 +160,7 @@ except ImportError:
 # Multi-start optimization import
 try:
     from xpcsjax.optimization.nlsq.multistart import (
+        MIXED_LATIN_HYPERCUBE,
         MultiStartConfig,
         MultiStartResult,
         SingleStartResult,
@@ -169,6 +170,7 @@ try:
     HAS_MULTISTART = True
 except ImportError:
     HAS_MULTISTART = False
+    MIXED_LATIN_HYPERCUBE = ""
     MultiStartConfig = MultiStartResult = SingleStartResult = None  # type: ignore[assignment,misc]
     run_multistart_nlsq = None  # type: ignore[assignment]
 
@@ -1842,6 +1844,11 @@ def fit_nlsq_multistart(
     # Get analysis mode and parameter setup
     analysis_mode = _get_analysis_mode(config)
     param_space = ParameterSpace() if HAS_CORE_MODULES else None
+    if ms_config.sampling_strategy == MIXED_LATIN_HYPERCUBE and "static" in analysis_mode.lower():
+        raise ValueError(
+            f"multi_start.sampling_strategy {MIXED_LATIN_HYPERCUBE!r} is only available for "
+            f"laminar_flow, not for {analysis_mode}; use 'latin_hypercube' or 'random'."
+        )
 
     # Load initial_params from config if not provided as argument
     # CRITICAL: User's initial parameters must be included in multi-start to ensure
@@ -1970,9 +1977,14 @@ def fit_nlsq_multistart(
 
     # Prepare custom_starts with user's initial parameters (if provided)
     custom_starts = None
+    param_names = _get_param_names(analysis_mode)
+    free_names = param_names
+    if phys_free_mask is not None:
+        free_names = param_names[:-n_physical] + [
+            name for name, free in zip(physical_names, phys_free_mask, strict=True) if free
+        ]
     if initial_params is not None:
         # Convert initial_params dict to array in correct order
-        param_names = _get_param_names(analysis_mode)
         initial_array = np.array([initial_params[name] for name in param_names])
         if phys_free_mask is not None:
             # Narrow to the free physical subset, matching bounds_array above.
@@ -1998,6 +2010,7 @@ def fit_nlsq_multistart(
         single_fit_func=single_fit_func,
         cost_func=cost_func if ms_config.use_screening else None,
         custom_starts=custom_starts,
+        param_names=free_names,
     )
 
     logger.info(

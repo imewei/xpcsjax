@@ -400,7 +400,7 @@ class NLSQConfig:
     enable_multi_start: bool = False  # Default OFF - user opt-in
     multi_start_n_starts: int = 10
     multi_start_seed: int = 42
-    multi_start_sampling_strategy: str = "latin_hypercube"  # 'latin_hypercube' or 'random'
+    multi_start_sampling_strategy: str = "latin_hypercube"  # choices: see _CHOICE_FIELDS
     multi_start_n_workers: int = 0  # 0 = auto (min of n_starts, cpu_count)
     multi_start_use_screening: bool = False
     multi_start_screen_keep_fraction: float = 0.5
@@ -867,7 +867,7 @@ class NLSQConfig:
     _CHOICE_FIELDS: ClassVar[dict[str, list[str]]] = {
         "loss": ["linear", "soft_l1", "huber", "cauchy", "arctan"],
         "hybrid_normalization_strategy": ["auto", "bounds", "p0", "none"],
-        "multi_start_sampling_strategy": ["latin_hypercube", "random"],
+        "multi_start_sampling_strategy": ["latin_hypercube", "random", "mixed_latin_hypercube"],
         "per_angle_mode": ["individual", "averaged", "constant", "auto"],
         "regularization_mode": ["absolute", "relative", "auto"],
         "gradient_collapse_response": ["warn", "hierarchical", "reset", "abort"],

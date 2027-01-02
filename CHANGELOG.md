@@ -11,6 +11,13 @@ the rendered documentation.
 
 ## [Unreleased]
 
+### Added
+
+- **`multi_start.sampling_strategy: mixed_latin_hypercube` for `laminar_flow`.** Half of the starts
+  stay spread over the bounds; the other half is drawn near `initial_parameters.values`. It helps
+  when the initial values are rough and a single fit stops in a wrong minimum. The default stays
+  `latin_hypercube`, with the same starts as before. The other modes raise `ValueError`. (#170)
+
 ### Changed
 
 - **Multi-start fits every generated start: `multi_start.use_screening` is now `false` by default,**

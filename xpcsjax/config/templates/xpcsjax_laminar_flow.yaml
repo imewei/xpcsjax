@@ -331,7 +331,8 @@ optimization:
       n_starts: 10
       # Seed used to draw them.
       seed: 42
-      # "latin_hypercube" | "random".
+      # "latin_hypercube" | "random" | "mixed_latin_hypercube". The last draws half of the starts
+      # near initial_parameters.values: try it when those are rough but not far off.
       sampling_strategy: "latin_hypercube"
       # Fit processes; 0 = CPU count, capped by the number of starts.
       # Above 500,000 points the fits run one at a time.

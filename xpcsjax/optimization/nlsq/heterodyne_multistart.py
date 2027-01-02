@@ -22,6 +22,7 @@ from xpcsjax.optimization.nlsq.config import safe_str
 from xpcsjax.optimization.nlsq.heterodyne_config import NLSQConfig, safe_float, safe_int
 from xpcsjax.optimization.nlsq.heterodyne_core import fit_nlsq_multi_phi
 from xpcsjax.optimization.nlsq.multistart import (
+    MIXED_LATIN_HYPERCUBE,
     MultiStartConfig,
     SingleStartResult,
     run_multistart_nlsq,
@@ -50,6 +51,11 @@ def build_multistart_config(ms_dict: dict[str, Any]) -> MultiStartConfig:
             requested_workers,
         )
     strategy = str(safe_str(ms_dict.get("sampling_strategy"), "latin_hypercube"))
+    if strategy == MIXED_LATIN_HYPERCUBE:
+        raise ValueError(
+            f"multi_start.sampling_strategy {strategy!r} is only available for laminar_flow; "
+            "use 'latin_hypercube' or 'random' with two_component."
+        )
     if strategy not in ("latin_hypercube", "random"):
         logger.warning(
             "multi_start.sampling_strategy must be 'latin_hypercube' or 'random', got: %r; "

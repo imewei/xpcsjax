@@ -91,12 +91,41 @@ sampler:
 value logs a warning and also draws random samples; ``null`` means the default,
 ``latin_hypercube``.
 
-Every sample is fitted, and the configured initial values are always added. Each
-start is an independent fit. With ``use_screening: true`` only the samples nearest the
+Every sample is fitted. The configured initial values are added as one more start,
+unless one of them lies outside its bounds (logged as a warning) or the
+configuration has no ``initial_parameters``. Each start is an independent fit. With ``use_screening: true`` only the samples nearest the
 middle of the bounds are fitted (``screen_keep_fraction: 0.5`` keeps half). That takes
 about half the time, but it does not look at the data, so it also drops samples that
 would have reached the best fit. To save time, lower ``n_starts`` or narrow the
 bounds instead.
+
+Starts near your initial values
+-------------------------------
+
+The default bounds are wide: ``D0`` runs from 100 to 1e5, so most samples lie far
+from typical values and many of their fits stop in a wrong minimum. For
+``laminar_flow``, ``sampling_strategy: mixed_latin_hypercube`` keeps half of the
+samples spread over the bounds and draws the other half near
+``initial_parameters.values``:
+
+- ``D0`` and ``gamma_dot_t0`` within a factor of 3, evenly on a log scale;
+- the other physical parameters within about half of their registry ``prior_std``
+  (for example 95 for ``D_offset`` and 0.24 for ``alpha``);
+- contrast and offset over their full bounds.
+
+All ranges are cut at the bounds, and ``n_starts`` stays the number of samples.
+
+Use it when your initial values are rough but not far off, and a single fit ends in
+a poor result. In tests on synthetic data it found the right minimum more often in
+that case, and about as often when the initial values already worked. With
+``values: null`` the samples are drawn near the built-in values; those can also
+succeed where your own values fail, so they are worth a try. A search can still miss
+the right minimum, so check the fit as described in
+:doc:`/user_guide/interpreting_results`.
+
+The static modes and ``two_component`` raise ``ValueError`` for this strategy. Keep
+``use_screening: false`` with it, because screening drops samples far from the middle
+of the bounds.
 
 .. note::
 
