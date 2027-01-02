@@ -392,7 +392,7 @@ class ConfigManager:
         logger.debug("Applying default configuration values (fallback)")
         return {
             "metadata": {
-                "config_version": "0.1.10",
+                "config_version": "0.1.11",
                 "description": "Default minimal configuration",
             },
             "analysis_mode": "static_anisotropic",

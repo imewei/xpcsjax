@@ -4649,7 +4649,7 @@ wheels = [
 
 [[package]]
 name = "xpcsjax"
-version = "0.1.10"
+version = "0.1.11"
 source = { editable = "." }
 dependencies = [
     { name = "colorcet" },

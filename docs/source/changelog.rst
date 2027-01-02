@@ -5,8 +5,10 @@ The authoritative changelog lives in the top-level ``CHANGELOG.md`` of the
 repository. This page surfaces the major user-facing milestones for the
 current release line.
 
-Unreleased
-----------
+v0.1.11 — collapsed fits are retried, stricter fit labels, wider multi-start
+----------------------------------------------------------------------------
+
+*Released 2027-01-02.*
 
 * New: ``multi_start.sampling_strategy: mixed_latin_hypercube`` draws half of the
   ``laminar_flow`` starts near the configured initial values. It is off by default.
